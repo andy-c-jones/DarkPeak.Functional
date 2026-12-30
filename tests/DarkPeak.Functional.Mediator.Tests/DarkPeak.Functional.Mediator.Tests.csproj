@@ -2,10 +2,14 @@
 
   <PropertyGroup>
     <OutputType>Exe</OutputType>
+    <!-- The behavior unit tests use message types that deliberately have no handler -->
+    <NoWarn>$(NoWarn);MSG0005</NoWarn>
   </PropertyGroup>
 
   <ItemGroup>
     <PackageReference Include="TUnit" Version="1.*" />
+    <PackageReference Include="Mediator.SourceGenerator" Version="3.*" PrivateAssets="all" />
+    <PackageReference Include="Microsoft.Extensions.DependencyInjection" Version="11.*" />
     <ProjectReference Include="..\..\src\DarkPeak.Functional.Mediator\DarkPeak.Functional.Mediator.csproj" />
   </ItemGroup>
 

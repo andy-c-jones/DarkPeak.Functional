@@ -265,9 +265,20 @@ public sealed class RetryPolicyBuilder
     }
 
     /// <summary>
-    /// Sets a callback invoked before each retry attempt.
+    /// Adds a callback invoked before each retry attempt.
+    /// Callbacks are additive; see <see cref="RetryPolicy.OnRetry(Action{int, Error})"/>.
     /// </summary>
     public RetryPolicyBuilder OnRetry(Action<int, Error> callback)
+    {
+        _policy = _policy.OnRetry(callback);
+        return this;
+    }
+
+    /// <summary>
+    /// Adds a callback invoked before each retry attempt that also receives the delay before the next attempt.
+    /// Callbacks are additive; see <see cref="RetryPolicy.OnRetry(Action{int, Error, TimeSpan})"/>.
+    /// </summary>
+    public RetryPolicyBuilder OnRetry(Action<int, Error, TimeSpan> callback)
     {
         _policy = _policy.OnRetry(callback);
         return this;
@@ -333,7 +344,8 @@ public sealed class CircuitBreakerPolicyBuilder
     }
 
     /// <summary>
-    /// Sets a callback invoked when the circuit breaker changes state.
+    /// Adds a callback invoked when the circuit breaker changes state.
+    /// Callbacks are additive; see <see cref="CircuitBreakerPolicy.OnStateChange"/>.
     /// </summary>
     public CircuitBreakerPolicyBuilder OnStateChange(Action<CircuitBreakerState, CircuitBreakerState> callback)
     {
@@ -373,9 +385,20 @@ public sealed class BulkheadPolicyBuilder
     }
 
     /// <summary>
-    /// Sets a callback invoked when a request is rejected.
+    /// Adds a callback invoked when a request is rejected.
+    /// Callbacks are additive; see <see cref="BulkheadPolicy.OnRejected(Action)"/>.
     /// </summary>
     public BulkheadPolicyBuilder OnRejected(Action callback)
+    {
+        _policy = _policy.OnRejected(callback);
+        return this;
+    }
+
+    /// <summary>
+    /// Adds a callback invoked when a request is rejected that receives the <see cref="BulkheadRejectedError"/>.
+    /// Callbacks are additive; see <see cref="BulkheadPolicy.OnRejected(Action{BulkheadRejectedError})"/>.
+    /// </summary>
+    public BulkheadPolicyBuilder OnRejected(Action<BulkheadRejectedError> callback)
     {
         _policy = _policy.OnRejected(callback);
         return this;

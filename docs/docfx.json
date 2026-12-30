@@ -10,7 +10,11 @@
             "src/DarkPeak.Functional.AspNet/**/*.csproj",
             "src/DarkPeak.Functional.Redis/**/*.csproj",
             "src/DarkPeak.Functional.Dapper/**/*.csproj",
-            "src/DarkPeak.Functional.EntityFramework/**/*.csproj"
+            "src/DarkPeak.Functional.EntityFramework/**/*.csproj",
+            "src/DarkPeak.Functional.HealthChecks/**/*.csproj",
+            "src/DarkPeak.Functional.Logging/**/*.csproj",
+            "src/DarkPeak.Functional.Mediator/**/*.csproj",
+            "src/DarkPeak.Functional.OpenTelemetry/**/*.csproj"
           ]
         }
       ],

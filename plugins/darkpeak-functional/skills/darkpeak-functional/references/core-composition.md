@@ -16,6 +16,8 @@ Use when: you have a collection of `Option`/`Result`/`Validation` values, severa
 | Chain steps on a task without awaiting | `Map`, `MapAsync`, `Bind`, `BindAsync`, `Tap`, `Match`, `MatchAsync`, `OrElse`, `GetValueOrDefault`, `GetValueOrThrow` on `Task<Result>`; `Task<Option>` and `Task<Validation>` have the matching operations (plus `TapError`, `MapError` for Result) | `Bind` takes a sync step, `BindAsync` a `Task`-returning step |
 | Pipe a value through functions | `Pipe`, `PipeAsync`, `Compose`, `ComposeAsync` | Sequential, ad hoc |
 | Reusable fail-fast workflow | `Pipeline.Create<TInput, TError>()` then `Then`, `ThenAsync`, `Build` | Each step takes the previous output; once you call `ThenAsync` the pipeline stays async |
+| Name a pipeline and its steps | `Pipeline.Create<TInput, TError>("name")`, `Then("step", ...)`, `ThenAsync("step", ...)` | Unnamed steps are `step_1`, `step_2`. Names label logs, spans and the step-duration metric, so keep them fixed. The builders resolve names at `Build()`, so call order does not matter |
+| Watch the steps | `Observe(IPipelineObserver)` (`StepStarting(PipelineStep)`, `StepCompleted(PipelineStep, elapsed, Error?)`) | Observers are additive. Only steps that run are reported: after a failure the later steps are skipped. A step that throws propagates unchanged and is not reported. For logging use `WithLogging` from [observability](observability.md) |
 | Reusable accumulating validation | `ValidationPipeline.Create<TInput, TError>()` then `Validate`, `ValidateAsync`, `Build(combiner)` | Every step sees the original input; up to 8 steps; async steps run concurrently; `Build` of a pipeline returns a function you can use as a step of another |
 
 ## Collections
@@ -90,6 +92,28 @@ public static class Concurrency
 ```
 
 ```csharp
+public sealed class StepTimer(Action<string, TimeSpan, Error?> record) : IPipelineObserver
+{
+    public void StepStarting(PipelineStep step)
+    {
+    }
+
+    public void StepCompleted(PipelineStep step, TimeSpan elapsed, Error? error) =>
+        record($"{step.PipelineName}/{step.StepName}", elapsed, error);
+}
+```
+
+```csharp
+    // Names are optional and fixed: they label logs, spans and metrics. Unnamed steps are called step_1, step_2 and so on.
+    public static Func<string, Result<int, Error>> Counted(Action<string, TimeSpan, Error?> record) =>
+        Pipeline.Create<string, Error>("count")
+            .Then("parse", input => Parse(input))
+            .Then("double", number => number * 2)
+            .Observe(new StepTimer(record))
+            .Build();
+```
+
+```csharp
     public static Func<SignUp, Validation<Member, ValidationError>> Validate { get; } =
         ValidationPipeline.Create<SignUp, ValidationError>()
             .Validate(form => Name(form.Name))
@@ -130,5 +154,6 @@ public static class Streams
 - `Bind` takes a function returning `Result`; for a function returning `Task<Result>` call `BindAsync`.
 - `Sequence`/`Traverse` on `Result` stop at the first failure. For all errors use `Validation`.
 - The `*Parallel` operators start every task at once: bound the fan-out for large inputs, or use `Buffer` or a `BulkheadPolicy` (see `core-resilience.md`).
+- Pipeline and step names become span names and metric tags: use fixed values, never per-request data. `ValidationPipeline` has no names, observers or telemetry.
 
-API index: `Sequence`, `Traverse`, `SequenceAsync`, `TraverseAsync`, `SequenceParallel`, `TraverseParallel`, `Choose`, `ChooseMap`, `ChooseMapAsync`, `ChooseAsync`, `ChooseParallel`, `Partition`, `PartitionAsync`, `PartitionParallel`, `CollectErrors`, `Join`, `ZipWith`, `ZipWithAsync`, `Apply`, `Pipe`, `PipeAsync`, `Compose`, `ComposeAsync`, `PipeExtensions`, `ComposeExtensions`, `Pipeline`, `ValidationPipeline`, `Then`, `ThenAsync`, `Validate`, `ValidateAsync`, `Build`, `TaskOptionExtensions`, `TaskResultExtensions`, `TaskValidationExtensions`, `AsyncEnumerableExtensions`, `AsyncEnumerableOptionExtensions`, `AsyncEnumerableResultExtensions`, `AsyncEnumerableValidationExtensions`, `AsyncEnumerableTypeConversionExtensions`, `MapAsync`, `FilterAsync`, `BindAsync`, `Tap`, `TapAsync`, `Scan`, `ScanAsync`, `Unfold`, `UnfoldAsync`, `Buffer`, `ForEachAsync`, `MapOption`, `MapOptionAsync`, `BindOption`, `BindOptionAsync`, `FirstOrNoneAsync`, `SingleOrNoneAsync`, `LastOrNoneAsync`, `MapResult`, `MapResultAsync`, `BindResult`, `BindResultAsync`, `TapResult`, `TapResultError`, `ChooseResults`, `MapValid`, `MapValidAsync`, `TapValid`, `TapInvalid`, `ChooseValid`, `ToOptionStream`, `ToResultStream`, `ToEitherStream`, `ToValidationStream`.
+API index: `Sequence`, `Traverse`, `SequenceAsync`, `TraverseAsync`, `SequenceParallel`, `TraverseParallel`, `Choose`, `ChooseMap`, `ChooseMapAsync`, `ChooseAsync`, `ChooseParallel`, `Partition`, `PartitionAsync`, `PartitionParallel`, `CollectErrors`, `Join`, `ZipWith`, `ZipWithAsync`, `Apply`, `Pipe`, `PipeAsync`, `Compose`, `ComposeAsync`, `PipeExtensions`, `ComposeExtensions`, `Pipeline`, `ValidationPipeline`, `Then`, `ThenAsync`, `Validate`, `ValidateAsync`, `Build`, `Observe`, `IPipelineObserver`, `PipelineStep`, `StepStarting`, `StepCompleted`, `TaskOptionExtensions`, `TaskResultExtensions`, `TaskValidationExtensions`, `AsyncEnumerableExtensions`, `AsyncEnumerableOptionExtensions`, `AsyncEnumerableResultExtensions`, `AsyncEnumerableValidationExtensions`, `AsyncEnumerableTypeConversionExtensions`, `MapAsync`, `FilterAsync`, `BindAsync`, `Tap`, `TapAsync`, `Scan`, `ScanAsync`, `Unfold`, `UnfoldAsync`, `Buffer`, `ForEachAsync`, `MapOption`, `MapOptionAsync`, `BindOption`, `BindOptionAsync`, `FirstOrNoneAsync`, `SingleOrNoneAsync`, `LastOrNoneAsync`, `MapResult`, `MapResultAsync`, `BindResult`, `BindResultAsync`, `TapResult`, `TapResultError`, `ChooseResults`, `MapValid`, `MapValidAsync`, `TapValid`, `TapInvalid`, `ChooseValid`, `ToOptionStream`, `ToResultStream`, `ToEitherStream`, `ToValidationStream`.

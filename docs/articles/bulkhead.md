@@ -35,6 +35,11 @@ var result = await bulkhead.ExecuteAsync<Response, Error>(
 | `WithMaxConcurrency(int)` | Maximum number of concurrent operations (at least 1) |
 | `WithMaxQueueSize(int)` | Maximum number of requests waiting for a slot (at least 0) |
 | `OnRejected(Action)` | Callback invoked when a request is rejected |
+| `OnRejected(Action<BulkheadRejectedError>)` | Same, and also receives the rejection error with the configured limits |
+
+`OnRejected` callbacks are additive: each call adds a callback and they run in the order they were added, so `WithLogging` from [`DarkPeak.Functional.Logging`](logging.md) never replaces your own callback. If a callback throws, the callbacks added after it are not invoked.
+
+Rejections are also counted by the `darkpeak.functional.bulkhead.rejections` metric and calls are recorded on a `bulkhead` span; see [OpenTelemetry](telemetry.md).
 
 ## State Management
 

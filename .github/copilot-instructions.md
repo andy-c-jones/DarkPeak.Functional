@@ -28,7 +28,7 @@ reportgenerator "-reports:tests/**/TestResults/*.cobertura.xml" "-targetdir:cove
 
 ## Architecture Overview
 
-This is a .NET 11 functional programming library providing monadic types for railway-oriented programming. All projects target `net11.0` and use C# 15 (the default language version for .NET 11); .NET 10 consumers stay on the 1.x packages. The solution is composed of eight packable libraries and their corresponding test projects. The library targets nullable-enabled C# with strict null reference handling.
+This is a .NET 11 functional programming library providing monadic types for railway-oriented programming. All projects target `net11.0` and use C# 15 (the default language version for .NET 11); .NET 10 consumers stay on the 1.x packages. The solution is composed of ten packable libraries and their corresponding test projects. The library targets nullable-enabled C# with strict null reference handling.
 
 ### Solution Structure
 
@@ -41,6 +41,8 @@ DarkPeak.Functional/
 │   ├── DarkPeak.Functional.Http/   # HTTP client extensions wrapping HttpClient in Result<T, Error>
 │   ├── DarkPeak.Functional.AspNet/ # ASP.NET integration (ToIResult, ProblemDetails)
 │   ├── DarkPeak.Functional.HealthChecks/ # Health check integration for resilience policies
+│   ├── DarkPeak.Functional.Logging/ # ILogger integration: Result/Option/Validation log helpers and policy WithLogging
+│   ├── DarkPeak.Functional.OpenTelemetry/ # OpenTelemetry builder extensions that subscribe to the core meter and activity source
 │   ├── DarkPeak.Functional.Redis/  # Redis distributed cache provider for Memoize
 │   ├── DarkPeak.Functional.Dapper/ # Dapper extensions wrapping queries/executes in Result<T, Error>
 │   ├── DarkPeak.Functional.EntityFramework/ # EF Core extensions wrapping DbContext operations in Result<T, Error>
@@ -50,6 +52,8 @@ DarkPeak.Functional/
 │   ├── DarkPeak.Functional.Http.Tests/
 │   ├── DarkPeak.Functional.AspNet.Tests/
 │   ├── DarkPeak.Functional.HealthChecks.Tests/
+│   ├── DarkPeak.Functional.Logging.Tests/
+│   ├── DarkPeak.Functional.OpenTelemetry.Tests/
 │   ├── DarkPeak.Functional.Redis.Tests/
 │   ├── DarkPeak.Functional.Dapper.Tests/
 │   ├── DarkPeak.Functional.EntityFramework.Tests/
@@ -64,9 +68,12 @@ DarkPeak.Functional/
 - **DarkPeak.Functional.AspNet** — Depends on `DarkPeak.Functional`. References `Microsoft.AspNetCore.App` shared framework. Provides `ToIResult()`, `ToCreatedResult()`, `ToNoContentResult()`, and `ToProblemDetails()` extensions.
 - **DarkPeak.Functional.Redis** — Depends on `DarkPeak.Functional` and `StackExchange.Redis`. Provides `RedisCacheProvider<TKey, TValue>` implementing `ICacheProvider<TKey, TValue>` for distributed caching with `Memoize` and `MemoizeResult`. Supports key prefixes, configurable JSON serialization, and TTL.
 - **DarkPeak.Functional.HealthChecks** — Depends on `DarkPeak.Functional` and `Microsoft.Extensions.Diagnostics.HealthChecks`. Provides `IHealthCheck` implementations for circuit breakers and cache providers, with fluent `IHealthChecksBuilder` extension methods for registration. Supports tags for liveness/readiness separation.
+- **DarkPeak.Functional.Logging** — Depends on `DarkPeak.Functional` only; `Microsoft.Extensions.Logging.Abstractions` comes from the .NET 11 shared framework, so it is not referenced as a package. Provides `ILogger` helpers for `Result`, `Option` and `Validation` and `WithLogging` for the resilience policies, with no concrete logger.
 - **DarkPeak.Functional.Dapper** — Depends on `DarkPeak.Functional` and `Dapper`. Wraps Dapper query and execute methods in `Result<T, Error>` with typed `DatabaseError` mapping and functional transaction support via `ExecuteInTransactionAsync`.
 - **DarkPeak.Functional.EntityFramework** — Depends on `DarkPeak.Functional` and `Microsoft.EntityFrameworkCore`. Wraps EF Core `DbContext` query and save operations in `Result<T, Error>` with typed error mapping (`EntityFrameworkError`, `ConcurrencyError`, `SaveChangesError`) and functional transaction support.
-- **DarkPeak.Functional.Mediator** — Depends on `DarkPeak.Functional` and `Mediator.Abstractions` (`Microsoft.Extensions.DependencyInjection.Abstractions` comes from the .NET 11 shared framework, so it is not referenced as a package). Provides convenience interfaces (`IResultCommand<T>`, `IResultQuery<T>`, `IResultRequest<T>`), pipeline behaviors (`ResultValidationBehavior`, `ResultExceptionHandler`), and `ISender` extensions for using `Result<T, Error>` with the source-generated Mediator library.
+- **DarkPeak.Functional.Mediator** — Depends on `DarkPeak.Functional` and `Mediator.Abstractions` (`Microsoft.Extensions.DependencyInjection.Abstractions` comes from the .NET 11 shared framework, so it is not referenced as a package). Provides convenience interfaces (`IResultCommand<T>`, `IResultQuery<T>`, `IResultRequest<T>`), pipeline behaviors (`ResultValidationBehavior`, `ResultExceptionHandler`, `ResultTelemetryBehavior`), and `ISender` extensions for using `Result<T, Error>` with the source-generated Mediator library.
+
+- **DarkPeak.Functional.OpenTelemetry** — Depends on `DarkPeak.Functional` and `OpenTelemetry.Api.ProviderBuilderExtensions` (the OpenTelemetry API, not the SDK). Provides `WithDarkPeakFunctional()` and `AddDarkPeakFunctional()` extensions that subscribe OpenTelemetry builders to the core meter and activity source. It is the only package that may reference OpenTelemetry.
 
 All packages are versioned together and released simultaneously via the manual Release workflow.
 
@@ -77,16 +84,19 @@ All packages are versioned together and released simultaneously via the manual R
 - **`Either<TLeft, TRight>`** — Represents a value that can be one of two types (both valid states, not success/failure). Implementations: `Left<TLeft, TRight>`, `Right<TLeft, TRight>`
 - **`Validation<T, TError>`** — Accumulates multiple errors instead of short-circuiting. Implementations: `Valid<T, TError>`, `Invalid<T, TError>`
 - **`Error`** — Abstract base record for typed errors with subtypes: `ValidationError`, `NotFoundError`, `UnauthorizedError`, `ForbiddenError`, `ConflictError`, `ExternalServiceError`, `BadRequestError`, `InternalError`, `TimeoutError`, `BulkheadRejectedError`, `UnrecognizedError`. `Error` stays open (not `closed`) so other packages and consumers can derive their own errors.
-- **`RetryPolicy`** — Configurable retry with backoff strategies (None, Constant, Linear, Exponential). Entry point: `Retry.WithMaxAttempts()`
+- **`RetryPolicy`** — Configurable retry with backoff strategies (None, Constant, Linear, Exponential). Entry point: `Retry.WithMaxAttempts()`. `OnRetry` has two overloads, `(attempt, error)` and `(attempt, error, delay)`.
 - **`CircuitBreakerPolicy`** — Circuit breaker that tracks consecutive failures and transitions between Closed, Open, and HalfOpen states to prevent cascading failures. Entry point: `CircuitBreaker.WithFailureThreshold()`. Uses a shared `CircuitBreakerStateTracker` for mutable state with `Lock`-based thread safety. Exposes current state via `GetSnapshot()`.
 - **`CircuitBreakerSnapshot`** — Point-in-time read-only snapshot of circuit breaker state: `State`, `ConsecutiveFailures`, `LastFailureTime`, `ResetTimeout`.
 - **`CircuitBreakerOpenError`** — Error returned when the circuit is open, with a `RetryAfter` property indicating time until half-open.
 - **`TimeoutPolicy`** — Wraps async operations and returns `TimeoutError` if the configured duration is exceeded. Entry point: `TimeoutPolicy.Create()`. Fluent API: `WithTimeout()`, `WithTimeoutError()`.
-- **`BulkheadPolicy`** — Limits concurrent operations with optional queue to prevent resource exhaustion. Entry point: `Bulkhead.WithMaxConcurrency()`. Fluent API: `WithMaxQueueSize()`, `OnRejected()`. Rejects with `BulkheadRejectedError` when full.
+- **`BulkheadPolicy`** — Limits concurrent operations with optional queue to prevent resource exhaustion. Entry point: `Bulkhead.WithMaxConcurrency()`. Fluent API: `WithMaxQueueSize()`, `OnRejected()` (parameterless, or receiving the `BulkheadRejectedError`). Rejects with `BulkheadRejectedError` when full.
 - **`ResiliencePolicy<TError>`** — Composite policy chaining Timeout → Retry → CircuitBreaker → Bulkhead. Entry point: `ResiliencePolicy.Create<TError>()`. Built via `ResiliencePolicyBuilder<TError>` with `WithTimeout()`, `WithRetry()`, `WithCircuitBreaker()`, `WithBulkhead()`, then `.Build()`.
-- **`Memoize`** — Function caching with TTL, LRU eviction, and pluggable distributed cache via `ICacheProvider<TKey, TValue>`
+- **Policy hooks are additive** — `OnRetry`, `OnStateChange` and `OnRejected` (on the policies and on the `ResiliencePolicy` builders) combine delegates, so each call adds a callback that runs in registration order rather than replacing the previous one. Keep new hooks additive so integration packages such as Logging never overwrite a user's callback.
+- **`FunctionalTelemetry`** — Public name constants (`MeterName`, `ActivitySourceName`, both `"DarkPeak.Functional"`) for the OpenTelemetry-compatible instrumentation built into the core library. Instrumentation uses only the BCL `System.Diagnostics.Metrics` and `System.Diagnostics` APIs, so core has no OpenTelemetry package reference; the thin `DarkPeak.Functional.OpenTelemetry` package only subscribes OpenTelemetry builders to these names. See "Telemetry" below.
+- **`Memoize`** — Function caching with TTL, LRU eviction, and pluggable distributed cache via `ICacheProvider<TKey, TValue>`. `MemoizeOptions.WithName` names the cache and `OnCacheEvent` adds an additive `Action<CacheEvent>` handler (`CacheEventKind`: `MemoryHit`, `ProviderHit`, `Miss`, `Expiration`, `Eviction`). Handlers are raised after the cache lock is released: `MemoizeCache` records what happened in a `CacheOutcome` while locked and reports it afterwards.
 - **`MemoizeResult`** — Function caching for `Result<T, TError>`-returning functions that only caches successful results. Failed results pass through uncached so subsequent calls retry the computation. Entry point: `MemoizeResult.Func()` / `MemoizeResult.FuncAsync()`
 - **`Unit`** — Valueless type representing a successful operation with no return value. Located in the core `DarkPeak.Functional` namespace.
+- **`IFailable<TSelf, TError>`** — Public interface implemented (explicitly) by `Result<T, TError>`: `static abstract TSelf Fail(TError)` and `bool TryGetError(out TError)`, which never throws. It lets generic code, such as the Mediator behaviors, be written for every `Result<T, Error>` without knowing `T`, using a `TResponse : IFailable<TResponse, Error>` constraint that needs no cast or reflection. Only `Result` implements it; do not add members that can throw.
 
 ### JSON Serialization (`DarkPeak.Functional.Json`)
 
@@ -147,10 +157,12 @@ Integrates with the [Mediator](https://github.com/martinothamar/Mediator) source
   - `IResultQuery<T>` — Query returning `Result<T, Error>`
   - `IResultRequest<T>` — Request returning `Result<T, Error>`. `IResultRequest` returns `Result<Unit, Error>`.
 - **`IValidate`** — Self-validating message interface with `bool IsValid(out ValidationError? error)`. Implement on commands/queries to enable automatic validation.
-- **`ResultValidationBehavior<TMessage, T>`** — `IPipelineBehavior` that short-circuits invalid messages (those implementing `IValidate`) with a `Failure` containing the `ValidationError`.
-- **`ResultExceptionHandler<TMessage, T>`** — `MessageExceptionHandler` that catches unhandled exceptions and converts them to `Failure` with `InternalError`, preventing exceptions from escaping the pipeline.
+- **`ResultValidationBehavior<TMessage, TResponse>`** — `IPipelineBehavior` that short-circuits invalid messages (those implementing `IValidate`) with a `Failure` containing the `ValidationError`.
+- **`ResultExceptionHandler<TMessage, TResponse>`** — `MessageExceptionHandler` that catches unhandled exceptions and converts them to `Failure` with `InternalError`. The caller's cancellation is the exception: an `OperationCanceledException` thrown while the request's token is cancelled is returned as not handled, so it propagates (and an outer telemetry behavior records it as cancelled). An `OperationCanceledException` with an uncancelled token is still converted.
+- **`ResultTelemetryBehavior<TMessage, TResponse>`** — `IPipelineBehavior` registered by `AddDarkPeakMediatorTelemetry()` (before `AddDarkPeakMediatorBehaviors()` so it is outermost). Records a `mediator.request` span (tag `darkpeak.functional.mediator.message.type`), the `darkpeak.functional.mediator.request.duration` histogram and logs with its own `[LoggerMessage]` IDs 101 to 105 under the category `DarkPeak.Functional.Mediator` (Mediator must not reference the Logging package, so it has its own). It reads the failure with `IFailable.TryGetError`, sets `error.type` like the policies do, and unlike them records exceptions that reach it (rethrown unchanged). Cancellation with a cancelled token is not an error, in either order, because the exception handler lets it through. Mediator has its own `ActivitySource` and `Meter` with the shared `DarkPeak.Functional` names, and `Handle` returns `next` directly when nothing listens and no logger is enabled at Warning. With the exception handler registered inside it, telemetry sees `Failure(InternalError)` without a stack trace; with it outside, telemetry sees the exception.
+- **Open generics over the whole response** — `TResponse` is constrained to `IFailable<TResponse, Error>`, which only `Result<T, Error>` satisfies, so `AddDarkPeakMediatorBehaviors()` closes the behaviors for every Result-returning message and the container skips all other messages (a constraint violation is skipped when resolving `IEnumerable<IPipelineBehavior<,>>`). Do not make a behavior generic over the success type `T`: a container cannot close `IPipelineBehavior<TMessage, Result<T, Error>>` from `IPipelineBehavior<,>`. Test behaviors through a real `ServiceCollection`, `AddMediator()` and `ISender` (see `MediatorPipelineShould` and `TelemetryRegistrationShould`), not only by calling `Handle`.
 - **`SenderExtensions`** — Typed `SendResult()` extension methods on `ISender` for `IResultCommand<T>`, `IResultCommand`, `IResultQuery<T>`, `IResultRequest<T>`, and `IResultRequest`.
-- **`ServiceCollectionExtensions`** — `AddDarkPeakMediatorBehaviors()` registers both pipeline behaviors in recommended order: exception handler (outermost) → validation (innermost).
+- **`ServiceCollectionExtensions`** — `AddDarkPeakMediatorBehaviors()` registers both pipeline behaviors in recommended order: exception handler (outermost) → validation (innermost). `AddDarkPeakMediatorTelemetry()` registers the telemetry behavior; call it first so it is outermost. Both keep their signatures.
 
 ### Redis Cache Provider (DarkPeak.Functional.Redis)
 
@@ -197,6 +209,29 @@ Integrates with the [Mediator](https://github.com/martinothamar/Mediator) source
   - `AddCircuitBreakerHealthCheck(name, policy, tags?)` — Registers a circuit breaker health check
   - `AddCacheProviderHealthCheck<TKey, TValue>(name, cacheProvider, probeKey, tags?)` — Registers a cache health check that probes an `ICacheProvider` with `GetAsync`
 
+### Logging Integration (DarkPeak.Functional.Logging)
+
+- **`ResultLoggingExtensions`** / **`OptionLoggingExtensions`** / **`ValidationLoggingExtensions`** — `LogOnFailure`, `LogOnNone` and `LogOnInvalid` on the plain types and on their `Task` variants, each with and without a `LogLevel`. They log only when the case matches and the level is enabled, then return the original value. Defaults: `Warning` for failures and invalid, `Information` for none. The error is appended to the caller's message template as structured properties (`ErrorType`, `ErrorMessage`, `ErrorCode`, or `ErrorCount`/`Errors` for validations).
+- **`PolicyLoggingExtensions`** — `WithLogging(logger)` on `RetryPolicy`, `CircuitBreakerPolicy`, `BulkheadPolicy` and their builders, using the additive hooks. Uses `[LoggerMessage]` source generation with event IDs 1 (`RetryAttemptFailed`), 2 (`CircuitBreakerStateChanged`) and 3 (`BulkheadRejected`).
+- **`PipelineLoggingExtensions`** — `WithLogging(logger)` on `Pipeline.IPipelineBuilder` and `Pipeline.IAsyncPipelineBuilder`, implemented as a private `IPipelineObserver` registered through `Observe`. Event IDs 4 (`PipelineStepStarted`, Debug), 5 (`PipelineStepSucceeded`, Debug) and 6 (`PipelineStepFailed`, Warning).
+- **`MemoizeLoggingExtensions`** — `WithLogging(logger)` on `MemoizeOptions`, registered through `OnCacheEvent`. Event IDs 7 (`CacheHit`, Debug), 8 (`CacheMiss`, Debug) and 9 (`CacheEntryDropped`, Information). Cache keys and values are never logged. The overloads without a `configure` callback have no options, so they are not logged.
+
+### Telemetry (core, `DarkPeak.Functional`)
+
+- **`TelemetryHub`** (internal) — Owns the single `ActivitySource` and `Meter`, both named `DarkPeak.Functional`. Every instrumented feature uses it; do not create other sources or meters in core.
+- **`PolicyTelemetry`** (internal) — Retry, circuit breaker, bulkhead and timeout call `Start*` for a span (`retry`, `circuit_breaker`, `bulkhead`, `timeout`), `Record*` for counters and `Complete`/`CompleteRetry` for the result. New policy events should be instrumented here.
+- **`PipelineTelemetry`** (internal) — Wraps pipeline steps and whole pipelines with a `pipeline` span, a `pipeline.step` span per step, the `darkpeak.functional.pipeline.step.duration` histogram and `IPipelineObserver` notifications. Steps are composed twice at `Build()`, once plain and once measured, and each run picks one through `IsIdle` (no observer, no listener, histogram disabled), so an unobserved pipeline has no per-step cost. Start activities inside the async method, not before it, so `Activity.Current` is restored for the caller.
+- **Instruments** — Counters `darkpeak.functional.retry.attempts` (tag `error.type`), `darkpeak.functional.circuit_breaker.state_transitions` (tags `...state.from`/`...state.to`), `darkpeak.functional.bulkhead.rejections` and `darkpeak.functional.timeout.expirations`, and the histogram `darkpeak.functional.pipeline.step.duration` (unit `s`, tags step name, pipeline name, `error.type`), plus the cache counters `darkpeak.functional.cache.requests` (tags `...cache.result`, `...cache.layer`, `...cache.name`) and `darkpeak.functional.cache.evictions` (tags `...cache.eviction.reason`, `...cache.name`), emitted by the internal `CacheTelemetry` from `MemoizeCache` and the dictionary fast paths (which look up with `TryGetValue` first so a hit costs no extra lookup), and the Mediator histogram `darkpeak.functional.mediator.request.duration` (unit `s`, tags `...mediator.message.type`, `error.type`) from `ResultTelemetryBehavior`. Keep tags low cardinality, name instruments in lower-case dotted OpenTelemetry style and use UCUM-style units such as `{attempt}`.
+- **Zero cost when unobserved** — Instruments are guarded by `Instrument.Enabled` and tag values are computed lazily, so nothing is computed or allocated while no listener is subscribed.
+- **`ActivityExtensions`** (`DarkPeak.Functional.Extensions`) — `RecordError(Activity?, Error)` and `RecordFailure` on `Result` and `Task<Result>`: set the activity status to `Error` and the `error.type` tag to the `Error` subtype name. The error message and thrown exceptions are deliberately not recorded.
+- Tests use `MeterListener` and `ActivityListener` in a `[NotInParallel]` class (`TelemetryShould`); the telemetry sources are process-wide. Only `DarkPeak.Functional.OpenTelemetry` and its tests reference OpenTelemetry packages; core, Logging and Mediator must stay free of them.
+
+### OpenTelemetry Setup Helpers (DarkPeak.Functional.OpenTelemetry)
+
+- **`OpenTelemetryBuilderExtensions`** — `IOpenTelemetryBuilder.WithDarkPeakFunctional()` (subscribes both providers through `builder.Services.ConfigureOpenTelemetryMeterProvider`/`ConfigureOpenTelemetryTracerProvider`, so it works before or after `WithMetrics`/`WithTracing`), `MeterProviderBuilder.AddDarkPeakFunctional()` (`AddMeter`) and `TracerProviderBuilder.AddDarkPeakFunctional()` (`AddSource`), all using the `FunctionalTelemetry` name constants. The package adds no instrumentation, so new meters or sources must keep the single `DarkPeak.Functional` name or these helpers will not cover them.
+- Depends on `DarkPeak.Functional` and `OpenTelemetry.Api.ProviderBuilderExtensions` only (Api, no SDK). The floor is 1.15.3, the first release without GHSA-g94r-2vxg-569j in `OpenTelemetry.Api`; `IOpenTelemetryBuilder` needs 1.8.0 at the very least. Do not raise it without a reason.
+- Tests use the real SDK with `OpenTelemetry.Exporter.InMemory` and `OpenTelemetry.Extensions.Hosting`. The suite takes the SDK version from the `OpenTelemetryVersion` property (default `1.*`, the latest 1.x, which is the only version CI runs), for example `dotnet test --project tests/DarkPeak.Functional.OpenTelemetry.Tests -p:OpenTelemetryVersion=1.9.0`. Older SDKs (1.8.0, 1.9.0, 1.12.0, 1.15.3) were checked by hand; rerun them when the package's dependency changes.
+
 ### Extensions Namespace (`DarkPeak.Functional.Extensions`)
 
 - **`TypeConversionExtensions`** — Cross-type conversions (Option↔Result↔Either)
@@ -204,7 +239,7 @@ Integrates with the [Mediator](https://github.com/martinothamar/Mediator) source
 - **`EitherExtensions`** — GetLeftOrDefault, GetRightOrDefault, Flatten, Merge, Partition
 - **`ValidationExtensions`** — Apply (error accumulation), ZipWith (applicative combinator), Sequence, Traverse, Join (error-accumulating), ToResult/ToValidation interop
 - **`OptionExtensions`** / **`ResultExtensions`** — Collection operations (Choose, Partition, Sequence, Traverse, Join), async variants (SequenceAsync, TraverseAsync, PartitionAsync, ChooseAsync), parallel variants (SequenceParallel, TraverseParallel, PartitionParallel, ChooseParallel)
-- **`Pipeline`** — Pipe/Compose extensions for ad-hoc function composition, fluent `Pipeline.Create<TInput, TError>()` builder for reusable workflows with sync/async steps
+- **`Pipeline`** — Pipe/Compose extensions for ad-hoc function composition, fluent `Pipeline.Create<TInput, TError>()` builder for reusable workflows with sync/async steps. `Pipeline.Create<TInput, TError>(name)` names the pipeline, `Then`/`ThenAsync(stepName, ...)` name steps (default `step_N`), and `Observe(IPipelineObserver)` adds an additive observer for the whole pipeline. These are default interface members so third-party builder implementations keep compiling; the builders in `Pipeline.cs` resolve names and observers at `Build()`, so call order does not matter.
 - **`AsyncEnumerableExtensions`** — Stream operations on plain `IAsyncEnumerable<T>` that the BCL does not provide: `MapAsync`/`FilterAsync`/`BindAsync` (Task delegates), `Tap`/`TapAsync`, `Scan`/`ScanAsync`, `Unfold`/`UnfoldAsync`, `Buffer` and `ForEachAsync`. For synchronous delegates use the BCL `Select`/`Where`/`SelectMany`; the `Map`/`Filter`/`Bind` aliases were removed in 2.0. Monad-specific stream operations (for example `Choose` and `FirstOrNoneAsync`) live in `AsyncEnumerableOptionExtensions`, `AsyncEnumerableResultExtensions`, `AsyncEnumerableValidationExtensions` and `AsyncEnumerableTypeConversionExtensions`.
 
 ### Type Hierarchy Pattern
@@ -262,19 +297,20 @@ This project uses [Conventional Commits](https://www.conventionalcommits.org/) (
 - **Release workflow** (`release.yml`) is triggered manually via `workflow_dispatch`. It builds, tests, packs all libraries (iterates `src/*/`) with the same version, publishes to NuGet, creates a git tag, and creates a GitHub Release. A `prerelease` input controls whether the release is marked as a prerelease.
 - **Docs workflow** (`docs.yml`) builds and deploys DocFX API documentation to GitHub Pages
 - **PR Labeler workflow** (`pr-labeler.yml`) auto-labels PRs based on conventional commit title prefixes (e.g., `feat:` → `enhancement`, `fix:` → `bug`, `docs:` → `documentation`, `!` suffix → `breaking`)
-- **Dependabot** monitors GitHub Actions weekly and NuGet production dependencies (ignoring minor/patch updates for ASP.NET and System.Net.Http)
+- **Dependabot** monitors GitHub Actions weekly and NuGet production dependencies (ignoring minor/patch updates for ASP.NET, System.Net.Http and `OpenTelemetry.Api.ProviderBuilderExtensions`, whose version is the package's minimum)
 - **NuGet** packages published to nuget.org (requires `NUGET_API_KEY` secret)
 - **Directory.Build.props** at the repo root provides shared build configuration (target framework, nullable, NuGet metadata) for all projects
 
 ## Maintaining the agent skill
 
-This repository also ships an opt-in agent skill, `darkpeak-functional`, that makes coding agents write strictly functional C# (immutable records, unions, LINQ) on top of these libraries. It triggers on all C# being written, so it is installed by consumers on purpose and must stay accurate as the libraries grow. Keep it in step with the code, in the same PR as the API change.
+This repository also ships an agent skill, `darkpeak-functional`, that makes coding agents write strictly functional C# (immutable records, unions, LINQ) on top of these libraries. It triggers on all C# being written, so consumers install it on purpose, and this repository enables it for itself (see "Rules for the skill"). It must stay accurate as the libraries grow. Keep it in step with the code, in the same PR as the API change.
 
 ### Layout
 
 ```
 .github/plugin/marketplace.json        # Copilot CLI, Copilot app and VS Code catalog
 .claude-plugin/marketplace.json        # Claude Code catalog (same plugin entry)
+.github/copilot/settings.json          # Enables the plugin for sessions in this repository
 plugins/darkpeak-functional/
 ├── plugin.json                        # Agent Plugins manifest (Copilot, VS Code)
 ├── .claude-plugin/plugin.json         # Claude Code manifest
@@ -311,7 +347,8 @@ They fail the build when:
 - a ```` ```csharp ```` block in `SKILL.md` or `references/` is not a verbatim excerpt of an example;
 - a public type, or a public static or extension method, of any package is not mentioned in `SKILL.md` or `references/*.md` and is not in `api-coverage-allowlist.txt` (a stale entry also fails);
 - a project under `src/` is not referenced by the test project, or has no `SKILL.md` table row linking a reference;
-- the two catalogs and the two plugin manifests disagree on name or version, a link is broken, or `SKILL.md` exceeds its line limit or breaks the description rules.
+- the two catalogs and the two plugin manifests disagree on name or version, a link is broken, or `SKILL.md` exceeds its line limit or breaks the description rules;
+- `.github/copilot/settings.json` does not parse, or its marketplace name, repository or plugin id no longer match the catalogs and manifests, or a copy of the skill sits under `.github/skills`, `.claude/skills` or `.agents/skills`.
 
 The coverage check matches names only: it cannot see overloads, instance methods or changed behaviour, so review the references by hand when behaviour changes. A name that is deliberately undocumented goes in `tests/DarkPeak.Functional.Skill.Tests/api-coverage-allowlist.txt` with a reason.
 
@@ -327,7 +364,11 @@ Skill-only changes use `docs:` or `chore:` commits, because no NuGet package cha
 
 ### Rules for the skill
 
-- It stays opt-in for consumers. Never place it under `.github/skills`, `.claude/skills` or `.agents/skills`, and never register the plugin in `.github/copilot/settings.json`: that would apply the strict functional style to every contributor and agent working in this repository.
-- The style rules apply to code that consumers write. The library's own internals may stay imperative where performance needs it.
+- It is opt-in for consumers and enabled for this repository. `.github/copilot/settings.json` registers this repository's own marketplace (`extraKnownMarketplaces`) and turns the plugin on (`enabledPlugins`: `darkpeak-functional@darkpeak-functional`), so Copilot sessions here load the skill once the folder is trusted. Consumers still install it on purpose. Never place the skill under `.github/skills`, `.claude/skills` or `.agents/skills`: it would load a second copy next to the plugin and drift from it.
+- Consequences of enabling it here:
+  - Repository instructions override the skill, and the skill says so itself. When this file and the skill disagree, this file wins. The style rules apply to code that consumers write; the library's own internals may stay imperative where performance needs it (locks, mutable state in policies and caches, hot paths).
+  - Inside this repository every package is referenced with a `ProjectReference`. Never run `dotnet add package DarkPeak.Functional` (or any `DarkPeak.Functional.*` package) here, even though the skill's preflight suggests it for projects that lack the core package.
+  - The entry resolves the published plugin from `main` (`source: github`, `andy-c-jones/DarkPeak.Functional`), not from the working tree. An edit to the skill reaches agents, in this repository too, only after it is merged, so the drift tests are the check before merge. With the Copilot CLI (1.0.130), the first session in a trusted folder installs the plugin and the skill loads from the next session.
+- Keep the marketplace name, repository and plugin id in `.github/copilot/settings.json` in step with the catalogs and manifests. The drift tests check them.
 - Keep `SKILL.md` short, because it loads on every C# task. Put detail in `references/`, and keep the description's trigger conditions explicit (writing, editing, refactoring, testing and reviewing C#, not read-only explanation).
 - When you change the description or style rules, run through `tests/DarkPeak.Functional.Skill.Tests/trigger-prompts.md` by hand.

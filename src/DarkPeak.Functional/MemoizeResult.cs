@@ -85,8 +85,12 @@ public static class MemoizeResult
             return async key =>
             {
                 if (cache.TryGetValue(key, out var cached))
+                {
+                    CacheTelemetry.RecordHit(null, fromProvider: false);
                     return Result.Success<TValue, TError>(cached);
+                }
 
+                CacheTelemetry.RecordMiss(null);
                 var task = inflight.GetOrAdd(key, k => ExecuteAndCacheSimple(k, func, cache));
                 try
                 {
@@ -138,8 +142,12 @@ public static class MemoizeResult
             return key =>
             {
                 if (cache.TryGetValue(key, out var cached))
+                {
+                    CacheTelemetry.RecordHit(null, fromProvider: false);
                     return Result.Success<TValue, TError>(cached);
+                }
 
+                CacheTelemetry.RecordMiss(null);
                 return CacheSuccess(func(key), value => cache.TryAdd(key, value));
             };
         }

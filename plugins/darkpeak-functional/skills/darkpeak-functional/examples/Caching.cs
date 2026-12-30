@@ -59,6 +59,18 @@ public static class ProductCaches
                 .WithMaxSize(500)
                 .WithExpiration(TimeSpan.FromMinutes(10))
                 .WithCacheProvider(provider));
+
+    // Name the cache and count its events. Handlers run after the cache lock is released and never see keys or values.
+    public static Func<string, Task<Result<Product, Error>>> Observed(
+        Func<string, Task<Result<Product, Error>>> load,
+        Action<CacheEventKind> count) =>
+        MemoizeResult.FuncAsync<string, Product, Error>(
+            load,
+            options => options
+                .WithName("products")
+                .WithMaxSize(500)
+                .WithExpiration(TimeSpan.FromMinutes(10))
+                .OnCacheEvent(cacheEvent => count(cacheEvent.Kind)));
 }
 
 public static class Baskets

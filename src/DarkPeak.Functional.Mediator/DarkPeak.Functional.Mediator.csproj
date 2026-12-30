@@ -2,8 +2,8 @@
 
   <PropertyGroup>
     <PackageId>DarkPeak.Functional.Mediator</PackageId>
-    <Description>Mediator integration for DarkPeak.Functional. Provides convenience interfaces, pipeline behaviors, and extensions for using Result&lt;T, Error&gt; with the source-generated Mediator library.</Description>
-    <PackageTags>functional;mediator;cqrs;result;error-handling;pipeline;source-generator</PackageTags>
+    <Description>Mediator integration for DarkPeak.Functional. Provides convenience interfaces, pipeline behaviors for validation, exception handling and telemetry (spans, a duration histogram and logging), and extensions for using Result&lt;T, Error&gt; with the source-generated Mediator library.</Description>
+    <PackageTags>functional;mediator;cqrs;result;error-handling;pipeline;source-generator;opentelemetry;observability</PackageTags>
     <PackageReadmeFile>README.md</PackageReadmeFile>
   </PropertyGroup>
 

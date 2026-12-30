@@ -63,6 +63,18 @@ public static class QuotePolicies
             .Build();
 }
 
+public static class ObservedPolicies
+{
+    // Hooks are additive: each OnRetry adds a callback and all of them run, in registration order.
+    // The three-argument form also receives the delay before the next attempt.
+    public static RetryPolicy Counted(Action<int, Error> count, Action<int, Error, TimeSpan> audit) =>
+        Retry.WithMaxAttempts(3).OnRetry(count).OnRetry(audit);
+
+    // OnRejected can also receive the BulkheadRejectedError that is returned to the caller.
+    public static BulkheadPolicy Limited(Action<BulkheadRejectedError> onRejected) =>
+        Bulkhead.WithMaxConcurrency(2).OnRejected(onRejected);
+}
+
 public static class SinglePolicies
 {
     public static Task<Result<Quote, Error>> ThroughRetry(

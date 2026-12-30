@@ -1,4 +1,5 @@
 using DarkPeak.Functional;
+using TUnit.Assertions.Enums;
 
 namespace DarkPeak.Functional.Tests;
 
@@ -206,6 +207,37 @@ public class BulkheadPolicyShould
         await Assert.That(result2.IsFailure).IsTrue();
 
         await task1;
+    }
+
+    [Test]
+    public async Task OnRejected_callbacks_are_additive_and_receive_the_rejection_error()
+    {
+        var calls = new List<string>();
+        var bulkhead = Bulkhead.WithMaxConcurrency(1)
+            .WithMaxQueueSize(0)
+            .OnRejected(() => calls.Add("first"))
+            .OnRejected(rejection => calls.Add($"second:{rejection.MaxConcurrency}:{rejection.MaxQueueSize}"));
+
+        var started = new SemaphoreSlim(0, 1);
+        var release = new TaskCompletionSource();
+
+        var task1 = bulkhead.ExecuteAsync<int, Error>(async _ =>
+        {
+            started.Release();
+            await release.Task;
+            return Result.Success<int, Error>(1);
+        });
+
+        await started.WaitAsync();
+
+        var result2 = await bulkhead.ExecuteAsync<int, Error>(
+            _ => Task.FromResult(Result.Success<int, Error>(2)));
+
+        release.SetResult();
+        await task1;
+
+        await Assert.That(result2.IsFailure).IsTrue();
+        await Assert.That(calls).IsEquivalentTo(["first", "second:1:0"], CollectionOrdering.Matching);
     }
 
     #endregion

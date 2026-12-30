@@ -64,6 +64,7 @@ public sealed record TimeoutPolicy
     {
         using var timeoutCts = new CancellationTokenSource();
         using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeoutCts.Token);
+        using var activity = PolicyTelemetry.StartTimeout();
 
         var stopwatch = System.Diagnostics.Stopwatch.StartNew();
 
@@ -71,7 +72,7 @@ public sealed record TimeoutPolicy
         {
             timeoutCts.CancelAfter(Timeout);
             var result = await func(linkedCts.Token);
-            return result;
+            return PolicyTelemetry.Complete(activity, result);
         }
         catch (OperationCanceledException) when (timeoutCts.Token.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
         {
@@ -85,7 +86,8 @@ public sealed record TimeoutPolicy
                             Elapsed = stopwatch.Elapsed
                         };
 
-            return Result.Failure<T, TError>((TError)error);
+            PolicyTelemetry.RecordTimeout();
+            return PolicyTelemetry.Complete(activity, Result.Failure<T, TError>((TError)error));
         }
     }
 
@@ -104,6 +106,7 @@ public sealed record TimeoutPolicy
     {
         using var timeoutCts = new CancellationTokenSource();
         using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeoutCts.Token);
+        using var activity = PolicyTelemetry.StartTimeout();
 
         var stopwatch = System.Diagnostics.Stopwatch.StartNew();
 
@@ -125,7 +128,8 @@ public sealed record TimeoutPolicy
                             Elapsed = stopwatch.Elapsed
                         };
 
-            return Result.Failure<T, TError>((TError)error);
+            PolicyTelemetry.RecordTimeout();
+            return PolicyTelemetry.Complete(activity, Result.Failure<T, TError>((TError)error));
         }
     }
 }

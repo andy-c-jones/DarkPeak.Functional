@@ -136,6 +136,49 @@ var result = await pipeline(42);
 
 The built function is reusable — call it multiple times with different inputs.
 
+### Naming Pipelines and Steps
+
+Give the pipeline a name and each step a name so that logs, traces and metrics say which step did what. Every `Then` and `ThenAsync` has an overload that takes the step name first:
+
+```csharp
+var checkout = Pipeline.Create<Order, Error>("checkout")
+    .Then("validate", order => Validate(order))
+    .Then("price", order => order with { Total = Price(order) })
+    .ThenAsync("charge", order => ChargeAsync(order))
+    .Build();
+```
+
+Steps added without a name are called `step_1`, `step_2` and so on, by position. Use fixed names: they become metric tags, so do not build them from request data. Names do not change how the pipeline runs.
+
+### Observing Steps
+
+`Observe` adds an `IPipelineObserver` that is told when each step starts and when it completes, with the elapsed time and the error if the step failed. It is the extension point the [Logging](logging.md) package uses for `WithLogging(logger)`:
+
+```csharp
+var checkout = Pipeline.Create<Order, Error>("checkout")
+    .Observe(new MetricsObserver())
+    .WithLogging(logger)            // from DarkPeak.Functional.Logging
+    .Then("validate", order => Validate(order))
+    .Build();
+
+sealed class MetricsObserver : IPipelineObserver
+{
+    public void StepStarting(PipelineStep step) { }
+
+    public void StepCompleted(PipelineStep step, TimeSpan elapsed, Error? error) =>
+        Metrics.Record(step.StepName, elapsed, failed: error is not null);
+}
+```
+
+- Observers are additive and apply to the whole pipeline, whatever the order of the builder calls.
+- An observer is only called for steps that run. When a step fails, the later steps are skipped and are not reported.
+- If a step throws, the exception propagates unchanged and `StepCompleted` is not called. Only `Result` outcomes are reported.
+- Observers run on the thread that runs the step, so keep them fast.
+
+### Traces and Metrics
+
+Built pipelines also emit a `pipeline` span, a `pipeline.step` span for each step and a `darkpeak.functional.pipeline.step.duration` histogram. A run checks once whether an observer is registered or anything subscribes, and uses the plain step composition when nothing does, so an unobserved pipeline allocates and costs the same as before. See [OpenTelemetry](telemetry.md).
+
 ## When to Use What
 
 | Approach | Best for |

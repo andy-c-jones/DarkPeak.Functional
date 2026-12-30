@@ -7,7 +7,7 @@ DarkPeak.Functional 2.0 is a breaking release for .NET 11 and C# 15. C# 15 can n
 | Area | 1.x | 2.0 |
 |---|---|---|
 | Target framework | `net10.0` | `net11.0` (C# 15 is the default language version) |
-| Packages | All eight packages at 1.x | All eight packages move together to 2.0.0 |
+| Packages | Eight packages at 1.x | The same eight packages, versioned together on the 2.x line, plus the new `DarkPeak.Functional.Logging` and `DarkPeak.Functional.OpenTelemetry` |
 | `Option`, `Result`, `Validation`, `Either` | `abstract record` | `closed record`: switches over the cases are exhaustive, and other assemblies cannot add cases |
 | `Error` | Open base record | Unchanged: still open, so your own error types keep working |
 | `OneOf<T1, ..., T8>` and `OneOf.First(...)` etc. | Shipped | Removed: declare a C# `union` in your own assembly |
@@ -290,6 +290,62 @@ Library code now switches on the cases directly instead of checking `IsSuccess` 
 | `Apply` receives a `null` validation and the other side is not `Invalid` | `InvalidOperationException` | `SwitchExpressionException` |
 
 `System.Text.Json` serialization changes, so compare any stored or published JSON before upgrading. In 1.x, `Option<T>` serialized as an array because it is an `IEnumerable<T>`: `Some(42)` became `[42]` and `None` became `[]`. It now writes a tagged object: `{"$type":"some","value":42}` and `{"$type":"none"}`. `Result`, `Either` and `Validation` used to write only their `IsSuccess`-style flags, which silently dropped the value or error, and none of the four could be read back. All four now round-trip, and so do the core `Error` types. To keep a plain value or `null` for an optional field, opt in to `CompactOptionJsonConverter<T>`. See [JSON Serialization](json-serialization.md).
+
+The `OnRetry`, `OnStateChange` and `OnRejected` hooks, on the policies and on the `ResiliencePolicy` builders, now add a callback instead of replacing the previous one. In 1.x the last call won and silently dropped earlier ones. In 2.0 every callback runs, in the order it was registered, so integrations such as `WithLogging` from `DarkPeak.Functional.Logging` can add their own without overwriting yours. If a callback throws, the callbacks registered after it do not run.
+
+Before:
+
+```csharp
+var retry = Retry.WithMaxAttempts(3)
+    .OnRetry((attempt, error) => metrics.RecordRetry(attempt))
+    .OnRetry((attempt, error) => logger.LogWarning("Retry {Attempt}", attempt));
+// 1.x: only the logger call ran, because it replaced the metrics callback
+```
+
+After:
+
+```csharp
+var retry = Retry.WithMaxAttempts(3)
+    .OnRetry((attempt, error) => metrics.RecordRetry(attempt))
+    .OnRetry((attempt, error) => logger.LogWarning("Retry {Attempt}", attempt));
+// 2.0: the metrics call runs first, then the logger call
+```
+
+If you relied on a later call replacing an earlier one, for example to override a hook configured by shared setup code, register only the callback you want to keep.
+
+The Mediator behaviors `ResultExceptionHandler` and `ResultValidationBehavior` now take the whole response type as their second type parameter instead of the success type, so they are `ResultExceptionHandler<TMessage, TResponse>` and `ResultValidationBehavior<TMessage, TResponse>`, where `TResponse` is a `Result<T, Error>` (the constraint is the new `IFailable<TSelf, TError>` interface, which `Result<T, TError>` implements). In 1.x, `AddDarkPeakMediatorBehaviors()` registered them as open generics over the success type, which a container cannot close for `IPipelineBehavior<TMessage, TResponse>`, so it threw an `ArgumentException` the first time the pipeline was resolved. In 2.0 the same call works for every message that returns a `Result<T, Error>`, and `AddDarkPeakMediatorBehaviors()` needs no change. Only code that names the behavior types, for example to register them for one message, changes:
+
+Before:
+
+```csharp
+services.AddSingleton<IPipelineBehavior<CreateOrder, Result<Order, Error>>,
+    ResultExceptionHandler<CreateOrder, Order>>();
+```
+
+After:
+
+```csharp
+services.AddSingleton<IPipelineBehavior<CreateOrder, Result<Order, Error>>,
+    ResultExceptionHandler<CreateOrder, Result<Order, Error>>>();
+```
+
+`ResultExceptionHandler` no longer converts the caller's cancellation. In 1.x every exception became a `Failure` holding an `InternalError`, including the `OperationCanceledException` thrown when the request's token was cancelled, so a client that disconnected produced an ordinary failure, and an outer telemetry behavior recorded it as an error. In 2.0 an `OperationCanceledException` (or `TaskCanceledException`) thrown while the request's token is cancelled propagates to the caller unchanged, as cancellation does elsewhere in .NET, and `ResultTelemetryBehavior` records it as a cancelled request rather than a failure. An `OperationCanceledException` thrown while the token is not cancelled, such as a timeout inside the handler, is still converted:
+
+Before:
+
+```csharp
+var result = await sender.SendResult(new CreateOrder("Widget", 5), cancelledToken);
+// 1.x: Failure(InternalError { ExceptionType = "OperationCanceledException" })
+```
+
+After:
+
+```csharp
+var result = await sender.SendResult(new CreateOrder("Widget", 5), cancelledToken);
+// 2.0: throws OperationCanceledException
+```
+
+If you matched on `InternalError { ExceptionType: "OperationCanceledException" }` to detect cancellation, catch `OperationCanceledException` around `SendResult` instead.
 
 ## Dependencies
 

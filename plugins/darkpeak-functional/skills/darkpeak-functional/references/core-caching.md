@@ -14,6 +14,9 @@ Included in the core package: `DarkPeak.Functional` (namespace `DarkPeak.Functio
 | Expire entries | `options.WithExpiration(TimeSpan)` | Default: never expires. |
 | Bound the size | `options.WithMaxSize(int)` | Must be at least 1; evicts the least recently used entry. |
 | Plug in a store | `options.WithCacheProvider<TKey, TValue>(ICacheProvider<TKey, TValue>)` | `ICacheProvider` has `Get`, `GetAsync`, `Set(key, value, TimeSpan? expiration)`, `SetAsync`, `Remove`, `RemoveAsync`. A miss is `Option.None`. |
+| Name a cache | `options.WithName(string)` | Labels the cache in logs, events and the `darkpeak.functional.cache.name` metric tag. Use a fixed name, never per-request data. |
+| React to cache activity | `options.OnCacheEvent(Action<CacheEvent>)` with `CacheEvent(CacheName, Kind)` and `CacheEventKind` (`MemoryHit`, `ProviderHit`, `Miss`, `Expiration`, `Eviction`) | Additive: each call adds a handler. Handlers run after the cache lock is released, so one may call the memoized function again. Events carry no key or value. |
+| Log or export cache activity | `WithLogging(logger)` on the options, and `WithDarkPeakFunctional()`: see [observability](observability.md) | Every memoized function also counts requests (`darkpeak.functional.cache.requests`) and evictions (`darkpeak.functional.cache.evictions`) when a meter listener is subscribed |
 
 ```csharp
     public static Func<Settings> LoadOnce(Func<Settings> load) =>
@@ -63,6 +66,18 @@ Included in the core package: `DarkPeak.Functional` (namespace `DarkPeak.Functio
                 .WithMaxSize(500)
                 .WithExpiration(TimeSpan.FromMinutes(10))
                 .WithCacheProvider(provider));
+
+    // Name the cache and count its events. Handlers run after the cache lock is released and never see keys or values.
+    public static Func<string, Task<Result<Product, Error>>> Observed(
+        Func<string, Task<Result<Product, Error>>> load,
+        Action<CacheEventKind> count) =>
+        MemoizeResult.FuncAsync<string, Product, Error>(
+            load,
+            options => options
+                .WithName("products")
+                .WithMaxSize(500)
+                .WithExpiration(TimeSpan.FromMinutes(10))
+                .OnCacheEvent(cacheEvent => count(cacheEvent.Kind)));
 ```
 
 ## Do not hand-roll
@@ -81,5 +96,8 @@ Included in the core package: `DarkPeak.Functional` (namespace `DarkPeak.Functio
 - Provider type arguments must match exactly: `TKey` is the function key (a `(T1, T2)` tuple for two arguments) and `TValue` is the function result, or the success value for `MemoizeResult` (not the `Result`). A mismatched provider is silently ignored, and without `WithMaxSize` or `WithExpiration` nothing is cached at all.
 - A provider alone (no `WithMaxSize` or `WithExpiration`) has no in-memory layer: every call goes to the provider. With either option an in-memory layer sits in front and the expiration is passed to the provider as its TTL.
 - Concurrent misses are deduplicated only without a provider; with a provider each concurrent miss runs the function.
+- Cache events and logs need the `configure` callback: the overloads without `configure` have no options, so there is nothing to attach `OnCacheEvent` or `WithLogging` to. Those overloads still emit `cache.requests` (unnamed, so no `cache.name` tag). The zero-argument `Memoize.Func` is a lazy singleton, not a lookup cache, and emits nothing.
+- `Eviction` is raised when a size limit drops an entry and `Expiration` when a stale entry is found; the metric tag `darkpeak.functional.cache.eviction.reason` is `size` or `expired` for the same two cases.
+- The synchronous factory still runs under the cache lock; only the `OnCacheEvent` handlers run outside it.
 
-API index: `Memoize`, `MemoizeResult`, `MemoizeOptions`, `ICacheProvider`, `Func`, `FuncAsync`, `WithExpiration`, `WithMaxSize`, `WithCacheProvider`, `Get`, `GetAsync`, `Set`, `SetAsync`, `Remove`, `RemoveAsync`
+API index: `Memoize`, `MemoizeResult`, `MemoizeOptions`, `ICacheProvider`, `CacheEvent`, `CacheEventKind`, `Func`, `FuncAsync`, `WithExpiration`, `WithMaxSize`, `WithCacheProvider`, `WithName`, `OnCacheEvent`, `Get`, `GetAsync`, `Set`, `SetAsync`, `Remove`, `RemoveAsync`

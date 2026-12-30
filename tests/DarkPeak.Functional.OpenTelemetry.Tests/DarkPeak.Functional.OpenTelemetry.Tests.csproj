@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <!-- Defaults to the latest 1.x SDK (what CI runs). Pin another with -p:OpenTelemetryVersion=1.9.0 -->
+    <OpenTelemetryVersion Condition="'$(OpenTelemetryVersion)' == ''">1.*</OpenTelemetryVersion>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="TUnit" Version="1.*" />
+    <PackageReference Include="OpenTelemetry" Version="$(OpenTelemetryVersion)" />
+    <PackageReference Include="OpenTelemetry.Extensions.Hosting" Version="$(OpenTelemetryVersion)" />
+    <PackageReference Include="OpenTelemetry.Exporter.InMemory" Version="$(OpenTelemetryVersion)" />
+    <ProjectReference Include="..\..\src\DarkPeak.Functional.OpenTelemetry\DarkPeak.Functional.OpenTelemetry.csproj" />
+    <ProjectReference Include="..\..\src\DarkPeak.Functional\DarkPeak.Functional.csproj" />
+  </ItemGroup>
+
+</Project>

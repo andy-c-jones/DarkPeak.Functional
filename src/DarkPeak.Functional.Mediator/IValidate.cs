@@ -4,7 +4,7 @@ namespace DarkPeak.Functional.Mediator;
 
 /// <summary>
 /// Defines a self-validating message. Implement this on commands, queries, or requests
-/// to enable automatic validation via <see cref="ResultValidationBehavior{TMessage, T}"/>.
+/// to enable automatic validation via <see cref="ResultValidationBehavior{TMessage, TResponse}"/>.
 /// </summary>
 public interface IValidate
 {

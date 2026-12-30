@@ -18,7 +18,9 @@
     <ProjectReference Include="..\..\src\DarkPeak.Functional.EntityFramework\DarkPeak.Functional.EntityFramework.csproj" />
     <ProjectReference Include="..\..\src\DarkPeak.Functional.HealthChecks\DarkPeak.Functional.HealthChecks.csproj" />
     <ProjectReference Include="..\..\src\DarkPeak.Functional.Http\DarkPeak.Functional.Http.csproj" />
+    <ProjectReference Include="..\..\src\DarkPeak.Functional.Logging\DarkPeak.Functional.Logging.csproj" />
     <ProjectReference Include="..\..\src\DarkPeak.Functional.Mediator\DarkPeak.Functional.Mediator.csproj" />
+    <ProjectReference Include="..\..\src\DarkPeak.Functional.OpenTelemetry\DarkPeak.Functional.OpenTelemetry.csproj" />
     <ProjectReference Include="..\..\src\DarkPeak.Functional.Redis\DarkPeak.Functional.Redis.csproj" />
   </ItemGroup>
 

@@ -86,6 +86,33 @@ public static class Pipelines
         text.Pipe(value => value.Trim()).Pipe(value => value.ToUpperInvariant());
 }
 
+// An observer sees every step that runs, with its name, index and outcome. Keep it fast: it runs on the step's thread.
+public sealed class StepTimer(Action<string, TimeSpan, Error?> record) : IPipelineObserver
+{
+    public void StepStarting(PipelineStep step)
+    {
+    }
+
+    public void StepCompleted(PipelineStep step, TimeSpan elapsed, Error? error) =>
+        record($"{step.PipelineName}/{step.StepName}", elapsed, error);
+}
+
+public static class NamedPipelines
+{
+    static Result<int, Error> Parse(string input) =>
+        int.TryParse(input, out var number)
+            ? number
+            : new ValidationError { Message = "Not a number" };
+
+    // Names are optional and fixed: they label logs, spans and metrics. Unnamed steps are called step_1, step_2 and so on.
+    public static Func<string, Result<int, Error>> Counted(Action<string, TimeSpan, Error?> record) =>
+        Pipeline.Create<string, Error>("count")
+            .Then("parse", input => Parse(input))
+            .Then("double", number => number * 2)
+            .Observe(new StepTimer(record))
+            .Build();
+}
+
 public sealed record SignUp(string Name, int Age);
 
 public sealed record Member(string Name, int Age);

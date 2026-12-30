@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <PackageId>DarkPeak.Functional.OpenTelemetry</PackageId>
+    <Description>OpenTelemetry setup helpers for DarkPeak.Functional. Subscribe to the metrics and traces emitted by resilience policies, pipelines, caches and Mediator behaviors with one call on the OpenTelemetry builders instead of adding the meter and activity source by hand.</Description>
+    <PackageTags>functional;opentelemetry;otel;observability;metrics;tracing;telemetry;resilience</PackageTags>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <None Include="../../README.md" Pack="true" PackagePath="/" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="OpenTelemetry.Api.ProviderBuilderExtensions" Version="1.15.3" />
+    <ProjectReference Include="..\DarkPeak.Functional\DarkPeak.Functional.csproj" />
+  </ItemGroup>
+
+</Project>

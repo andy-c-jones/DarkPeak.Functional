@@ -42,6 +42,8 @@ To turn it off or remove it:
 
 If your agent does not load the skill by itself, start with "For any C# work, load the darkpeak-functional skill first", or put that sentence in `AGENTS.md`. The skill, its references and how it is maintained are described in [plugins/darkpeak-functional](https://github.com/andy-c-jones/DarkPeak.Functional/tree/main/plugins/darkpeak-functional).
 
+This repository enables the plugin for itself in `.github/copilot/settings.json`, so Copilot sessions in a trusted checkout use the skill too. Repository instructions override it here, and packages are referenced as projects.
+
 ## Packages
 
 | Package | Version | Description |
@@ -53,9 +55,13 @@ If your agent does not load the skill by itself, start with "For any C# work, lo
 | **DarkPeak.Functional.Dapper** | [![NuGet](https://img.shields.io/nuget/v/DarkPeak.Functional.Dapper.svg)](https://www.nuget.org/packages/DarkPeak.Functional.Dapper/) | Wraps Dapper queries and commands in `Result<T, Error>` with typed `DatabaseError` mapping and transaction support. |
 | **DarkPeak.Functional.EntityFramework** | [![NuGet](https://img.shields.io/nuget/v/DarkPeak.Functional.EntityFramework.svg)](https://www.nuget.org/packages/DarkPeak.Functional.EntityFramework/) | Wraps EF Core operations in `Result<T, Error>` with typed errors for concurrency, save failures, and general database exceptions. |
 | **DarkPeak.Functional.HealthChecks** | [![NuGet](https://img.shields.io/nuget/v/DarkPeak.Functional.HealthChecks.svg)](https://www.nuget.org/packages/DarkPeak.Functional.HealthChecks/) | ASP.NET Core health check implementations for `CircuitBreakerPolicy` and `ICacheProvider`, with fluent `IHealthChecksBuilder` registration. |
-| **DarkPeak.Functional.Mediator** | [![NuGet](https://img.shields.io/nuget/v/DarkPeak.Functional.Mediator.svg)](https://www.nuget.org/packages/DarkPeak.Functional.Mediator/) | Mediator CQRS integration providing `IResultCommand`, `IResultQuery`, validation pipeline behavior, and exception handling that wraps responses in `Result<T, Error>`. |
+| **DarkPeak.Functional.Logging** | [![NuGet](https://img.shields.io/nuget/v/DarkPeak.Functional.Logging.svg)](https://www.nuget.org/packages/DarkPeak.Functional.Logging/) | `ILogger` integration: `LogOnFailure`, `LogOnNone` and `LogOnInvalid` helpers for `Result`, `Option` and `Validation`, and `WithLogging` for retry, circuit breaker and bulkhead policies and for pipeline steps and memoized caches. |
+| **DarkPeak.Functional.Mediator** | [![NuGet](https://img.shields.io/nuget/v/DarkPeak.Functional.Mediator.svg)](https://www.nuget.org/packages/DarkPeak.Functional.Mediator/) | Mediator CQRS integration providing `IResultCommand`, `IResultQuery`, validation pipeline behavior, exception handling that wraps responses in `Result<T, Error>`, and a telemetry behavior that adds a span, a duration histogram and logging to every Result-returning request. |
+| **DarkPeak.Functional.OpenTelemetry** | [![NuGet](https://img.shields.io/nuget/v/DarkPeak.Functional.OpenTelemetry.svg)](https://www.nuget.org/packages/DarkPeak.Functional.OpenTelemetry/) | OpenTelemetry setup helpers: `WithDarkPeakFunctional()` and `AddDarkPeakFunctional()` subscribe the OpenTelemetry builders to the metrics and traces emitted by DarkPeak.Functional, without calling `AddMeter` and `AddSource` by hand. Depends on the OpenTelemetry API, not the SDK. |
 
 Core types support exhaustive `Match` and switch expressions, LINQ query syntax where appropriate, and async APIs across the library.
+
+The core package also emits OpenTelemetry-compatible metrics and traces for the retry, circuit breaker, timeout and bulkhead policies, for pipelines and for memoized function caches using only the .NET `Meter` and `ActivitySource` APIs. There is no OpenTelemetry dependency in core: call `AddDarkPeakFunctional()` from `DarkPeak.Functional.OpenTelemetry`, or subscribe by name with `AddMeter(FunctionalTelemetry.MeterName)` and `AddSource(FunctionalTelemetry.ActivitySourceName)`. See the [OpenTelemetry article](docs/articles/telemetry.md).
 
 ## Example
 
