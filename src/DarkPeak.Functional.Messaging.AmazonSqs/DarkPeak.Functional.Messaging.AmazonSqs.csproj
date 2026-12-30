@@ -14,6 +14,10 @@
   </ItemGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="DarkPeak.Functional.Messaging.AmazonSqs.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
     <!-- The floor, pinned rather than floating; the AWSSDK.Core it pulls in is a release without GHSA-9cvc-h2w8-phrp. -->
     <PackageReference Include="AWSSDK.SQS" Version="4.1.0" />
     <ProjectReference Include="..\DarkPeak.Functional.Messaging.Abstractions\DarkPeak.Functional.Messaging.Abstractions.csproj" />
