@@ -220,7 +220,7 @@ Messaging logs the same way, through its own `[LoggerMessage]` methods and the `
 | 501, 502 | `DarkPeak.Functional.Messaging.Dapper` |
 | 551, 552 | `DarkPeak.Functional.Messaging.EntityFramework` |
 | 601 to 699 | `DarkPeak.Functional.Messaging.Kafka` |
-| 701 to 799 | Reserved for `DarkPeak.Functional.Messaging.AmazonSqs` |
+| 701 to 799 | `DarkPeak.Functional.Messaging.AmazonSqs` |
 | 801 to 849 | Reserved for `DarkPeak.Functional.Messaging.AspNet`, which logs nothing today |
 
 Message bodies and headers are never logged. See [messaging](messaging.md#telemetry-and-logging).
