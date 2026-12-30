@@ -292,4 +292,6 @@ Library code now switches on the cases directly instead of checking `IsSuccess` 
 ## Dependencies
 
 - `DarkPeak.Functional.EntityFramework` references `Microsoft.EntityFrameworkCore` 11.x.
+- `DarkPeak.Functional.HealthChecks` references `Microsoft.Extensions.Diagnostics.HealthChecks` 11.x.
+- `DarkPeak.Functional.Redis` references `StackExchange.Redis` 3.x (1.16.4 was built against 2.x). Check the StackExchange.Redis 3.0 release notes if your application uses the Redis client directly.
 - `DarkPeak.Functional.Mediator` no longer references `Microsoft.Extensions.DependencyInjection.Abstractions` as a package, because .NET 11 ships it in the shared framework.
