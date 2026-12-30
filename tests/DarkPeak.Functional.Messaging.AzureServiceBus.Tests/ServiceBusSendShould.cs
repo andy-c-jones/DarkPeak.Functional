@@ -1,0 +1,247 @@
+using Azure.Messaging.ServiceBus;
+using TUnit.Assertions.Enums;
+
+namespace DarkPeak.Functional.Messaging.AzureServiceBus.Tests;
+
+// Sending: what reaches the broker for one message and for a batch, how batches are cut, and what a failure looks like to the caller.
+public sealed class ServiceBusSendShould
+{
+    [Test]
+    public async Task Send_a_message_with_its_logical_id_as_the_brokers_id_and_let_duplicate_detection_absorb_a_re_send()
+    {
+        await using var rig = Rig.Create();
+        var queue = rig.AddQueue(dedupe: true);
+
+        await rig.SendAsync("q", "m-1");
+        await rig.SendAsync("q", "m-1");
+        await rig.SendAsync("q", "m-2");
+
+        await Assert.That(queue.Live().Select(message => message.Id).ToArray()).IsEquivalentTo(["m-1", "m-2"]);
+        await Assert.That(rig.Bus.Entries()).Contains("dedupe q m-1");
+    }
+
+    [Test]
+    public async Task Give_a_replay_an_id_of_its_own_so_that_duplicate_detection_cannot_swallow_it()
+    {
+        await using var rig = Rig.Create();
+        var queue = rig.AddQueue(dedupe: true);
+
+        await rig.SendAsync("q", "m-1");
+        await rig.SendAsync("q", "m-1", headers: new Dictionary<string, string> { [MessagingHeaders.ReplayCount] = "1" });
+
+        await Assert.That(queue.Live().Select(message => message.Id).ToArray()).IsEquivalentTo(["m-1", "m-1:replay-1"]);
+    }
+
+    [Test]
+    public async Task Schedule_a_message_with_a_delivery_delay_and_hold_it_back_until_it_is_due()
+    {
+        await using var rig = Rig.Create(fakeClock: true);
+        rig.AddQueue();
+        var recorder = new Recorder();
+        await rig.StartAsync("q", recorder.Processor);
+
+        await rig.SendAsync("q", "m-1", deliverAfter: TimeSpan.FromMinutes(10));
+
+        await Assert.That(rig.Bus.Entries()).Contains("schedule q m-1");
+        await Assert.That(await recorder.ArrivesAsync(TimeSpan.FromMilliseconds(200))).IsFalse();
+        rig.Clock.Advance(TimeSpan.FromMinutes(10));
+        var delivery = await recorder.NextAsync();
+        await Assert.That(delivery.MessageId).IsEqualTo("m-1");
+    }
+
+    [Test]
+    public async Task Refuse_a_delivery_delay_on_a_message_with_an_ordering_key()
+    {
+        await using var rig = Rig.Create();
+        rig.AddQueue(sessions: true);
+
+        var sent = await rig.Transport.SendAsync(Messages.Outbound("q", "m-1", "A") with { DeliverAfter = TimeSpan.FromSeconds(5) }, CancellationToken.None);
+
+        var error = ((Failure<Unit, Error>)sent).Error;
+        await Assert.That(error).IsTypeOf<PublishError>();
+        await Assert.That(error.Code).IsEqualTo(PublishError.DeliverAfterUnsupportedCode);
+        await Assert.That(rig.Bus.Entries()).IsEmpty();
+    }
+
+    [Test]
+    public async Task Report_a_failed_send_as_a_publish_error_and_never_throw_for_the_broker()
+    {
+        await using var rig = Rig.Create();
+        rig.AddQueue("sessions", sessions: true);
+
+        var missing = await rig.Transport.SendAsync(Messages.Outbound("nowhere", "m-1"), CancellationToken.None);
+        var withoutSession = await rig.Transport.SendAsync(Messages.Outbound("sessions", "m-2"), CancellationToken.None);
+
+        var missingError = (PublishError)((Failure<Unit, Error>)missing).Error;
+        var rejected = (PublishError)((Failure<Unit, Error>)withoutSession).Error;
+        await Assert.That(missingError.Code).IsEqualTo("ENTITY_NOT_FOUND");
+        await Assert.That(missingError.Destination).IsEqualTo("nowhere");
+        await Assert.That(rejected.Code).IsEqualTo("BROKER_REJECTED");
+        await Assert.That(rejected.Destination).IsEqualTo("sessions");
+    }
+
+    [Test]
+    public async Task Throw_only_for_the_callers_cancellation()
+    {
+        await using var rig = Rig.Create();
+        rig.AddQueue();
+        using var cancelled = new CancellationTokenSource();
+        await cancelled.CancelAsync();
+
+        var single = await Capture.ThrownAsync(() => rig.Transport.SendAsync(Messages.Outbound("q", "m-1"), cancelled.Token));
+        var batch = await Capture.ThrownAsync(() => rig.Transport.SendBatchAsync([Messages.Outbound("q", "m-1")], cancelled.Token));
+
+        await Assert.That(single is OperationCanceledException).IsTrue();
+        await Assert.That(batch is OperationCanceledException).IsTrue();
+        await Assert.That(rig.Bus.Entries()).IsEmpty();
+    }
+
+    [Test]
+    public async Task Send_a_batch_as_native_batches_with_one_result_per_message_in_order()
+    {
+        await using var rig = Rig.Create();
+        var queue = rig.AddQueue();
+        var batches = 0;
+        rig.Bus.Fault = (operation, _) =>
+        {
+            if (operation == "create-batch")
+                Interlocked.Increment(ref batches);
+        };
+
+        var results = await rig.Transport.SendBatchAsync([.. Enumerable.Range(1, 5).Select(i => Messages.Outbound("q", $"m-{i}"))], CancellationToken.None);
+
+        await Assert.That(results.Count).IsEqualTo(5);
+        await Assert.That(results.All(result => result is Success<Unit, Error>)).IsTrue();
+        await Assert.That(Volatile.Read(ref batches)).IsEqualTo(1);
+        await Assert.That(string.Join(",", queue.Live().Select(message => message.Id))).IsEqualTo("m-1,m-2,m-3,m-4,m-5");
+    }
+
+    [Test]
+    public async Task Start_a_new_batch_when_one_is_full_and_fail_a_message_that_does_not_fit_in_an_empty_one()
+    {
+        await using var rig = Rig.Create();
+        var queue = rig.AddQueue();
+        rig.Bus.MaxBatchBytes = 1200;
+        var batches = 0;
+        rig.Bus.Fault = (operation, _) =>
+        {
+            if (operation == "send-batch")
+                Interlocked.Increment(ref batches);
+        };
+
+        OutboundMessage Sized(string id, int bytes) => Messages.Outbound("q", id) with { Body = new byte[bytes] };
+
+        // Each message costs its body plus a fixed 256, so two of 300 bytes fit a batch of 1200 and a third does not.
+        var results = await rig.Transport.SendBatchAsync(
+            [Sized("a", 300), Sized("b", 300), Sized("huge", 5000), Sized("c", 300), Sized("d", 300)], CancellationToken.None);
+
+        await Assert.That(results.Select(result => result is Success<Unit, Error>).ToArray()).IsEquivalentTo([true, true, false, true, true], CollectionOrdering.Matching);
+        var tooLarge = (PublishError)((Failure<Unit, Error>)results[2]).Error;
+        await Assert.That(tooLarge.Code).IsEqualTo("MESSAGE_TOO_LARGE");
+        await Assert.That(tooLarge.Destination).IsEqualTo("q");
+        await Assert.That(Volatile.Read(ref batches)).IsEqualTo(2);
+        await Assert.That(string.Join(",", queue.Live().Select(message => message.Id))).IsEqualTo("a,b,c,d");
+    }
+
+    [Test]
+    public async Task Fail_every_member_of_a_batch_the_broker_refuses_and_none_of_the_others()
+    {
+        await using var rig = Rig.Create();
+        var queue = rig.AddQueue();
+        rig.Bus.MaxBatchBytes = 1200;
+        var refused = 1;
+        rig.Bus.Fault = (operation, _) =>
+        {
+            if (operation == "send-batch" && Interlocked.Exchange(ref refused, 0) == 1)
+                throw new ServiceBusException("the service is busy", ServiceBusFailureReason.ServiceBusy);
+        };
+
+        OutboundMessage Sized(string id) => Messages.Outbound("q", id) with { Body = new byte[300] };
+
+        var results = await rig.Transport.SendBatchAsync([Sized("a"), Sized("b"), Sized("c"), Sized("d")], CancellationToken.None);
+
+        // Two fit in a batch: the first batch (a, b) is refused as a whole, the second (c, d) is accepted.
+        await Assert.That(results.Select(result => result is Success<Unit, Error>).ToArray()).IsEquivalentTo([false, false, true, true], CollectionOrdering.Matching);
+        await Assert.That(((PublishError)((Failure<Unit, Error>)results[0]).Error).Code).IsEqualTo("SERVER_BUSY");
+        await Assert.That(((PublishError)((Failure<Unit, Error>)results[1]).Error).Code).IsEqualTo("SERVER_BUSY");
+        await Assert.That(string.Join(",", queue.Live().Select(message => message.Id))).IsEqualTo("c,d");
+    }
+
+    [Test]
+    public async Task Never_put_messages_of_different_ordering_keys_in_one_native_batch()
+    {
+        await using var rig = Rig.Create();
+        var queue = rig.AddQueue(sessions: true);
+        rig.Bus.RefuseBatchesAcrossSessions = true;
+        var batches = 0;
+        rig.Bus.Fault = (operation, _) =>
+        {
+            if (operation == "send-batch")
+                Interlocked.Increment(ref batches);
+        };
+
+        var results = await rig.Transport.SendBatchAsync(
+            [
+                Messages.Outbound("q", "A1", "A"),
+                Messages.Outbound("q", "B1", "B"),
+                Messages.Outbound("q", "A2", "A"),
+                Messages.Outbound("q", "C1", "C"),
+                Messages.Outbound("q", "B2", "B"),
+            ],
+            CancellationToken.None);
+
+        // A partitioned entity refuses a batch across sessions: one batch per key, so each key's messages stay together and in order.
+        await Assert.That(results.All(result => result is Success<Unit, Error>)).IsTrue();
+        await Assert.That(Volatile.Read(ref batches)).IsEqualTo(3);
+        await Assert.That(string.Join(",", queue.Live().Select(message => message.Id))).IsEqualTo("A1,A2,B1,B2,C1");
+    }
+
+    [Test]
+    public async Task Keep_the_messages_of_one_batch_for_different_destinations_apart_and_those_without_a_key_together()
+    {
+        await using var rig = Rig.Create();
+        var first = rig.AddQueue("one");
+        var second = rig.AddQueue("two");
+        var batches = new List<string>();
+        rig.Bus.Fault = (operation, queue) =>
+        {
+            if (operation == "send-batch")
+            {
+                lock (batches)
+                    batches.Add(queue);
+            }
+        };
+
+        var results = await rig.Transport.SendBatchAsync(
+            [Messages.Outbound("one", "m-1"), Messages.Outbound("two", "m-2"), Messages.Outbound("one", "m-3"), Messages.Outbound("two", "m-4")],
+            CancellationToken.None);
+
+        await Assert.That(results.All(result => result is Success<Unit, Error>)).IsTrue();
+        await Assert.That(string.Join(",", batches)).IsEqualTo("one,two");
+        await Assert.That(string.Join(",", first.Live().Select(message => message.Id))).IsEqualTo("m-1,m-3");
+        await Assert.That(string.Join(",", second.Live().Select(message => message.Id))).IsEqualTo("m-2,m-4");
+    }
+
+    [Test]
+    public async Task Schedule_the_delayed_messages_of_a_batch_one_by_one_and_report_what_cannot_be_sent_next_to_what_can()
+    {
+        await using var rig = Rig.Create(fakeClock: true);
+        var queue = rig.AddQueue();
+
+        var results = await rig.Transport.SendBatchAsync(
+            [
+                Messages.Outbound("q", "now"),
+                Messages.Outbound("q", "later") with { DeliverAfter = TimeSpan.FromMinutes(1) },
+                Messages.Outbound("q", string.Empty),
+                Messages.Outbound("nowhere", "lost"),
+            ],
+            CancellationToken.None);
+
+        await Assert.That(results.Select(result => result is Success<Unit, Error>).ToArray()).IsEquivalentTo([true, true, false, false], CollectionOrdering.Matching);
+        await Assert.That(((Failure<Unit, Error>)results[2]).Error.Code).IsEqualTo("MESSAGE_ID_REQUIRED");
+        await Assert.That(((Failure<Unit, Error>)results[3]).Error.Code).IsEqualTo("ENTITY_NOT_FOUND");
+        await Assert.That(rig.Bus.Entries()).Contains("send q now");
+        await Assert.That(rig.Bus.Entries()).Contains("schedule q later");
+        await Assert.That(queue.LiveCount).IsEqualTo(2);
+    }
+}

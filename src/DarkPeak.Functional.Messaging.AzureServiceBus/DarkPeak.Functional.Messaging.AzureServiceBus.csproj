@@ -3,7 +3,7 @@
   <PropertyGroup>
     <PackageId>DarkPeak.Functional.Messaging.AzureServiceBus</PackageId>
     <RootNamespace>DarkPeak.Functional.Messaging.AzureServiceBus</RootNamespace>
-    <Description>Azure Service Bus transport for DarkPeak.Functional.Messaging: processors with lock renewal, scheduled-copy retries, sessions for ordering and request/reply, and dead-letter sub-queue access.</Description>
+    <Description>Azure Service Bus transport for DarkPeak.Functional.Messaging: a receive pump with lock renewal, scheduled-copy retries that are confirmed before the original is completed, sessions for ordering and request/reply, and dead-letter sub-queue access, over entities you provision yourself.</Description>
     <PackageTags>functional;messaging;azure;service-bus;message-queue;result;event-driven</PackageTags>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <IsPackable>false</IsPackable>
@@ -11,6 +11,10 @@
 
   <ItemGroup>
     <None Include="../../README.md" Pack="true" PackagePath="/" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="DarkPeak.Functional.Messaging.AzureServiceBus.Tests" />
   </ItemGroup>
 
   <ItemGroup>
