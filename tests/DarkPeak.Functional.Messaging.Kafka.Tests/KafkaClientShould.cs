@@ -250,7 +250,22 @@ public sealed class KafkaClientShould : TransportContract
         await Assert.That(error is MessagingConfigurationError { Code: "UnknownTopicOrPart" }).IsTrue();
         await Assert.That(error.Message).Contains("(UnknownTopicOrPart)");
         await Assert.That(watch.Elapsed).IsLessThan(MockKafka.Timeout);
-        await Assert.That(broker.Describe().Topics.Any(t => t.Topic.StartsWith(topic, StringComparison.Ordinal))).IsFalse();
+        await Assert.That(broker.Describe(MockKafka.Timeout).Topics.Any(t => t.Topic.StartsWith(topic, StringComparison.Ordinal))).IsFalse();
+    }
+
+    [Test]
+    public async Task Refuse_missing_auxiliary_topics_without_creating_them_when_topology_is_disabled()
+    {
+        await using var broker = new MockKafka();
+        var topic = $"external-{Guid.NewGuid():N}";
+        broker.Declare(topic);
+
+        var started = await broker.Transport.StartConsumingAsync(new ConsumeEndpoint { Queue = topic, Name = topic },
+            (_, _) => Task.FromResult<Disposition>(new Acknowledge()), CancellationToken.None);
+
+        await Assert.That(started is Failure<IConsumerHandle, Error>(MessagingConfigurationError { Code: "UnknownTopicOrPart" })).IsTrue();
+        var matching = broker.Describe(MockKafka.Timeout).Topics.Select(t => t.Topic).Where(t => t.StartsWith(topic, StringComparison.Ordinal));
+        await Assert.That(matching).IsEquivalentTo([topic]);
     }
 
     private static T Success<T>(Result<T, Error> result) => result switch
@@ -344,7 +359,7 @@ internal sealed class MockKafka : ITransportHarness
         return [.. consumer.Committed(partitions, Timeout).Where(p => p.Offset != Offset.Unset).Select(p => p.Offset.Value)];
     }
 
-    internal Metadata Describe() => _admin.GetMetadata(Timeout);
+    internal Metadata Describe(TimeSpan timeout) => _admin.GetMetadata(timeout);
 
     // The mock creates a topic when a client that allows it asks for the topic's metadata.
     internal void Declare(string topic) => _admin.GetMetadata(topic, Timeout);

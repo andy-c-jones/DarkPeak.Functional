@@ -135,11 +135,14 @@ internal sealed class KafkaConsumer : IConsumerHandle
                     }
                     catch (ConsumeException e)
                     {
-                        // Confluent attaches a Message to every consume error, so this covers subscription errors
-                        // (a topic that metadata does not list) as well as undecodable records. Stopping never
-                        // stores an offset past a record the SDK could not decode.
-                        KafkaLog.ClientError(_logger, e.Error.Code);
-                        Fault(e.Error.Code.ToString());
+                        // Never store a later offset past a record the SDK failed to decode.
+                        if (e.ConsumerRecord?.Message is not null)
+                        {
+                            KafkaLog.ClientError(_logger, e.Error.Code);
+                            Fault(e.Error.Code.ToString());
+                        }
+                        else
+                            OnError(e.Error);
                     }
                 }
             }
