@@ -1,6 +1,6 @@
 # Logging
 
-The `DarkPeak.Functional.Logging` package integrates DarkPeak.Functional with `Microsoft.Extensions.Logging`. It lets you log failed results declaratively instead of repeating `if (result is Failure) logger.LogWarning(...)` at every call site, and it logs what resilience policies and pipelines do: retry attempts, circuit breaker state transitions, bulkhead rejections and pipeline steps.
+The `DarkPeak.Functional.Logging` package integrates DarkPeak.Functional with `Microsoft.Extensions.Logging`. It lets you log failed results declaratively instead of repeating `if (result is Failure) logger.LogWarning(...)` at every call site, and it logs what resilience policies, pipelines and memoized caches do: retry attempts, circuit breaker state transitions, bulkhead rejections, pipeline steps and cache hits, misses and evictions.
 
 The package depends only on the `ILogger` abstractions that ship in the .NET 11 shared framework. It does not bring a concrete logger, so it works with whichever provider your application configures (console, Serilog, OpenTelemetry, Application Insights, and so on).
 
@@ -160,6 +160,30 @@ Every step that runs logs when it starts and when it completes, and a failed ste
 - `WithLogging` adds a pipeline observer, so it composes with observers you add yourself with `Observe`, and it covers every step whatever the order of the builder calls.
 - Only `Result` outcomes are logged. An exception thrown by a step propagates unchanged and is not logged by the pipeline.
 
+## Logging Caches
+
+`WithLogging(logger)` is also available on the `MemoizeOptions` you receive in a `configure` callback. Name the cache so the log says which one it is about:
+
+```csharp
+var prices = Memoize.Func<string, decimal>(
+    LoadPrice,
+    opts => opts
+        .WithName("prices")
+        .WithMaxSize(1000)
+        .WithLogging(logger));
+```
+
+| Event ID | Event name | Level | Message | Properties |
+|----------|------------|-------|---------|------------|
+| 7 | `CacheHit` | `Debug` | `Cache prices hit in the memory layer` | `CacheName`, `CacheLayer` (`memory` or `provider`) |
+| 8 | `CacheMiss` | `Debug` | `Cache prices miss` | `CacheName` |
+| 9 | `CacheEntryDropped` | `Information` | `Cache prices dropped an entry (size)` | `CacheName`, `CacheEvictionReason` (`size` or `expired`) |
+
+- An unnamed cache logs as `unnamed`.
+- Cache keys and values are never logged.
+- `WithLogging` uses `OnCacheEvent`, so it composes with handlers you add yourself and runs after the cache has released its lock.
+- The `Memoize` and `MemoizeResult` overloads without a `configure` callback have no options to attach logging to, so they are not logged.
+
 ## Hooks Are Additive
 
 Before the logging package, `OnRetry`, `OnStateChange` and `OnRejected` each held a single callback, and calling one a second time replaced the first. That made it impossible for a library to add logging without overwriting your own callback.
@@ -179,7 +203,7 @@ var retry = Retry
 
 ## What Is Not Logged
 
-Logging for `Memoize` caches is not part of this package yet.
+The `Memoize` and `MemoizeResult` overloads without a `configure` callback, and `Memoize.Func` with no arguments, have no options to attach logging to. Everything else the package logs is listed above.
 
 ## API Reference
 
@@ -190,3 +214,4 @@ Logging for `Memoize` caches is not part of this package yet.
 | `ValidationLoggingExtensions` | `LogOnInvalid` on `Validation<T, TError>` and `Task<Validation<T, TError>>`, with and without a `LogLevel` |
 | `PolicyLoggingExtensions` | `WithLogging` on `RetryPolicy`, `CircuitBreakerPolicy`, `BulkheadPolicy`, `RetryPolicyBuilder`, `CircuitBreakerPolicyBuilder` and `BulkheadPolicyBuilder` |
 | `PipelineLoggingExtensions` | `WithLogging` on `Pipeline.IPipelineBuilder<TInput, TCurrent, TError>` and `Pipeline.IAsyncPipelineBuilder<TInput, TCurrent, TError>` |
+| `MemoizeLoggingExtensions` | `WithLogging` on `MemoizeOptions` |

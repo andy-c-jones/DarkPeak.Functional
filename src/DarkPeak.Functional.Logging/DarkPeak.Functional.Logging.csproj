@@ -2,7 +2,7 @@
 
   <PropertyGroup>
     <PackageId>DarkPeak.Functional.Logging</PackageId>
-    <Description>Microsoft.Extensions.Logging integration for DarkPeak.Functional. Log failed Results, empty Options and invalid Validations declaratively, and log retry attempts, circuit breaker state changes, bulkhead rejections and pipeline steps from resilience policies and pipelines.</Description>
+    <Description>Microsoft.Extensions.Logging integration for DarkPeak.Functional. Log failed Results, empty Options and invalid Validations declaratively, and log retry attempts, circuit breaker state changes, bulkhead rejections, pipeline steps and cache hits, misses and evictions from resilience policies, pipelines and memoized functions.</Description>
     <PackageTags>functional;logging;ilogger;result;option;validation;retry;circuit-breaker;bulkhead;resilience;observability</PackageTags>
     <PackageReadmeFile>README.md</PackageReadmeFile>
   </PropertyGroup>

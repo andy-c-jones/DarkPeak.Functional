@@ -56,6 +56,27 @@ internal static partial class LogMessages
         ILogger logger, string pipelineName, string stepName, int stepIndex, double elapsedMs,
         string errorType, string errorMessage);
 
+    [LoggerMessage(
+        EventId = 7,
+        EventName = "CacheHit",
+        Level = LogLevel.Debug,
+        Message = "Cache {CacheName} hit in the {CacheLayer} layer")]
+    internal static partial void CacheHit(ILogger logger, string cacheName, string cacheLayer);
+
+    [LoggerMessage(
+        EventId = 8,
+        EventName = "CacheMiss",
+        Level = LogLevel.Debug,
+        Message = "Cache {CacheName} miss")]
+    internal static partial void CacheMiss(ILogger logger, string cacheName);
+
+    [LoggerMessage(
+        EventId = 9,
+        EventName = "CacheEntryDropped",
+        Level = LogLevel.Information,
+        Message = "Cache {CacheName} dropped an entry ({CacheEvictionReason})")]
+    internal static partial void CacheEntryDropped(ILogger logger, string cacheName, string cacheEvictionReason);
+
     internal static string ErrorType(Error error) => error.GetType().Name;
 
     // The user's own message template is logged as written, with the error appended as structured

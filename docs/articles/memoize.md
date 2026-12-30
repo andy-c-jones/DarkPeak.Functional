@@ -143,6 +143,38 @@ var cached = Memoize.FuncAsync<string, ApiResponse>(
         .WithCacheProvider(myProvider));
 ```
 
+## Observing the Cache
+
+Name a cache and subscribe to what it does with `WithName` and `OnCacheEvent`. This is available on every overload that takes a `configure` callback, for both `Memoize` and `MemoizeResult`:
+
+```csharp
+var prices = Memoize.Func<string, decimal>(
+    LoadPrice,
+    opts => opts
+        .WithName("prices")
+        .WithExpiration(TimeSpan.FromMinutes(5))
+        .WithMaxSize(1000)
+        .OnCacheEvent(e => metrics.Increment($"cache.{e.CacheName}.{e.Kind}")));
+```
+
+The handler receives a `CacheEvent` with the cache name and one of these kinds:
+
+| `CacheEventKind` | When it is raised |
+|------------------|-------------------|
+| `MemoryHit` | The in-memory cache answered the lookup |
+| `ProviderHit` | The in-memory cache missed and the external `ICacheProvider` answered, so the value was copied into memory |
+| `Miss` | Nothing had the value, so the function ran |
+| `Expiration` | An entry was dropped because it outlived `WithExpiration` (entries expire when they are next looked up) |
+| `Eviction` | The least recently used entry was dropped because `WithMaxSize` was reached |
+
+- Handlers are additive and run in registration order, like the policy hooks.
+- Handlers run on the calling thread **after** the cache has released its internal lock, so a handler can call back into the memoized function. An exception from a handler propagates to the caller, so keep handlers fast and safe.
+- Events carry the cache name and the kind only. Cache keys and values are never included, so they are safe to log and to use as metric tags.
+- A single lookup can raise more than one event: for example an expired entry raises `Expiration` followed by `Miss`, and a miss that fills a full cache raises `Miss` followed by `Eviction`.
+- `MemoizeResult` caches only successes, so a call whose function returns a failure raises `Miss` and is not stored; the next call raises `Miss` again and runs the function again.
+
+Memoized functions also feed the OpenTelemetry-compatible `darkpeak.functional.cache.requests` and `darkpeak.functional.cache.evictions` counters, tagged with the cache name when you set one. The overloads without a `configure` callback emit the same counters without a name, but have no options to attach a handler to. See [OpenTelemetry](telemetry.md#caches). To log the events, add `WithLogging(logger)` from the [Logging package](logging.md#logging-caches).
+
 ## Thread Safety
 
 All memoization is thread-safe:

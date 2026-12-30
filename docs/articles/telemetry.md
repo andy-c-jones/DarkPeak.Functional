@@ -1,6 +1,6 @@
 # OpenTelemetry & Telemetry
 
-DarkPeak.Functional emits metrics and traces for its resilience policies and pipelines, and records failed results on the current trace. The instrumentation is OpenTelemetry-compatible but has **no dependency on the OpenTelemetry SDK**: it uses the `System.Diagnostics.Metrics` and `System.Diagnostics` APIs that ship with .NET, and your application decides whether anything listens.
+DarkPeak.Functional emits metrics and traces for its resilience policies, pipelines and memoized function caches, and records failed results on the current trace. The instrumentation is OpenTelemetry-compatible but has **no dependency on the OpenTelemetry SDK**: it uses the `System.Diagnostics.Metrics` and `System.Diagnostics` APIs that ship with .NET, and your application decides whether anything listens.
 
 There is no separate telemetry package, and nothing to install beyond the OpenTelemetry packages your application already uses.
 
@@ -62,12 +62,30 @@ Meter `DarkPeak.Functional`.
 | `darkpeak.functional.bulkhead.rejections` | Counter | `{rejection}` | Requests rejected because the bulkhead was full | none |
 | `darkpeak.functional.timeout.expirations` | Counter | `{timeout}` | Operations that exceeded their timeout | none |
 | `darkpeak.functional.pipeline.step.duration` | Histogram | `s` | Duration of pipeline steps | `darkpeak.functional.pipeline.step.name`, `darkpeak.functional.pipeline.name` (named pipelines only), `error.type` (failed steps only) |
+| `darkpeak.functional.cache.requests` | Counter | `{request}` | Lookups in a memoized function, split into hits and misses | `darkpeak.functional.cache.result` (`hit`, `miss`), `darkpeak.functional.cache.layer` (`memory`, `provider`; hits only), `darkpeak.functional.cache.name` (named caches only) |
+| `darkpeak.functional.cache.evictions` | Counter | `{eviction}` | Entries dropped from an in-memory cache | `darkpeak.functional.cache.eviction.reason` (`size`, `expired`), `darkpeak.functional.cache.name` (named caches only) |
 
 Every tag is low cardinality: `error.type` is the name of an `Error` subtype, the circuit state is one of three fixed values, and the pipeline and step names are the fixed names you give them in code. Do not build those names from request data. The instruments carry no per-request or per-user values.
 
 The meter reports the retries that were *started*, so a call that succeeds on its first attempt adds nothing, and a call that fails after three attempts adds two. The final failure is visible on the span (see below).
 
 The pipeline histogram has no separate failure counter: the count of measurements that carry `error.type` is the number of failed steps. The histogram suggests second-scale bucket boundaries (1 ms to 10 s) to the SDK through `InstrumentAdvice`, because the SDK's default boundaries are tuned for milliseconds.
+
+### Caches
+
+The `Memoize` and `MemoizeResult` functions count every lookup and every dropped entry. The hit ratio of a cache is `hit / (hit + miss)` on `darkpeak.functional.cache.requests`, grouped by `darkpeak.functional.cache.name`:
+
+```csharp
+var prices = Memoize.Func<string, decimal>(
+    LoadPrice,
+    opts => opts.WithName("prices").WithExpiration(TimeSpan.FromMinutes(5)).WithMaxSize(1000));
+```
+
+- `darkpeak.functional.cache.name` comes from `WithName`. Use a fixed name, because it is a metric tag. The overloads without a `configure` callback cannot be named, so their lookups carry no name tag; the zero-argument `Memoize.Func` is a lazy singleton rather than a lookup cache and is not counted.
+- A hit with `darkpeak.functional.cache.layer` = `provider` was answered by the external `ICacheProvider` after the in-memory cache missed; `memory` means the in-memory cache answered.
+- An `expired` eviction is counted when an entry that outlived its time to live is next looked up, not at the moment it expires, because entries are not removed by a timer.
+- `MemoizeResult` does not cache failures, so each failed call counts as a miss.
+- The same events are available to your own code through `MemoizeOptions.OnCacheEvent`, and to logs through `WithLogging`. See [Memoize](memoize.md#observing-the-cache).
 
 ## Traces
 
@@ -151,7 +169,7 @@ Telemetry is opt-in at runtime. When no meter listener or activity listener subs
 - Circuit state names are constant strings, so nothing is boxed or formatted.
 - A pipeline run checks once whether anything observes it. If nothing does, it runs the plain step composition, so no per-step work happens at all.
 
-In a console benchmark with no listeners, `RetryPolicy.Execute` and `CircuitBreakerPolicy.Execute` allocated 0 bytes per call. A three-step synchronous pipeline allocated the same 96 bytes per call and took the same time, about 29 ns per call, as it did before pipelines were instrumented.
+In a console benchmark with no listeners, `RetryPolicy.Execute` and `CircuitBreakerPolicy.Execute` allocated 0 bytes per call. A three-step synchronous pipeline allocated the same 96 bytes per call and took the same time, about 29 ns per call, as it did before pipelines were instrumented. The memoized hit paths allocated the same bytes per call as before caches were instrumented (0 bytes for the simple `Memoize.Func` hit, 48 bytes for a hit with `WithMaxSize`) and took the same time to within measurement noise, about 5 ns and 23 ns per call.
 
 ## Testing
 
