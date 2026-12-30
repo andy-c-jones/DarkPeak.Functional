@@ -85,6 +85,10 @@ foreach ($file in $files) {
     }
 }
 
+# A run over several assemblies also writes a merged-*.trx that repeats every result of the per-assembly files, which
+# would count each test twice and halve every minimum. The same test with the same outcome is counted once.
+$results = @($results | Sort-Object Class, Test, Outcome, Reason -Unique)
+
 function Test-ClassMatch([string] $actual, [string] $wanted) {
     -not [string]::IsNullOrEmpty($actual) -and ($actual -eq $wanted -or $actual.EndsWith(".$wanted", [System.StringComparison]::Ordinal))
 }

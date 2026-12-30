@@ -51,6 +51,39 @@ jobs:
           --coverage --coverage-output-format cobertura
           --report-trx --results-directory "${{ github.workspace }}/TestResults"
 
+      # The broker and PostgreSQL suites run through Testcontainers, and a suite that never started would not be noticed by a
+      # summary line. The TRX proves that each class ran, with no skipped case and the expected number of passes. One call per
+      # class: the script adds the minimum over the classes it is given, and a later success must not hide an earlier failure.
+      - name: Check that the broker and database contract suites ran and passed
+        shell: pwsh
+        run: |
+          $transport = @(
+            'Deliver_a_sent_message_with_everything_the_publisher_set',
+            'Hand_the_messages_of_one_key_to_an_ordered_endpoint_one_at_a_time_in_publish_order',
+            'Wait_for_the_redelivery_delay_before_delivering_again',
+            'Dead_letter_with_the_reason_and_the_error_and_never_deliver_again',
+            'Route_a_reply_to_the_requester_by_its_address_and_correlation_id'
+          )
+          $store = @(
+            'Never_claim_the_same_entry_for_two_dispatchers_at_once',
+            'Reject_the_settlement_of_an_earlier_claim_and_let_the_current_owner_settle'
+          )
+          $suites = @(
+            @{ Class = 'RabbitMqTransportShould'; Minimum = 18; Required = $transport },
+            @{ Class = 'KafkaTransportShould'; Minimum = 21; Required = $transport },
+            @{ Class = 'SqsTransportShould'; Minimum = 18; Required = $transport },
+            @{ Class = 'DapperOutboxStoreShould'; Minimum = 21; Required = $store + 'Roll_back_inbox_outbox_and_business_effect_on_a_failed_result' },
+            @{ Class = 'EntityFrameworkOutboxStoreShould'; Minimum = 23; Required = $store + 'Roll_back_business_writes_inbox_and_outbox_on_a_failed_result' }
+          )
+          $failed = $false
+          foreach ($suite in $suites) {
+            $global:LASTEXITCODE = 0
+            ./.github/scripts/Assert-TestResults.ps1 -ResultsDirectory "${{ github.workspace }}/TestResults" `
+              -Class $suite.Class -MinimumPassed $suite.Minimum -NoSkips -RequireTest $suite.Required
+            if ($LASTEXITCODE -ne 0) { $failed = $true }
+          }
+          if ($failed) { exit 1 }
+
       - name: Publish test results
         if: always()
         uses: EnricoMi/publish-unit-test-result-action@v2
@@ -278,3 +311,100 @@ jobs:
         run: |
           docker logs azurite || true
           docker logs versitygw || true
+
+  # The Azure Service Bus transport contract against the Service Bus emulator. The emulator is a Microsoft container that
+  # needs a SQL Server container beside it, and the suite drains the queues it uses, so it only ever runs against this
+  # throwaway pair (EmulatorGuard refuses any other connection string). The connection string is set in this job only:
+  # in the build job the same fixture is skipped, and dotnet test reports an all-skipped run as passed.
+  servicebus-emulator:
+    name: Service Bus emulator
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      HUSKY: 0
+      SERVICEBUS_PROJECT: tests/DarkPeak.Functional.Messaging.AzureServiceBus.Tests
+      # The port is published on the IPv4 loopback only, so the connection string names 127.0.0.1 (EmulatorGuard accepts it).
+      # The client must be Azure.Messaging.ServiceBus 7.17.3 or later, the first release that honours UseDevelopmentEmulator.
+      DARKPEAK_SERVICEBUS_CONNECTION_STRING: Endpoint=sb://127.0.0.1;SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 11.0.x
+
+      - name: Start the Service Bus emulator and its SQL Server
+        shell: bash
+        run: |
+          set -euo pipefail
+          sql_password="Aa1!$(openssl rand -hex 16)"
+          echo "::add-mask::$sql_password"
+
+          docker network create servicebus-net
+          docker run -d --name servicebus-sql --network servicebus-net --network-alias mssql \
+            -e ACCEPT_EULA=Y -e MSSQL_SA_PASSWORD="$sql_password" \
+            mcr.microsoft.com/mssql/server:2022-latest
+          docker run -d --name servicebus-emulator --network servicebus-net \
+            -p 127.0.0.1:5672:5672 -p 127.0.0.1:5300:5300 \
+            -v "$GITHUB_WORKSPACE/$SERVICEBUS_PROJECT/emulator/Config.json:/ServiceBus_Emulator/ConfigFiles/Config.json" \
+            -e ACCEPT_EULA=Y -e MSSQL_SA_PASSWORD="$sql_password" -e SQL_SERVER=mssql -e EMULATOR_HTTP_PORT=5300 \
+            mcr.microsoft.com/azure-messaging/servicebus-emulator:latest
+
+          for attempt in $(seq 1 120); do
+            if curl --silent --fail http://127.0.0.1:5300/health > /dev/null; then
+              echo "The emulator is healthy after $attempt attempts."
+              exit 0
+            fi
+            sleep 2
+          done
+
+          echo "::error::The emulator did not become healthy."
+          docker logs servicebus-emulator || true
+          exit 1
+
+      - name: Run the transport contract against the emulator
+        run: >
+          dotnet test --project ${{ env.SERVICEBUS_PROJECT }} --configuration Release
+          --treenode-filter "/*/*/ServiceBusTransportShould/*"
+          --report-trx --results-directory TestResults/servicebus
+
+      # Reads the TRX, not the console. The contract has 18 cases and every one must have run and passed against the
+      # emulator: none may be skipped (a missing connection string skips them all) and none may be missing. Raise the
+      # number when a case is added to the shared transport contract. The named cases prove that a broker was reached
+      # (delivery, request/reply, per-key order, delayed redelivery, dead letters).
+      - name: Check that the contract ran against the emulator and passed
+        shell: pwsh
+        run: |
+          $required = @(
+            'Deliver_a_sent_message_with_everything_the_publisher_set',
+            'Hand_the_messages_of_one_key_to_an_ordered_endpoint_one_at_a_time_in_publish_order',
+            'Wait_for_the_redelivery_delay_before_delivering_again',
+            'Dead_letter_with_the_reason_and_the_error_and_never_deliver_again',
+            'Route_a_reply_to_the_requester_by_its_address_and_correlation_id'
+          )
+          ./.github/scripts/Assert-TestResults.ps1 -ResultsDirectory TestResults/servicebus `
+            -Class ServiceBusTransportShould -MinimumPassed 18 -NoSkips -RequireTest $required
+
+      - name: Show the emulator logs
+        if: failure()
+        shell: bash
+        run: |
+          docker logs servicebus-emulator || true
+          docker logs servicebus-sql | tail -n 50 || true
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: servicebus-emulator-trx
+          path: TestResults/servicebus/**/*.trx
+
+      - name: Remove the containers
+        if: always()
+        shell: bash
+        run: |
+          docker rm -f servicebus-emulator servicebus-sql || true
+          docker network rm servicebus-net || true

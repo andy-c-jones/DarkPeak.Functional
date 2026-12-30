@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="TUnit" Version="1.*" />
+    <PackageReference Include="Testcontainers.Kafka" Version="4.*" />
+    <PackageReference Include="Microsoft.Extensions.DependencyInjection" Version="11.*" />
+    <ProjectReference Include="..\..\src\DarkPeak.Functional.Messaging.Kafka\DarkPeak.Functional.Messaging.Kafka.csproj" />
+  </ItemGroup>
+
+  <!-- The reusable transport contract: Kafka must pass exactly what the in-memory transport passes. -->
+  <ItemGroup>
+    <Compile Include="..\Messaging.Contracts\**\*.cs" LinkBase="Contracts" />
+    <Compile Include="..\..\src\DarkPeak.Functional.Messaging.Kafka\OffsetWatermark.cs" Link="OffsetWatermark.cs" />
+  </ItemGroup>
+
+</Project>

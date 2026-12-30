@@ -1,8 +1,8 @@
 # OpenTelemetry & Telemetry
 
-DarkPeak.Functional emits metrics and traces for its resilience policies, pipelines, memoized function caches and, with `DarkPeak.Functional.Mediator`, Mediator requests, and records failed results on the current trace. The instrumentation is OpenTelemetry-compatible but has **no dependency on the OpenTelemetry SDK**: it uses the `System.Diagnostics.Metrics` and `System.Diagnostics` APIs that ship with .NET, and your application decides whether anything listens.
+DarkPeak.Functional emits metrics and traces for its resilience policies, pipelines, memoized function caches and, with `DarkPeak.Functional.Mediator` and `DarkPeak.Functional.Messaging`, Mediator requests and [messages](messaging.md), and records failed results on the current trace. The instrumentation is OpenTelemetry-compatible but has **no dependency on the OpenTelemetry SDK**: it uses the `System.Diagnostics.Metrics` and `System.Diagnostics` APIs that ship with .NET, and your application decides whether anything listens.
 
-The instrumentation lives in core `DarkPeak.Functional` (the Mediator behavior lives in `DarkPeak.Functional.Mediator` and uses the same names), so nothing extra is needed to produce it. The optional [`DarkPeak.Functional.OpenTelemetry`](#with-the-opentelemetry-package) package is a thin set of OpenTelemetry builder extensions that subscribes to it for you. Without the package, you call `AddMeter` and `AddSource` with the names yourself.
+The instrumentation lives in core `DarkPeak.Functional` (the Mediator behavior and the messaging runtime live in their own packages and use the same names), so nothing extra is needed to produce it. The optional [`DarkPeak.Functional.OpenTelemetry`](#with-the-opentelemetry-package) package is a thin set of OpenTelemetry builder extensions that subscribes to it for you. Without the package, you call `AddMeter` and `AddSource` with the names yourself.
 
 | Signal | How it reaches OpenTelemetry |
 |--------|------------------------------|
@@ -100,6 +100,14 @@ Meter `DarkPeak.Functional`.
 | `darkpeak.functional.cache.requests` | Counter | `{request}` | Lookups in a memoized function, split into hits and misses | `darkpeak.functional.cache.result` (`hit`, `miss`), `darkpeak.functional.cache.layer` (`memory`, `provider`; hits only), `darkpeak.functional.cache.name` (named caches only) |
 | `darkpeak.functional.cache.evictions` | Counter | `{eviction}` | Entries dropped from an in-memory cache | `darkpeak.functional.cache.eviction.reason` (`size`, `expired`), `darkpeak.functional.cache.name` (named caches only) |
 | `darkpeak.functional.mediator.request.duration` | Histogram | `s` | Duration of [Mediator](mediator.md#telemetry-and-logging) requests with a `Result` response type | `darkpeak.functional.mediator.message.type`, `error.type` (failed results, exceptions and cancellations) |
+| `darkpeak.functional.messaging.publish.duration` | Histogram | `s` | Duration of publishing a [message](messaging.md#telemetry-and-logging) | `messaging.system`, `messaging.destination.name`, `error.type` (failed publishes only) |
+| `darkpeak.functional.messaging.process.duration` | Histogram | `s` | Duration of handling one delivery, or one batch | `messaging.system`, `messaging.destination.name`, `darkpeak.functional.messaging.disposition` (`acknowledge`, `redeliver`, `dead_letter`; single deliveries) or `darkpeak.functional.messaging.result` (`success`, `failure`; batches) |
+| `darkpeak.functional.messaging.request.duration` | Histogram | `s` | Duration of a [request](messaging-request-reply.md) until its reply, failure or timeout | `messaging.system`, `messaging.destination.name`, `error.type` (failed requests only) |
+| `darkpeak.functional.messaging.batch.size` | Histogram | `{message}` | Messages handled together by a batch consumer | `messaging.system`, `messaging.destination.name` |
+| `darkpeak.functional.messaging.dead_letters` | Counter | `{message}` | Messages the runtime dead-lettered | `messaging.system`, `messaging.destination.name`, `darkpeak.functional.messaging.dead_letter.reason` (`permanent`, `max_delivery_attempts`, `other`) |
+| `darkpeak.functional.messaging.consumer.pauses` | Counter | `{pause}` | Times a consumer was paused | `darkpeak.functional.messaging.pause.reason` (`manual`, `dead_letter`, `circuit`) |
+| `darkpeak.functional.messaging.outbox.dispatch` | Counter | `{message}` | [Outbox](messaging-outbox.md) entries by dispatch result | `darkpeak.functional.messaging.result` (`sent`, `rescheduled`, `parked`) |
+| `darkpeak.functional.messaging.operations` | Counter | `{operation}` | Operator actions on consumers and dead letters | `darkpeak.functional.messaging.operation` (`pause`, `resume`, `replay`, `replay_dry_run`) |
 
 Every tag is low cardinality: `error.type` names an `Error` subtype or an exception type, the circuit state is one of three fixed values, and the pipeline and step names are the fixed names you give them in code. Do not build those names from request data. The instruments carry no per-request or per-user values.
 
@@ -141,6 +149,8 @@ Activity source `DarkPeak.Functional`. Each execution through a policy or a pipe
 | `pipeline` | A built [`Pipeline`](pipeline.md) | `darkpeak.functional.pipeline.name` (named pipelines only) |
 | `pipeline.step` | One step of a pipeline | `darkpeak.functional.pipeline.step.name`, `darkpeak.functional.pipeline.step.index`, `darkpeak.functional.pipeline.name` (named pipelines only) |
 | `mediator.request` | A Mediator request that returns a `Result`, from `ResultTelemetryBehavior` | `darkpeak.functional.mediator.message.type` |
+| `publish {destination}` | Publishing a [message](messaging.md#telemetry-and-logging) (producer span) | `messaging.system`, `messaging.destination.name`, `messaging.operation.type` (`send`), `messaging.message.id` |
+| `process {queue}` | Handling a delivery (consumer span, a child of the publisher through the `traceparent` and `tracestate` message headers); a batch is one root span with a link per message | `messaging.system`, `messaging.destination.name`, `messaging.operation.type` (`process`), `messaging.message.id` (single deliveries), `darkpeak.functional.messaging.message.type` (several types on one queue) |
 
 When a policy, a pipeline or a pipeline step returns a failed result, the span status is set to `Error` and the `error.type` attribute is set to the `Error` subtype name, for example `ExternalServiceError`, `CircuitBreakerOpenError`, `BulkheadRejectedError` or `TimeoutError`. A successful result leaves the status unset, which is what the OpenTelemetry conventions ask of instrumentation libraries.
 

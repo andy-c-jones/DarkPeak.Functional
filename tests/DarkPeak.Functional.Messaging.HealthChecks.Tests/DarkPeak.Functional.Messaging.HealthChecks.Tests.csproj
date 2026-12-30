@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="TUnit" Version="1.*" />
+    <PackageReference Include="Microsoft.Extensions.DependencyInjection" Version="11.*" />
+    <ProjectReference Include="..\..\src\DarkPeak.Functional.Messaging\DarkPeak.Functional.Messaging.csproj" />
+    <ProjectReference Include="..\..\src\DarkPeak.Functional.Messaging.HealthChecks\DarkPeak.Functional.Messaging.HealthChecks.csproj" />
+  </ItemGroup>
+
+</Project>

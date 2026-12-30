@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="TUnit" Version="1.*" />
+    <PackageReference Include="Testcontainers.PostgreSql" Version="4.*" />
+    <PackageReference Include="Npgsql" Version="11.*" />
+    <PackageReference Include="Microsoft.Data.Sqlite" Version="11.*" />
+    <PackageReference Include="Microsoft.Extensions.DependencyInjection" Version="11.*" />
+    <ProjectReference Include="..\..\src\DarkPeak.Functional.Messaging.Dapper\DarkPeak.Functional.Messaging.Dapper.csproj" />
+  </ItemGroup>
+
+  <!-- The reusable store contract: the Dapper store must pass exactly what the in-memory store passes. -->
+  <ItemGroup>
+    <Compile Include="..\Messaging.Contracts\**\*.cs" LinkBase="Contracts" />
+  </ItemGroup>
+
+</Project>

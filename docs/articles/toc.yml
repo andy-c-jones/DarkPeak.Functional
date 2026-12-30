@@ -58,5 +58,15 @@
   href: mediator.md
 - name: Object Storage
   href: storage.md
+- name: Messaging
+  href: messaging.md
+- name: "Messaging: Request/Reply and Dead Letters"
+  href: messaging-request-reply.md
+- name: "Messaging: Outbox and Inbox"
+  href: messaging-outbox.md
+- name: "Messaging: Health Checks and Operations"
+  href: messaging-operations.md
+- name: "Messaging: Providers"
+  href: messaging-providers.md
 - name: "Example: Blazor Form"
   href: example-blazor-form.md

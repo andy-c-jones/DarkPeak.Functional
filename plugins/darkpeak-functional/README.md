@@ -8,7 +8,7 @@ An opt-in agent skill that makes coding agents write strictly functional C# on .
 
 - Writes immutable records with `init` and `required` members, `with` expressions, closed hierarchies and C# 15 unions, and LINQ and pattern matching instead of loops and mutation.
 - Models absence with `Option`, expected failure with `Result`, and accumulated errors with `Validation`, instead of `null` and exceptions.
-- Uses the library for retries, circuit breaking, bulkheads, timeouts, memoization, HTTP, ASP.NET results, Dapper, EF Core, Mediator, health checks and JSON, instead of hand-rolling them.
+- Uses the library for retries, circuit breaking, bulkheads, timeouts, memoization, HTTP, ASP.NET results, Dapper, EF Core, Mediator, health checks, JSON and message queues (consumers, publishing, request/reply, outbox) instead of hand-rolling them.
 - Keeps framework-mandated mutable types at the edges and maps them to immutable domain types.
 
 ## Layout

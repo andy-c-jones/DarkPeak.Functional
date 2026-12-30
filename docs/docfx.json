@@ -17,7 +17,17 @@
             "src/DarkPeak.Functional.Storage/**/*.csproj",
             "src/DarkPeak.Functional.Storage.AzureBlobs/**/*.csproj",
             "src/DarkPeak.Functional.Storage.S3/**/*.csproj",
-            "src/DarkPeak.Functional.OpenTelemetry/**/*.csproj"
+            "src/DarkPeak.Functional.OpenTelemetry/**/*.csproj",
+            "src/DarkPeak.Functional.Messaging.Abstractions/**/*.csproj",
+            "src/DarkPeak.Functional.Messaging/**/*.csproj",
+            "src/DarkPeak.Functional.Messaging.RabbitMQ/**/*.csproj",
+            "src/DarkPeak.Functional.Messaging.Kafka/**/*.csproj",
+            "src/DarkPeak.Functional.Messaging.AzureServiceBus/**/*.csproj",
+            "src/DarkPeak.Functional.Messaging.AmazonSqs/**/*.csproj",
+            "src/DarkPeak.Functional.Messaging.Dapper/**/*.csproj",
+            "src/DarkPeak.Functional.Messaging.EntityFramework/**/*.csproj",
+            "src/DarkPeak.Functional.Messaging.HealthChecks/**/*.csproj",
+            "src/DarkPeak.Functional.Messaging.AspNet/**/*.csproj"
           ]
         }
       ],

@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="TUnit" Version="1.*" />
+    <PackageReference Include="Microsoft.Extensions.DependencyInjection" Version="11.*" />
+    <PackageReference Include="Microsoft.Extensions.TimeProvider.Testing" Version="11.0.0" />
+    <PackageReference Include="Testcontainers" Version="4.*" />
+    <ProjectReference Include="..\..\src\DarkPeak.Functional.Messaging.AmazonSqs\DarkPeak.Functional.Messaging.AmazonSqs.csproj" />
+  </ItemGroup>
+
+  <!-- The reusable transport contract: SQS must pass exactly what the in-memory transport passes. -->
+  <ItemGroup>
+    <Compile Include="..\Messaging.Contracts\**\*.cs" LinkBase="Contracts" />
+  </ItemGroup>
+
+</Project>

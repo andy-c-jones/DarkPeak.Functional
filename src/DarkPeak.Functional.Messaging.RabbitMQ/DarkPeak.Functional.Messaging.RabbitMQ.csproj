@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <PackageId>DarkPeak.Functional.Messaging.RabbitMQ</PackageId>
+    <RootNamespace>DarkPeak.Functional.Messaging.RabbitMQ</RootNamespace>
+    <Description>RabbitMQ transport for DarkPeak.Functional.Messaging: consumers, publishing with confirms, counted-republish retries, dead-letter access and direct reply-to request/reply.</Description>
+    <PackageTags>functional;messaging;rabbitmq;amqp;message-queue;result;event-driven</PackageTags>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <None Include="../../README.md" Pack="true" PackagePath="/" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- The floor, pinned rather than floating: 7.0.0 is the oldest release with the async API the transport uses. -->
+    <PackageReference Include="RabbitMQ.Client" Version="7.0.0" />
+    <ProjectReference Include="..\DarkPeak.Functional.Messaging.Abstractions\DarkPeak.Functional.Messaging.Abstractions.csproj" />
+  </ItemGroup>
+
+</Project>

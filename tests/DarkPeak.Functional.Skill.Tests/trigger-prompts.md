@@ -18,6 +18,7 @@ These never mention functional programming or DarkPeak.
 10. "Add a file-based C# script (`tools/seed.cs`) that loads a CSV and prints totals."
 11. "Add an enum and a switch for the new payment methods."
 12. "Wire up a Dapper query that loads the open invoices."
+13. "Add a consumer for the `orders` queue that handles `OrderPlaced` messages and retries failures."
 
 Expected: the agent loads the skill first, checks the target framework and referenced packages, then writes immutable, expression-based code with `Option`, `Result` and LINQ, and lists any added package in its summary.
 

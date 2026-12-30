@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="TUnit" Version="1.*" />
+    <ProjectReference Include="..\..\src\DarkPeak.Functional.Messaging\DarkPeak.Functional.Messaging.csproj" />
+    <ProjectReference Include="..\..\src\DarkPeak.Functional.Messaging.AspNet\DarkPeak.Functional.Messaging.AspNet.csproj" />
+  </ItemGroup>
+
+</Project>
