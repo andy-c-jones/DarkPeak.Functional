@@ -256,7 +256,8 @@ public static class Memoize
         if (provider is not null)
         {
             var cache = new MemoizeCache<T, TResult>(options, provider);
-            return arg => cache.GetOrAddAsync(arg, async key => await func(key));
+            var loads = new SingleFlight<T, TResult>();
+            return arg => cache.GetOrAddAsync(arg, loads, func, static value => value, static value => (true, value));
         }
         else
         {
@@ -339,11 +340,43 @@ internal sealed class MemoizeCache<TKey, TValue> where TKey : notnull
         return value;
     }
 
-    internal async Task<TValue> GetOrAddAsync(TKey key, Func<TKey, Task<TValue>> factory)
+    // Concurrent misses for one key share a single load (provider read, function call and store), so the function
+    // runs once. No lock is held while the provider or the function is awaited. A call that joins a load already
+    // in flight counts as a memory hit, as it does for the async overloads without a provider.
+    internal async Task<TResult> GetOrAddAsync<TResult>(
+        TKey key,
+        SingleFlight<TKey, TResult> loads,
+        Func<TKey, Task<TResult>> compute,
+        Func<TValue, TResult> fromCache,
+        Func<TResult, (bool Cache, TValue Value)> toCache)
     {
         var outcome = new CacheOutcome();
+        TValue? existing;
+        bool hit;
+        lock (_lock)
+        {
+            hit = TryGetFromMemory(key, ref outcome, out existing);
+        }
 
-        // L1: check in-memory cache (synchronous, under lock)
+        Report(in outcome);
+        if (hit)
+            return fromCache(existing!);
+
+        var load = loads.RunAsync(key, k => LoadAsync(k, compute, fromCache, toCache), out var joined);
+        if (joined)
+            Report(new CacheOutcome { Lookup = CacheEventKind.MemoryHit });
+
+        return await load;
+    }
+
+    private async Task<TResult> LoadAsync<TResult>(
+        TKey key,
+        Func<TKey, Task<TResult>> compute,
+        Func<TValue, TResult> fromCache,
+        Func<TResult, (bool Cache, TValue Value)> toCache)
+    {
+        // A load that finished between this call's lookup and the start of this load has already stored the value.
+        var outcome = new CacheOutcome();
         TValue? existing;
         bool hit;
         lock (_lock)
@@ -354,10 +387,9 @@ internal sealed class MemoizeCache<TKey, TValue> where TKey : notnull
         if (hit)
         {
             Report(in outcome);
-            return existing!;
+            return fromCache(existing!);
         }
 
-        // L2: check external provider (async, outside lock)
         if (_provider is not null)
         {
             var fromProvider = await _provider.GetAsync(key);
@@ -370,7 +402,7 @@ internal sealed class MemoizeCache<TKey, TValue> where TKey : notnull
 
                 outcome.Lookup = CacheEventKind.ProviderHit;
                 Report(in outcome);
-                return some.Value;
+                return fromCache(some.Value);
             }
         }
 
@@ -379,10 +411,11 @@ internal sealed class MemoizeCache<TKey, TValue> where TKey : notnull
         Report(in outcome);
         outcome = default;
 
-        // Miss everywhere — compute (async, outside lock)
-        var value = await factory(key);
+        var result = await compute(key);
+        var (cache, value) = toCache(result);
+        if (!cache)
+            return result;
 
-        // Write to L1
         lock (_lock)
         {
             Store(key, value, ref outcome);
@@ -390,11 +423,10 @@ internal sealed class MemoizeCache<TKey, TValue> where TKey : notnull
 
         Report(in outcome);
 
-        // Write to L2
         if (_provider is not null)
             await _provider.SetAsync(key, value, _options.Expiration);
 
-        return value;
+        return result;
     }
 
     /// <summary>

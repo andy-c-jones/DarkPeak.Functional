@@ -234,6 +234,46 @@ public class HttpClientExtensionsShould
         await Assert.That(value.Name).IsEqualTo("Widget");
     }
 
+    [Test]
+    public async Task Read_camelCase_json_with_web_defaults_when_no_options_are_given()
+    {
+        using var client = CreateClient(HttpStatusCode.OK, """{"id":7,"name":"Widget"}""");
+
+        var result = await client.GetResultAsync<TestPayload>("/api/items/7");
+
+        await Assert.That(result.GetValueOrThrow()).IsEqualTo(new TestPayload(7, "Widget"));
+    }
+
+    [Test]
+    public async Task Write_camelCase_json_from_every_body_method_when_no_options_are_given()
+    {
+        var (client, handler) = CreateClientWithHandler(HttpStatusCode.OK, """{"id":1,"name":"Saved"}""");
+        using var _ = client;
+        var payload = new TestPayload(1, "New");
+        var bodies = new List<string?>();
+
+        await client.PostResultAsync<TestPayload>("/api/items", payload);
+        bodies.Add(handler.LastRequestBody);
+        await client.PutResultAsync<TestPayload>("/api/items/1", payload);
+        bodies.Add(handler.LastRequestBody);
+        await client.PatchResultAsync<TestPayload>("/api/items/1", payload);
+        bodies.Add(handler.LastRequestBody);
+        await client.PostResultAsync<TestPayload>("/api/items", payload, request => request.Headers.Add("X-Test", "1"));
+        bodies.Add(handler.LastRequestBody);
+
+        await Assert.That(bodies).IsEquivalentTo(Enumerable.Repeat<string?>("""{"id":1,"name":"New"}""", 4));
+    }
+
+    [Test]
+    public async Task Read_with_the_given_options_instead_of_the_web_defaults()
+    {
+        using var client = CreateClient(HttpStatusCode.OK, """{"id":7,"name":"Widget"}""");
+
+        var result = await client.GetResultAsync<TestPayload>("/api/items/7", JsonSerializerOptions.Default);
+
+        await Assert.That(result.GetValueOrThrow()).IsEqualTo(new TestPayload(0, null!));
+    }
+
     #endregion
 
     #region PostResultAsync Tests
@@ -854,6 +894,11 @@ internal class FakeHttpMessageHandler : HttpMessageHandler
     /// </summary>
     public HttpRequestMessage? LastRequest { get; private set; }
 
+    /// <summary>
+    /// Gets the body of the last request, read when it was sent.
+    /// </summary>
+    public string? LastRequestBody { get; private set; }
+
     public FakeHttpMessageHandler(HttpStatusCode statusCode, string? content = null,
         string contentType = "application/json")
     {
@@ -862,10 +907,11 @@ internal class FakeHttpMessageHandler : HttpMessageHandler
         _contentType = contentType;
     }
 
-    protected override Task<HttpResponseMessage> SendAsync(
+    protected override async Task<HttpResponseMessage> SendAsync(
         HttpRequestMessage request, CancellationToken cancellationToken)
     {
         LastRequest = request;
+        LastRequestBody = request.Content is null ? null : await request.Content.ReadAsStringAsync(cancellationToken);
         var response = new HttpResponseMessage(_statusCode);
 
         if (_content is not null)
@@ -873,7 +919,7 @@ internal class FakeHttpMessageHandler : HttpMessageHandler
             response.Content = new StringContent(_content, System.Text.Encoding.UTF8, _contentType);
         }
 
-        return Task.FromResult(response);
+        return response;
     }
 }
 

@@ -239,7 +239,7 @@ public class TelemetryShould
 
         var started = new SemaphoreSlim(0, 1);
         var release = new TaskCompletionSource();
-        var first = bulkhead.ExecuteAsync<int, Error>(async _ =>
+        var first = bulkhead.ExecuteAsync<int>(async _ =>
         {
             started.Release();
             await release.Task;
@@ -247,7 +247,7 @@ public class TelemetryShould
         });
         await started.WaitAsync();
 
-        await bulkhead.ExecuteAsync<int, Error>(_ => Task.FromResult(Result.Success<int, Error>(2)));
+        await bulkhead.ExecuteAsync<int>(_ => Task.FromResult(Result.Success<int, Error>(2)));
 
         release.SetResult();
         await first;
@@ -263,6 +263,36 @@ public class TelemetryShould
             .IsEqualTo("BulkheadRejectedError");
     }
 
+    [Test]
+    public async Task Not_count_a_bulkhead_call_cancelled_while_queued_as_a_rejection()
+    {
+        using var capture = new TelemetryCapture();
+        var bulkhead = Bulkhead.WithMaxConcurrency(1).WithMaxQueueSize(1);
+
+        var started = new TaskCompletionSource();
+        var release = new TaskCompletionSource();
+        var first = bulkhead.ExecuteAsync<int>(async _ =>
+        {
+            started.SetResult();
+            await release.Task;
+            return 1;
+        });
+        await started.Task;
+
+        using var cts = new CancellationTokenSource();
+        var queued = bulkhead.ExecuteAsync<int>(_ => Task.FromResult(2), cts.Token);
+        await cts.CancelAsync();
+
+        await Assert.That(async () => await queued).Throws<OperationCanceledException>();
+        release.SetResult();
+        await first;
+
+        await Assert.That(capture.For("darkpeak.functional.bulkhead.rejections")).IsEmpty();
+        var spans = capture.Activities.Where(activity => activity.OperationName == "bulkhead").ToList();
+        await Assert.That(spans).Count().IsEqualTo(2);
+        await Assert.That(spans.Any(span => span.Status == ActivityStatusCode.Error)).IsFalse();
+    }
+
     #endregion
 
     #region Timeout
@@ -272,9 +302,9 @@ public class TelemetryShould
     {
         using var capture = new TelemetryCapture();
 
-        var result = await Timeout.Create()
+        var result = await TimeoutPolicy.Create()
             .WithTimeout(TimeSpan.FromMilliseconds(20))
-            .ExecuteAsync<int, Error>(async ct =>
+            .ExecuteAsync<int>(async ct =>
             {
                 await Task.Delay(TimeSpan.FromSeconds(5), ct);
                 return Result.Success<int, Error>(1);
@@ -294,8 +324,8 @@ public class TelemetryShould
     {
         using var capture = new TelemetryCapture();
 
-        await Timeout.Create().WithTimeout(TimeSpan.FromSeconds(5))
-            .ExecuteAsync<int, Error>(_ => Task.FromResult(Result.Success<int, Error>(1)));
+        await TimeoutPolicy.Create().WithTimeout(TimeSpan.FromSeconds(5))
+            .ExecuteAsync<int>(_ => Task.FromResult(Result.Success<int, Error>(1)));
 
         await Assert.That(capture.For("darkpeak.functional.timeout.expirations")).IsEmpty();
         await Assert.That(capture.Span("timeout").Status).IsEqualTo(ActivityStatusCode.Unset);

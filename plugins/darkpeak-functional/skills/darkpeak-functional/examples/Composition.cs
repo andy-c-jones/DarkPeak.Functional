@@ -35,7 +35,7 @@ public static class Collections
 
 public static class Concurrency
 {
-    // Join runs independent tasks together and keeps railway semantics: the first failure wins.
+    // Join runs independent tasks together and keeps railway semantics: the first failure to arrive wins at once.
     public static Task<Result<Dashboard, Error>> LoadDashboardAsync(
         int userId,
         Func<int, Task<Result<Profile, Error>>> fetchProfile,

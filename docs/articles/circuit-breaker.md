@@ -1,6 +1,6 @@
 # Circuit Breaker
 
-The `CircuitBreaker` module prevents cascading failures by short-circuiting requests to a failing dependency. It integrates with `Result<T, TError>` — the circuit tracks failures and rejects requests when a threshold is reached.
+The `CircuitBreaker` module prevents cascading failures by short-circuiting requests to a failing dependency. It integrates with `Result<T, Error>` — the circuit tracks failures and rejects requests when a threshold is reached.
 
 ## Basic Usage
 
@@ -57,7 +57,9 @@ The circuit breaker has three states:
 
 - **Closed** — Normal operation. Failures increment a counter. When the counter reaches the failure threshold, the circuit opens.
 - **Open** — All requests are immediately rejected with `CircuitBreakerOpenError`. After the reset timeout elapses, the circuit transitions to half-open.
-- **HalfOpen** — One probe request is allowed through. On success the circuit closes and the failure counter resets; on failure it reopens.
+- **HalfOpen** — One probe request is allowed through. Concurrent requests are rejected with `CircuitBreakerOpenError` (with `RetryAfter` set to `null`) until the probe completes, so a recovering dependency receives a single trial call rather than a burst. On success the circuit closes and the failure counter resets; on failure it reopens. A probe that throws, that fails with an error `WithBreakWhen` ignores, or whose `WithBreakWhen` predicate throws, leaves the circuit half-open, and the next request becomes the probe.
+
+A request that was admitted before the circuit changed state, such as a slow call that started while the circuit was closed and finishes while it is open or half-open, still returns its result to its caller, but its outcome is ignored: it cannot close, reopen or count against the circuit. Only requests admitted in the current state, and in half-open only the probe, change it.
 
 ## Sync and Async
 
@@ -69,6 +71,15 @@ Result<Data, Error> result = breaker.Execute(() => LoadData());
 
 // Asynchronous
 Result<Data, Error> result = await breaker.ExecuteAsync(() => LoadDataAsync());
+```
+
+## Error Type
+
+Operations must return `Result<T, Error>`, because the breaker adds its own `CircuitBreakerOpenError`. Widen an operation that returns a narrower error first. Passing it unchanged is a compile error, not an `InvalidCastException` when the circuit opens:
+
+```csharp
+// FindOrderAsync returns Task<Result<Order, NotFoundError>>
+Result<Order, Error> order = await breaker.ExecuteAsync(() => FindOrderAsync(id).MapError(error => (Error)error));
 ```
 
 ## Selective Breaking
@@ -85,7 +96,7 @@ var result = await breaker.ExecuteAsync(() => CallServiceAsync());
 
 ## The Open Error
 
-When the circuit is open, `CircuitBreakerOpenError` is returned with a `RetryAfter` property indicating when the circuit will transition to half-open:
+When the circuit rejects a request, `CircuitBreakerOpenError` is returned. While the circuit is open, its `RetryAfter` property indicates when the circuit will transition to half-open; while a half-open probe is in progress it is `null`:
 
 ```csharp
 var result = await breaker.ExecuteAsync(() => CallServiceAsync());

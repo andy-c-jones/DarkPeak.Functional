@@ -10,7 +10,7 @@ Use when: you have a collection of `Option`/`Result`/`Validation` values, severa
 | Split successes and failures | `Partition` (Result: `(Successes, Failures)`, Either: `(Lefts, Rights)`) | Sync |
 | Collect every error of `Result<T, ValidationError>` values | `CollectErrors()` | Success with all values, or one aggregated `ValidationError`. Prefer `Validation` + `Traverse` for new code |
 | Combine 2 to 8 independent values into a tuple | `Join` on Option, Result, Validation | Option and Result fail-fast, Validation accumulates |
-| Combine independent `Task<...>` values | `Join` on `Task<Result>`, `Task<Option>`, `Task<Validation>` | Concurrent via `Task.WhenAll`. The next step receives a tuple |
+| Combine independent `Task<...>` values | `Join` on `Task<Result>`, `Task<Option>`, `Task<Validation>` | Concurrent. `Task<Result>` returns the first failure as soon as it completes; `Task<Option>` and `Task<Validation>` wait for every task. The next step receives a tuple |
 | Combine validations with a projection | `ZipWith` (2 to 8), `ZipWithAsync` | Accumulates; `Apply` is the curried form |
 | Collections of tasks or async functions | `SequenceAsync`, `TraverseAsync` (sequential), `SequenceParallel`, `TraverseParallel` (concurrent) for Option, Result and Validation; `PartitionAsync`, `PartitionParallel`, `ChooseAsync`, `ChooseParallel` for Result | Result and Option fail-fast, Validation accumulates |
 | Chain steps on a task without awaiting | `Map`, `MapAsync`, `Bind`, `BindAsync`, `Tap`, `Match`, `MatchAsync`, `OrElse`, `GetValueOrDefault`, `GetValueOrThrow` on `Task<Result>`; `Task<Option>` and `Task<Validation>` have the matching operations (plus `TapError`, `MapError` for Result) | `Bind` takes a sync step, `BindAsync` a `Task`-returning step |
@@ -52,7 +52,7 @@ public static class Collections
 ```csharp
 public static class Concurrency
 {
-    // Join runs independent tasks together and keeps railway semantics: the first failure wins.
+    // Join runs independent tasks together and keeps railway semantics: the first failure to arrive wins at once.
     public static Task<Result<Dashboard, Error>> LoadDashboardAsync(
         int userId,
         Func<int, Task<Result<Profile, Error>>> fetchProfile,

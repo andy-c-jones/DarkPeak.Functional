@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Diagnostics;
 
 namespace DarkPeak.Functional;
@@ -14,7 +15,7 @@ namespace DarkPeak.Functional;
 /// <para>
 /// The policy configuration is immutable. Internal state (current concurrency, queue)
 /// is managed by a shared <see cref="BulkheadStateTracker"/> allocated when the policy is created.
-/// Multiple calls to <see cref="ExecuteAsync{T,TError}(Func{CancellationToken, Task{Result{T, TError}}}, CancellationToken)"/> 
+/// Multiple calls to <see cref="ExecuteAsync{T}(Func{CancellationToken, Task{Result{T, Error}}}, CancellationToken)"/>
 /// share this state, making the policy instance safe to reuse across threads.
 /// </para>
 /// </remarks>
@@ -25,10 +26,10 @@ namespace DarkPeak.Functional;
 ///     .OnRejected(() => logger.LogWarning("Request rejected - bulkhead full"));
 ///
 /// var result = await bulkhead.ExecuteAsync(
-///     async ct => await httpClient.GetResultAsync&lt;Data&gt;("/api/data", ct));
+///     async ct => await httpClient.GetResultAsync&lt;Data&gt;("/api/data", cancellationToken: ct));
 /// </code>
 /// </example>
-public sealed record BulkheadPolicy
+public sealed record BulkheadPolicy : IAttemptPolicy<Error>
 {
     internal int MaxConcurrency { get; init; } = 10;
     internal int MaxQueueSize { get; init; } = 0;
@@ -85,18 +86,30 @@ public sealed record BulkheadPolicy
     /// Returns the function's result if a slot is available (or becomes available within the queue),
     /// or a <see cref="BulkheadRejectedError"/> if the bulkhead is full.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The operation must return <c>Result&lt;T, Error&gt;</c>, because the policy adds its own error.
+    /// Widen a narrower error with <c>MapError&lt;Error&gt;(error =&gt; error)</c>.
+    /// </para>
+    /// <para>
+    /// Caller cancellation is not a rejection. A token that is already cancelled, or that is cancelled while
+    /// the call waits in the queue, throws <see cref="OperationCanceledException"/> without running the
+    /// operation, invoking the rejection callbacks or recording a rejection.
+    /// </para>
+    /// </remarks>
     /// <param name="func">The async function to execute.</param>
     /// <param name="cancellationToken">Optional cancellation token to cancel the operation externally.</param>
-    public async Task<Result<T, TError>> ExecuteAsync<T, TError>(
-        Func<CancellationToken, Task<Result<T, TError>>> func,
+    /// <exception cref="OperationCanceledException">The caller's token was cancelled before a slot was acquired.</exception>
+    public async Task<Result<T, Error>> ExecuteAsync<T>(
+        Func<CancellationToken, Task<Result<T, Error>>> func,
         CancellationToken cancellationToken = default)
-        where TError : Error
     {
         using var activity = PolicyTelemetry.StartBulkhead();
+        cancellationToken.ThrowIfCancellationRequested();
 
         // Try to acquire a slot
         if (!await StateTracker.TryAcquireAsync(MaxConcurrency, MaxQueueSize, cancellationToken))
-            return Reject<T, TError>(activity);
+            return Reject<T>(activity);
 
         try
         {
@@ -115,29 +128,23 @@ public sealed record BulkheadPolicy
     /// </summary>
     /// <param name="func">The async function to execute.</param>
     /// <param name="cancellationToken">Optional cancellation token to cancel the operation externally.</param>
-    public async Task<Result<T, TError>> ExecuteAsync<T, TError>(
+    public Task<Result<T, Error>> ExecuteAsync<T>(
         Func<CancellationToken, Task<T>> func,
+        CancellationToken cancellationToken = default) =>
+        ExecuteAsync<T>(async ct => Result.Success<T, Error>(await func(ct)), cancellationToken);
+
+    /// <summary>
+    /// Not supported: an operation returning a narrower error type would otherwise be wrapped as a plain value.
+    /// </summary>
+    [Obsolete(NarrowErrorGuard.Message, error: true)]
+    [EditorBrowsable(EditorBrowsableState.Never)]
+    public Task<Result<T, Error>> ExecuteAsync<T, TError>(
+        Func<CancellationToken, Task<Result<T, TError>>> func,
         CancellationToken cancellationToken = default)
-        where TError : Error
-    {
-        using var activity = PolicyTelemetry.StartBulkhead();
+        where TError : Error =>
+        throw NarrowErrorGuard.Rejected();
 
-        // Try to acquire a slot
-        if (!await StateTracker.TryAcquireAsync(MaxConcurrency, MaxQueueSize, cancellationToken))
-            return Reject<T, TError>(activity);
-
-        try
-        {
-            var value = await func(cancellationToken);
-            return Result.Success<T, TError>(value);
-        }
-        finally
-        {
-            StateTracker.Release();
-        }
-    }
-
-    private Result<T, TError> Reject<T, TError>(Activity? activity) where TError : Error
+    private Result<T, Error> Reject<T>(Activity? activity)
     {
         var rejection = new BulkheadRejectedError
         {
@@ -148,7 +155,7 @@ public sealed record BulkheadPolicy
 
         PolicyTelemetry.RecordBulkheadRejection();
         OnRejectedCallback?.Invoke(rejection);
-        return PolicyTelemetry.Complete(activity, Result.Failure<T, TError>((TError)(Error)rejection));
+        return PolicyTelemetry.Complete(activity, Result.Failure<T, Error>(rejection));
     }
 }
 
@@ -196,7 +203,7 @@ internal sealed class BulkheadStateTracker
         }
         catch (OperationCanceledException)
         {
-            // Remove from queue if still there
+            // Remove from queue if still there; the caller's cancellation propagates, it is not a rejection.
             lock (_lock)
             {
                 if (_queue.Contains(tcs))
@@ -212,7 +219,7 @@ internal sealed class BulkheadStateTracker
                         _queue.Enqueue(tempQueue.Dequeue());
                 }
             }
-            return false;
+            throw;
         }
     }
 

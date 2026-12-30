@@ -55,10 +55,10 @@ var health = await httpClient.SendResultAsync(head);
 
 ### Custom JSON Options
 
-All JSON methods accept optional `JsonSerializerOptions`:
+Without options, every JSON method writes and reads with `JsonSerializerOptions.Web`, the same defaults as `ReadFromJsonAsync` and `JsonContent`: request bodies use camelCase property names, and response bodies are matched case-insensitively, so a typical ASP.NET Core API (which writes camelCase) fills your records. Pass `JsonSerializerOptions` to change both directions:
 
 ```csharp
-var options = new JsonSerializerOptions { PropertyNameCaseInsensitive = true };
+var options = new JsonSerializerOptions(JsonSerializerDefaults.Web) { NumberHandling = JsonNumberHandling.Strict };
 var result = await httpClient.GetResultAsync<Order>("/api/orders/123", options);
 ```
 
