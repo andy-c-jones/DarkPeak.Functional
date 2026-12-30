@@ -13,7 +13,8 @@
             "src/DarkPeak.Functional.EntityFramework/**/*.csproj",
             "src/DarkPeak.Functional.HealthChecks/**/*.csproj",
             "src/DarkPeak.Functional.Logging/**/*.csproj",
-            "src/DarkPeak.Functional.Mediator/**/*.csproj"
+            "src/DarkPeak.Functional.Mediator/**/*.csproj",
+            "src/DarkPeak.Functional.OpenTelemetry/**/*.csproj"
           ]
         }
       ],

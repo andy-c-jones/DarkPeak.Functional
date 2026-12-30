@@ -14,3 +14,4 @@ Browse the full API documentation for DarkPeak.Functional, generated from XML do
 - **DarkPeak.Functional.HealthChecks** — `IHealthCheck` implementations for circuit breakers and cache providers, with `IHealthChecksBuilder` registration.
 - **DarkPeak.Functional.Logging** — `ILogger` helpers for `Result`, `Option` and `Validation`, and `WithLogging` for the resilience policies.
 - **DarkPeak.Functional.Mediator** — `Result<T, Error>` integration for the [Mediator](https://github.com/martinothamar/Mediator) library: result command and query interfaces, validation and exception pipeline behaviors, and `ISender` extensions.
+- **DarkPeak.Functional.OpenTelemetry** — `AddDarkPeakFunctional` and `WithDarkPeakFunctional` extensions that subscribe the OpenTelemetry metrics and tracing builders to the DarkPeak.Functional meter and activity source.

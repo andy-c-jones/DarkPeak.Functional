@@ -9,7 +9,8 @@ namespace DarkPeak.Functional;
 /// <c>System.Diagnostics</c> APIs that ship with .NET, so it has no dependency on the OpenTelemetry SDK.
 /// Nothing is recorded, and nothing is allocated, until the application subscribes to the names below.
 /// With the OpenTelemetry .NET SDK that is <c>AddMeter(FunctionalTelemetry.MeterName)</c> and
-/// <c>AddSource(FunctionalTelemetry.ActivitySourceName)</c>.
+/// <c>AddSource(FunctionalTelemetry.ActivitySourceName)</c>, or <c>AddDarkPeakFunctional()</c> from the optional
+/// <c>DarkPeak.Functional.OpenTelemetry</c> package, which makes both calls.
 /// </para>
 /// <para>Metrics (meter <see cref="MeterName"/>):</para>
 /// <list type="table">

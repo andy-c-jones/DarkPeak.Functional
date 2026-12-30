@@ -2,19 +2,52 @@
 
 DarkPeak.Functional emits metrics and traces for its resilience policies, pipelines and memoized function caches, and records failed results on the current trace. The instrumentation is OpenTelemetry-compatible but has **no dependency on the OpenTelemetry SDK**: it uses the `System.Diagnostics.Metrics` and `System.Diagnostics` APIs that ship with .NET, and your application decides whether anything listens.
 
-There is no separate telemetry package, and nothing to install beyond the OpenTelemetry packages your application already uses.
+The instrumentation lives in core `DarkPeak.Functional`, so nothing extra is needed to produce it. The optional [`DarkPeak.Functional.OpenTelemetry`](#with-the-opentelemetry-package) package is a thin set of OpenTelemetry builder extensions that subscribes to it for you. Without the package, you call `AddMeter` and `AddSource` with the names yourself.
 
 | Signal | How it reaches OpenTelemetry |
 |--------|------------------------------|
-| **Metrics** | Core `DarkPeak.Functional` emits them from a `Meter`. Subscribe with `AddMeter`. |
-| **Traces** | Core `DarkPeak.Functional` emits them from an `ActivitySource`. Subscribe with `AddSource`. |
-| **Logs** | Through `ILogger`, using [`DarkPeak.Functional.Logging`](logging.md). The OpenTelemetry logging provider exports them, correlated with the active span. |
+| **Metrics** | Core `DarkPeak.Functional` emits them from a `Meter`. Subscribe with `AddDarkPeakFunctional()` from the OpenTelemetry package, or `AddMeter`. |
+| **Traces** | Core `DarkPeak.Functional` emits them from an `ActivitySource`. Subscribe with `AddDarkPeakFunctional()` from the OpenTelemetry package, or `AddSource`. |
+| **Logs** | Through `ILogger`, using [`DarkPeak.Functional.Logging`](logging.md). The OpenTelemetry logging provider exports them, correlated with the active span. Nothing to subscribe to. |
 
 Metrics and traces do not depend on the Logging package, and the Logging package does not depend on them. Use either, or both.
 
 ## Enabling
 
-Reference the names exposed by `FunctionalTelemetry` when you configure the OpenTelemetry .NET SDK in your application:
+### With the OpenTelemetry package
+
+```bash
+dotnet add package DarkPeak.Functional.OpenTelemetry
+dotnet add package OpenTelemetry.Extensions.Hosting
+dotnet add package OpenTelemetry.Exporter.OpenTelemetryProtocol
+```
+
+```csharp
+using DarkPeak.Functional.OpenTelemetry;
+using OpenTelemetry;
+using OpenTelemetry.Resources;
+
+builder.Services.AddOpenTelemetry()
+    .ConfigureResource(resource => resource.AddService("orders-api"))
+    .WithDarkPeakFunctional()
+    .UseOtlpExporter();   // reads the standard OTEL_EXPORTER_OTLP_* environment variables
+```
+
+The package adds no instrumentation of its own. It has three extension methods in the `DarkPeak.Functional.OpenTelemetry` namespace:
+
+| Method | Subscribes |
+|--------|------------|
+| `IOpenTelemetryBuilder.WithDarkPeakFunctional()` | The metrics and the tracing pipeline of the builder returned by `AddOpenTelemetry()`. It works before or after `WithMetrics` and `WithTracing`. |
+| `MeterProviderBuilder.AddDarkPeakFunctional()` | The meter, for a metrics pipeline you configure on its own, such as inside `WithMetrics` or `Sdk.CreateMeterProviderBuilder()`. |
+| `TracerProviderBuilder.AddDarkPeakFunctional()` | The activity source, for a tracing pipeline you configure on its own. |
+
+Because the meter and the activity source are shared by the resilience policies, pipelines, memoized caches and the Mediator behavior, one call turns all of them on, including instrumentation added in later releases.
+
+The package depends on core `DarkPeak.Functional` and `OpenTelemetry.Api.ProviderBuilderExtensions`, which brings in `OpenTelemetry.Api` but not the SDK. It needs version 1.15.3 or later, the first release without the known vulnerability [GHSA-g94r-2vxg-569j](https://github.com/advisories/GHSA-g94r-2vxg-569j) in `OpenTelemetry.Api`. `OpenTelemetry.Api` is backward compatible with older SDKs, so an application on an OpenTelemetry SDK from 1.8.0 (the first release with `IOpenTelemetryBuilder`) keeps its SDK and only the API package moves forward. The package's tests run against the real SDK, with an in-memory exporter, at 1.9.0, 1.12.0, 1.15.3 and the latest 1.x release.
+
+### By name
+
+Without the package, reference the names exposed by `FunctionalTelemetry` when you configure the OpenTelemetry .NET SDK in your application:
 
 ```bash
 dotnet add package OpenTelemetry.Extensions.Hosting
@@ -207,4 +240,5 @@ The meter and activity source are process-wide, so a listener also sees measurem
 | Type | Members |
 |------|---------|
 | `FunctionalTelemetry` (namespace `DarkPeak.Functional`) | `MeterName`, `ActivitySourceName` constants |
+| `OpenTelemetryBuilderExtensions` (namespace `DarkPeak.Functional.OpenTelemetry`) | `WithDarkPeakFunctional(IOpenTelemetryBuilder)`, `AddDarkPeakFunctional(MeterProviderBuilder)`, `AddDarkPeakFunctional(TracerProviderBuilder)` |
 | `ActivityExtensions` (namespace `DarkPeak.Functional.Extensions`) | `RecordError(Activity?, Error)`, `RecordFailure` on `Result<T, TError>` and `Task<Result<T, TError>>` |

@@ -28,7 +28,7 @@ reportgenerator "-reports:tests/**/TestResults/*.cobertura.xml" "-targetdir:cove
 
 ## Architecture Overview
 
-This is a .NET 11 functional programming library providing monadic types for railway-oriented programming. All projects target `net11.0` and use C# 15 (the default language version for .NET 11); .NET 10 consumers stay on the 1.x packages. The solution is composed of nine packable libraries and their corresponding test projects. The library targets nullable-enabled C# with strict null reference handling.
+This is a .NET 11 functional programming library providing monadic types for railway-oriented programming. All projects target `net11.0` and use C# 15 (the default language version for .NET 11); .NET 10 consumers stay on the 1.x packages. The solution is composed of ten packable libraries and their corresponding test projects. The library targets nullable-enabled C# with strict null reference handling.
 
 ### Solution Structure
 
@@ -42,6 +42,7 @@ DarkPeak.Functional/
 │   ├── DarkPeak.Functional.AspNet/ # ASP.NET integration (ToIResult, ProblemDetails)
 │   ├── DarkPeak.Functional.HealthChecks/ # Health check integration for resilience policies
 │   ├── DarkPeak.Functional.Logging/ # ILogger integration: Result/Option/Validation log helpers and policy WithLogging
+│   ├── DarkPeak.Functional.OpenTelemetry/ # OpenTelemetry builder extensions that subscribe to the core meter and activity source
 │   ├── DarkPeak.Functional.Redis/  # Redis distributed cache provider for Memoize
 │   ├── DarkPeak.Functional.Dapper/ # Dapper extensions wrapping queries/executes in Result<T, Error>
 │   ├── DarkPeak.Functional.EntityFramework/ # EF Core extensions wrapping DbContext operations in Result<T, Error>
@@ -52,6 +53,7 @@ DarkPeak.Functional/
 │   ├── DarkPeak.Functional.AspNet.Tests/
 │   ├── DarkPeak.Functional.HealthChecks.Tests/
 │   ├── DarkPeak.Functional.Logging.Tests/
+│   ├── DarkPeak.Functional.OpenTelemetry.Tests/
 │   ├── DarkPeak.Functional.Redis.Tests/
 │   ├── DarkPeak.Functional.Dapper.Tests/
 │   ├── DarkPeak.Functional.EntityFramework.Tests/
@@ -71,6 +73,8 @@ DarkPeak.Functional/
 - **DarkPeak.Functional.EntityFramework** — Depends on `DarkPeak.Functional` and `Microsoft.EntityFrameworkCore`. Wraps EF Core `DbContext` query and save operations in `Result<T, Error>` with typed error mapping (`EntityFrameworkError`, `ConcurrencyError`, `SaveChangesError`) and functional transaction support.
 - **DarkPeak.Functional.Mediator** — Depends on `DarkPeak.Functional` and `Mediator.Abstractions` (`Microsoft.Extensions.DependencyInjection.Abstractions` comes from the .NET 11 shared framework, so it is not referenced as a package). Provides convenience interfaces (`IResultCommand<T>`, `IResultQuery<T>`, `IResultRequest<T>`), pipeline behaviors (`ResultValidationBehavior`, `ResultExceptionHandler`), and `ISender` extensions for using `Result<T, Error>` with the source-generated Mediator library.
 
+- **DarkPeak.Functional.OpenTelemetry** — Depends on `DarkPeak.Functional` and `OpenTelemetry.Api.ProviderBuilderExtensions` (the OpenTelemetry API, not the SDK). Provides `WithDarkPeakFunctional()` and `AddDarkPeakFunctional()` extensions that subscribe OpenTelemetry builders to the core meter and activity source. It is the only package that may reference OpenTelemetry.
+
 All packages are versioned together and released simultaneously via the manual Release workflow.
 
 ### Core Types (DarkPeak.Functional)
@@ -88,7 +92,7 @@ All packages are versioned together and released simultaneously via the manual R
 - **`BulkheadPolicy`** — Limits concurrent operations with optional queue to prevent resource exhaustion. Entry point: `Bulkhead.WithMaxConcurrency()`. Fluent API: `WithMaxQueueSize()`, `OnRejected()` (parameterless, or receiving the `BulkheadRejectedError`). Rejects with `BulkheadRejectedError` when full.
 - **`ResiliencePolicy<TError>`** — Composite policy chaining Timeout → Retry → CircuitBreaker → Bulkhead. Entry point: `ResiliencePolicy.Create<TError>()`. Built via `ResiliencePolicyBuilder<TError>` with `WithTimeout()`, `WithRetry()`, `WithCircuitBreaker()`, `WithBulkhead()`, then `.Build()`.
 - **Policy hooks are additive** — `OnRetry`, `OnStateChange` and `OnRejected` (on the policies and on the `ResiliencePolicy` builders) combine delegates, so each call adds a callback that runs in registration order rather than replacing the previous one. Keep new hooks additive so integration packages such as Logging never overwrite a user's callback.
-- **`FunctionalTelemetry`** — Public name constants (`MeterName`, `ActivitySourceName`, both `"DarkPeak.Functional"`) for the OpenTelemetry-compatible instrumentation built into the core library. Instrumentation uses only the BCL `System.Diagnostics.Metrics` and `System.Diagnostics` APIs, so there is deliberately no OpenTelemetry package reference and no `DarkPeak.Functional.OpenTelemetry` package. See "Telemetry" below.
+- **`FunctionalTelemetry`** — Public name constants (`MeterName`, `ActivitySourceName`, both `"DarkPeak.Functional"`) for the OpenTelemetry-compatible instrumentation built into the core library. Instrumentation uses only the BCL `System.Diagnostics.Metrics` and `System.Diagnostics` APIs, so core has no OpenTelemetry package reference; the thin `DarkPeak.Functional.OpenTelemetry` package only subscribes OpenTelemetry builders to these names. See "Telemetry" below.
 - **`Memoize`** — Function caching with TTL, LRU eviction, and pluggable distributed cache via `ICacheProvider<TKey, TValue>`. `MemoizeOptions.WithName` names the cache and `OnCacheEvent` adds an additive `Action<CacheEvent>` handler (`CacheEventKind`: `MemoryHit`, `ProviderHit`, `Miss`, `Expiration`, `Eviction`). Handlers are raised after the cache lock is released: `MemoizeCache` records what happened in a `CacheOutcome` while locked and reports it afterwards.
 - **`MemoizeResult`** — Function caching for `Result<T, TError>`-returning functions that only caches successful results. Failed results pass through uncached so subsequent calls retry the computation. Entry point: `MemoizeResult.Func()` / `MemoizeResult.FuncAsync()`
 - **`Unit`** — Valueless type representing a successful operation with no return value. Located in the core `DarkPeak.Functional` namespace.
@@ -217,7 +221,13 @@ Integrates with the [Mediator](https://github.com/martinothamar/Mediator) source
 - **Instruments** — Counters `darkpeak.functional.retry.attempts` (tag `error.type`), `darkpeak.functional.circuit_breaker.state_transitions` (tags `...state.from`/`...state.to`), `darkpeak.functional.bulkhead.rejections` and `darkpeak.functional.timeout.expirations`, and the histogram `darkpeak.functional.pipeline.step.duration` (unit `s`, tags step name, pipeline name, `error.type`), plus the cache counters `darkpeak.functional.cache.requests` (tags `...cache.result`, `...cache.layer`, `...cache.name`) and `darkpeak.functional.cache.evictions` (tags `...cache.eviction.reason`, `...cache.name`), emitted by the internal `CacheTelemetry` from `MemoizeCache` and the dictionary fast paths (which look up with `TryGetValue` first so a hit costs no extra lookup). Keep tags low cardinality, name instruments in lower-case dotted OpenTelemetry style and use UCUM-style units such as `{attempt}`.
 - **Zero cost when unobserved** — Instruments are guarded by `Instrument.Enabled` and tag values are computed lazily, so nothing is computed or allocated while no listener is subscribed.
 - **`ActivityExtensions`** (`DarkPeak.Functional.Extensions`) — `RecordError(Activity?, Error)` and `RecordFailure` on `Result` and `Task<Result>`: set the activity status to `Error` and the `error.type` tag to the `Error` subtype name. The error message and thrown exceptions are deliberately not recorded.
-- Tests use `MeterListener` and `ActivityListener` in a `[NotInParallel]` class (`TelemetryShould`); the telemetry sources are process-wide. No OpenTelemetry package is referenced anywhere in the repository.
+- Tests use `MeterListener` and `ActivityListener` in a `[NotInParallel]` class (`TelemetryShould`); the telemetry sources are process-wide. Only `DarkPeak.Functional.OpenTelemetry` and its tests reference OpenTelemetry packages; core, Logging and Mediator must stay free of them.
+
+### OpenTelemetry Setup Helpers (DarkPeak.Functional.OpenTelemetry)
+
+- **`OpenTelemetryBuilderExtensions`** — `IOpenTelemetryBuilder.WithDarkPeakFunctional()` (subscribes both providers through `builder.Services.ConfigureOpenTelemetryMeterProvider`/`ConfigureOpenTelemetryTracerProvider`, so it works before or after `WithMetrics`/`WithTracing`), `MeterProviderBuilder.AddDarkPeakFunctional()` (`AddMeter`) and `TracerProviderBuilder.AddDarkPeakFunctional()` (`AddSource`), all using the `FunctionalTelemetry` name constants. The package adds no instrumentation, so new meters or sources must keep the single `DarkPeak.Functional` name or these helpers will not cover them.
+- Depends on `DarkPeak.Functional` and `OpenTelemetry.Api.ProviderBuilderExtensions` only (Api, no SDK). The floor is 1.15.3, the first release without GHSA-g94r-2vxg-569j in `OpenTelemetry.Api`; `IOpenTelemetryBuilder` needs 1.8.0 at the very least. Do not raise it without a reason.
+- Tests use the real SDK with `OpenTelemetry.Exporter.InMemory` and `OpenTelemetry.Extensions.Hosting`. The suite takes the SDK version from the `OpenTelemetryVersion` property (default `1.*`), for example `dotnet test --project tests/DarkPeak.Functional.OpenTelemetry.Tests -p:OpenTelemetryVersion=1.9.0`.
 
 ### Extensions Namespace (`DarkPeak.Functional.Extensions`)
 
@@ -284,7 +294,7 @@ This project uses [Conventional Commits](https://www.conventionalcommits.org/) (
 - **Release workflow** (`release.yml`) is triggered manually via `workflow_dispatch`. It builds, tests, packs all libraries (iterates `src/*/`) with the same version, publishes to NuGet, creates a git tag, and creates a GitHub Release. A `prerelease` input controls whether the release is marked as a prerelease.
 - **Docs workflow** (`docs.yml`) builds and deploys DocFX API documentation to GitHub Pages
 - **PR Labeler workflow** (`pr-labeler.yml`) auto-labels PRs based on conventional commit title prefixes (e.g., `feat:` → `enhancement`, `fix:` → `bug`, `docs:` → `documentation`, `!` suffix → `breaking`)
-- **Dependabot** monitors GitHub Actions weekly and NuGet production dependencies (ignoring minor/patch updates for ASP.NET and System.Net.Http)
+- **Dependabot** monitors GitHub Actions weekly and NuGet production dependencies (ignoring minor/patch updates for ASP.NET, System.Net.Http and `OpenTelemetry.Api.ProviderBuilderExtensions`, whose version is the package's minimum)
 - **NuGet** packages published to nuget.org (requires `NUGET_API_KEY` secret)
 - **Directory.Build.props** at the repo root provides shared build configuration (target framework, nullable, NuGet metadata) for all projects
 
