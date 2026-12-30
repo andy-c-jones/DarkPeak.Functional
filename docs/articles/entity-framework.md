@@ -140,6 +140,8 @@ Pass the caller's `CancellationToken` to queries, saves and transactions. For a 
 
 Both `ExecuteInTransactionAsync` overloads use the token to begin the transaction. Pass it to each operation inside the delegate as well. If the delegate throws on caller cancellation or succeeds after cancellation, the wrapper rolls back before throwing. A returned `Failure` still rolls back and is returned unchanged. The wrapper checks cancellation just before committing and uses `CancellationToken.None` for both commit and rollback so cancellation cannot interrupt either once started.
 
+If rollback or async disposal fails while propagating caller cancellation, the `OperationCanceledException` keeps the caller's token and exposes the cleanup error in `InnerException`.
+
 ## Error Handling
 
 Exceptions other than caller cancellation are mapped to typed errors. This includes failures to begin a transaction, in which case the delegate does not run and there is no transaction to roll back.

@@ -164,7 +164,7 @@ var result = await connection.ExecuteInTransactionAsync(async (conn, tx) =>
 - The delegate throws `OperationCanceledException` while the token is cancelled, or succeeds after the token is cancelled: the transaction is rolled back and `OperationCanceledException` is thrown.
 - The delegate returns a `Failure`: the transaction is rolled back and the failure is returned, whether or not the token is cancelled.
 
-The token is checked just before the commit and is not passed to the commit itself, so a commit that has started is never abandoned half way. The rollback is never cancelled.
+The token is checked just before the commit and is not passed to the commit itself, so a commit that has started is never abandoned half way. Rollback also runs without the caller's token. If rollback or async disposal fails while propagating caller cancellation, the `OperationCanceledException` keeps the caller's token and exposes the cleanup error in `InnerException`.
 
 ## Error Handling
 

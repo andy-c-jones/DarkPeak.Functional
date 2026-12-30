@@ -87,6 +87,43 @@ public class DbConnectionTransactionSetupShould
     }
 
     [Test]
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task Preserve_caller_cancellation_when_transaction_cleanup_fails(bool duringRollback)
+    {
+        var cleanupError = new InvalidOperationException("Cleanup failed");
+        var probe = new CleanupProbe(cleanupError, duringRollback);
+        await using var connection = new TestConnection { TransactionProbe = probe };
+        using var source = new CancellationTokenSource();
+
+        var exception = await Assert.That(() => connection.ExecuteInTransactionAsync((_, _) =>
+        {
+            source.Cancel();
+            throw new OperationCanceledException(source.Token);
+        }, cancellationToken: source.Token)).Throws<OperationCanceledException>();
+
+        await Assert.That(exception?.CancellationToken == source.Token).IsTrue();
+        await Assert.That(exception?.InnerException).IsSameReferenceAs(cleanupError);
+        await Assert.That(probe.Rollbacks).IsEquivalentTo([CancellationToken.None]);
+        await Assert.That(probe.Disposals).IsEqualTo(1);
+    }
+
+    [Test]
+    public async Task Map_rollback_failure_after_a_non_caller_cancellation()
+    {
+        var probe = new CleanupProbe(new TimeoutException("Rollback timed out"), duringRollback: true);
+        await using var connection = new TestConnection { TransactionProbe = probe };
+
+        var result = await connection.ExecuteInTransactionAsync<int>((_, _) =>
+            throw new OperationCanceledException("Provider cancelled"));
+
+        await Assert.That(result is Failure<int, Error>(DatabaseError
+        { Code: "TIMEOUT", Message: "Rollback timed out" })).IsTrue();
+        await Assert.That(probe.Rollbacks).IsEquivalentTo([CancellationToken.None]);
+        await Assert.That(probe.Disposals).IsEqualTo(1);
+    }
+
+    [Test]
     public async Task Map_a_connection_error_when_dapper_opens_for_a_command()
     {
         await using var connection = new TestConnection { OpenError = new OpenException() };
@@ -102,8 +139,31 @@ public class DbConnectionTransactionSetupShould
         public override string SqlState => "08001";
     }
 
+    private sealed class CleanupProbe(Exception error, bool duringRollback) : DbTransaction
+    {
+        public List<CancellationToken> Rollbacks { get; } = [];
+        public int Disposals { get; private set; }
+        protected override DbConnection? DbConnection => null;
+        public override IsolationLevel IsolationLevel => IsolationLevel.ReadCommitted;
+        public override void Commit() => throw new NotSupportedException();
+        public override void Rollback() => throw new NotSupportedException();
+
+        public override Task RollbackAsync(CancellationToken cancellationToken = default)
+        {
+            Rollbacks.Add(cancellationToken);
+            return duringRollback ? Task.FromException(error) : Task.CompletedTask;
+        }
+
+        public override ValueTask DisposeAsync()
+        {
+            Disposals++;
+            return duringRollback ? ValueTask.CompletedTask : ValueTask.FromException(error);
+        }
+    }
+
     private sealed class TestConnection() : SqliteConnection("Data Source=:memory:")
     {
+        public DbTransaction? TransactionProbe { get; init; }
         public Exception? OpenError { get; set; }
         public Exception? BeginError { get; set; }
         public CancellationTokenSource? CancelDuringSetup { get; init; }
@@ -122,6 +182,8 @@ public class DbConnectionTransactionSetupShould
             BeginAttempts++;
             CancelDuringSetup?.Cancel();
             cancellationToken.ThrowIfCancellationRequested();
+            if (TransactionProbe is not null)
+                return ValueTask.FromResult(TransactionProbe);
             return BeginError is null
                 ? base.BeginDbTransactionAsync(isolationLevel, cancellationToken)
                 : ValueTask.FromException<DbTransaction>(BeginError);

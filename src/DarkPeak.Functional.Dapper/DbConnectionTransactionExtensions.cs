@@ -16,7 +16,8 @@ namespace DarkPeak.Functional.Dapper;
 /// transaction is rolled back and the failure is propagated. Exceptions, including failures
 /// to open the connection or begin the transaction, are mapped to <see cref="DatabaseError"/>
 /// except for caller cancellation, which propagates as <see cref="OperationCanceledException"/>.
-/// Only a transaction successfully started here is rolled back.
+/// Only a transaction successfully started here is rolled back. If cleanup fails during
+/// cancellation, the cancellation exception carries the cleanup error as its inner exception.
 /// </para>
 /// </remarks>
 /// <example>
@@ -99,6 +100,7 @@ public static class DbConnectionTransactionExtensions
         CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        OperationCanceledException? cancellation = null;
         try
         {
             if (connection.State != ConnectionState.Open)
@@ -118,11 +120,21 @@ public static class DbConnectionTransactionExtensions
                 }
                 return result;
             }
+            catch (OperationCanceledException ex) when (cancellationToken.IsCancellationRequested)
+            {
+                // Rollback or async disposal can replace the exception while unwinding.
+                cancellation = ex;
+                throw;
+            }
             finally
             {
                 if (!committed)
                     await transaction.RollbackAsync(CancellationToken.None);
             }
+        }
+        catch (Exception cleanup) when (cancellation is not null && !ReferenceEquals(cleanup, cancellation))
+        {
+            throw new OperationCanceledException(cancellation.Message, cleanup, cancellationToken);
         }
         catch (Exception ex) when (!DatabaseExceptionMapper.IsCallerCancellation(ex, cancellationToken))
         {

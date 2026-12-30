@@ -105,6 +105,30 @@ public class DbContextCancellationShould
     }
 
     [Test]
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task Preserve_caller_cancellation_when_transaction_cleanup_fails(bool duringRollback)
+    {
+        var cleanupError = new InvalidOperationException("Cleanup failed");
+        var probe = duringRollback
+            ? new TransactionProbe { RollbackError = cleanupError }
+            : new TransactionProbe { DisposeError = cleanupError };
+        await using var db = CreateContext(probe);
+        using var source = new CancellationTokenSource();
+
+        var exception = await Assert.That(() => db.ExecuteInTransactionAsync<int>(async _ =>
+        {
+            await source.CancelAsync();
+            throw new OperationCanceledException(source.Token);
+        }, source.Token)).Throws<OperationCanceledException>();
+
+        await Assert.That(exception?.CancellationToken == source.Token).IsTrue();
+        await Assert.That(exception?.InnerException).IsSameReferenceAs(cleanupError);
+        await Assert.That(probe.Rollbacks).IsEquivalentTo([CancellationToken.None]);
+        await Assert.That(probe.Commits).IsEmpty();
+    }
+
+    [Test]
     public async Task Roll_back_a_successful_unit_operation_cancelled_before_commit()
     {
         var probe = new TransactionProbe();
@@ -190,13 +214,20 @@ public class DbContextCancellationShould
     }
 
     [Test]
-    public async Task Map_a_rollback_error_without_attempting_a_second_rollback()
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task Map_a_rollback_error_without_attempting_a_second_rollback(bool cancelBeforeReturningFailure)
     {
         var probe = new TransactionProbe { RollbackError = new InvalidOperationException("Rollback failed") };
         await using var db = CreateContext(probe);
+        using var source = new CancellationTokenSource();
 
         var result = await db.ExecuteInTransactionAsync(_ =>
-            Task.FromResult(Result.Failure<int, Error>(new ConflictError { Message = "Conflict" })));
+        {
+            if (cancelBeforeReturningFailure)
+                source.Cancel();
+            return Task.FromResult(Result.Failure<int, Error>(new ConflictError { Message = "Conflict" }));
+        }, source.Token);
 
         await Assert.That(result is Failure<int, Error>(EntityFrameworkError { Message: "Rollback failed" })).IsTrue();
         await Assert.That(probe.Rollbacks).Count().IsEqualTo(1);
@@ -218,6 +249,11 @@ public class DbContextCancellationShould
         public List<CancellationToken> Rollbacks { get; } = [];
         public Exception? CommitError { get; init; }
         public Exception? RollbackError { get; init; }
+        public Exception? DisposeError { get; init; }
+
+        public override ValueTask<DbTransaction> TransactionStartedAsync(DbConnection connection,
+            TransactionEndEventData eventData, DbTransaction result, CancellationToken cancellationToken = default) =>
+            ValueTask.FromResult(DisposeError is null ? result : new ThrowOnDispose(result, DisposeError));
 
         public override ValueTask<InterceptionResult> TransactionCommittingAsync(DbTransaction transaction,
             TransactionEventData eventData, InterceptionResult result, CancellationToken cancellationToken = default)
@@ -235,6 +271,20 @@ public class DbContextCancellationShould
             if (RollbackError is not null)
                 throw RollbackError;
             return ValueTask.FromResult(result);
+        }
+    }
+
+    private sealed class ThrowOnDispose(DbTransaction inner, Exception error) : DbTransaction
+    {
+        protected override DbConnection? DbConnection => inner.Connection;
+        public override System.Data.IsolationLevel IsolationLevel => inner.IsolationLevel;
+        public override void Commit() => inner.Commit();
+        public override void Rollback() => inner.Rollback();
+
+        public override async ValueTask DisposeAsync()
+        {
+            await inner.DisposeAsync();
+            throw error;
         }
     }
 }

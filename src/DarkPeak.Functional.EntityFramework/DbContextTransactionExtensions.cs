@@ -13,7 +13,8 @@ namespace DarkPeak.Functional.EntityFramework;
 /// <see cref="Microsoft.EntityFrameworkCore.Infrastructure.DatabaseFacade.BeginTransactionAsync"/>.
 /// If the delegate returns a <see cref="Failure{T, TError}"/>, the transaction is rolled back
 /// and the failure is propagated. Caller cancellation throws <see cref="OperationCanceledException"/>
-/// after rolling back any transaction started here. Other exceptions, including failures to
+/// after attempting rollback. If cleanup fails during cancellation, the cancellation exception
+/// carries the cleanup error as its inner exception. Other exceptions, including failures to
 /// begin the transaction, are mapped to a typed <see cref="Error"/>.
 /// </para>
 /// <para>
@@ -90,6 +91,7 @@ public static class DbContextTransactionExtensions
         CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        OperationCanceledException? cancellation = null;
         try
         {
             await using var transaction = await context.Database.BeginTransactionAsync(cancellationToken);
@@ -106,11 +108,21 @@ public static class DbContextTransactionExtensions
                 }
                 return result;
             }
+            catch (OperationCanceledException ex) when (cancellationToken.IsCancellationRequested)
+            {
+                // Rollback or async disposal can replace the exception while unwinding.
+                cancellation = ex;
+                throw;
+            }
             finally
             {
                 if (!committed)
                     await transaction.RollbackAsync(CancellationToken.None);
             }
+        }
+        catch (Exception cleanup) when (cancellation is not null && !ReferenceEquals(cleanup, cancellation))
+        {
+            throw new OperationCanceledException(cancellation.Message, cleanup, cancellationToken);
         }
         catch (Exception ex) when (!EfExceptionMapper.IsCallerCancellation(ex, cancellationToken))
         {
