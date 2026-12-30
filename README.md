@@ -58,6 +58,8 @@ If your agent does not load the skill by itself, start with "For any C# work, lo
 
 Core types support exhaustive `Match` and switch expressions, LINQ query syntax where appropriate, and async APIs across the library.
 
+The core package also emits OpenTelemetry-compatible metrics and traces for the retry, circuit breaker, timeout and bulkhead policies using only the .NET `Meter` and `ActivitySource` APIs. There is no OpenTelemetry dependency: subscribe with `AddMeter(FunctionalTelemetry.MeterName)` and `AddSource(FunctionalTelemetry.ActivitySourceName)`. See the [OpenTelemetry article](docs/articles/telemetry.md).
+
 ## Example
 
 ```csharp

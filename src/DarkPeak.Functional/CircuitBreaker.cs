@@ -156,18 +156,14 @@ public sealed record CircuitBreakerPolicy
     /// </summary>
     public Result<T, TError> Execute<T, TError>(Func<Result<T, TError>> func) where TError : Error
     {
+        using var activity = PolicyTelemetry.StartCircuitBreaker();
         var (state, retryAfter) = GetEffectiveState();
+        PolicyTelemetry.RecordCircuitState(activity, state);
 
         if (state == CircuitBreakerState.Open)
-        {
-            return Result.Failure<T, TError>((TError)(Error)new CircuitBreakerOpenError
-            {
-                Message = "Circuit breaker is open. Requests are being rejected.",
-                RetryAfter = retryAfter
-            });
-        }
+            return PolicyTelemetry.Complete(activity, Rejected<T, TError>(retryAfter));
 
-        return RecordOutcome(func());
+        return PolicyTelemetry.Complete(activity, RecordOutcome(func()));
     }
 
     /// <summary>
@@ -178,18 +174,14 @@ public sealed record CircuitBreakerPolicy
     public async Task<Result<T, TError>> ExecuteAsync<T, TError>(Func<Task<Result<T, TError>>> func)
         where TError : Error
     {
+        using var activity = PolicyTelemetry.StartCircuitBreaker();
         var (state, retryAfter) = GetEffectiveState();
+        PolicyTelemetry.RecordCircuitState(activity, state);
 
         if (state == CircuitBreakerState.Open)
-        {
-            return Result.Failure<T, TError>((TError)(Error)new CircuitBreakerOpenError
-            {
-                Message = "Circuit breaker is open. Requests are being rejected.",
-                RetryAfter = retryAfter
-            });
-        }
+            return PolicyTelemetry.Complete(activity, Rejected<T, TError>(retryAfter));
 
-        return RecordOutcome(await func());
+        return PolicyTelemetry.Complete(activity, RecordOutcome(await func()));
     }
 
     /// <summary>
@@ -204,19 +196,22 @@ public sealed record CircuitBreakerPolicy
         CancellationToken cancellationToken = default)
         where TError : Error
     {
+        using var activity = PolicyTelemetry.StartCircuitBreaker();
         var (state, retryAfter) = GetEffectiveState();
+        PolicyTelemetry.RecordCircuitState(activity, state);
 
         if (state == CircuitBreakerState.Open)
-        {
-            return Result.Failure<T, TError>((TError)(Error)new CircuitBreakerOpenError
-            {
-                Message = "Circuit breaker is open. Requests are being rejected.",
-                RetryAfter = retryAfter
-            });
-        }
+            return PolicyTelemetry.Complete(activity, Rejected<T, TError>(retryAfter));
 
-        return RecordOutcome(await func(cancellationToken));
+        return PolicyTelemetry.Complete(activity, RecordOutcome(await func(cancellationToken)));
     }
+
+    private static Result<T, TError> Rejected<T, TError>(TimeSpan? retryAfter) where TError : Error =>
+        Result.Failure<T, TError>((TError)(Error)new CircuitBreakerOpenError
+        {
+            Message = "Circuit breaker is open. Requests are being rejected.",
+            RetryAfter = retryAfter
+        });
 
     private Result<T, TError> RecordOutcome<T, TError>(Result<T, TError> result) where TError : Error
     {
@@ -298,6 +293,7 @@ public sealed record CircuitBreakerPolicy
         if (newState == CircuitBreakerState.Closed)
             StateTracker.ConsecutiveFailures = 0;
 
+        PolicyTelemetry.RecordStateTransition(previousState, newState);
         OnStateChangeCallback?.Invoke(previousState, newState);
     }
 }

@@ -61,17 +61,20 @@ public sealed record RetryPolicy
     /// </summary>
     public Result<T, TError> Execute<T, TError>(Func<Result<T, TError>> func) where TError : Error
     {
+        using var activity = PolicyTelemetry.StartRetry(MaxAttempts);
         Result<T, TError>? lastResult = null;
+        var attemptCount = 0;
 
         for (var attempt = 1; attempt <= MaxAttempts; attempt++)
         {
+            attemptCount = attempt;
             lastResult = func();
 
             TError error;
             switch (lastResult)
             {
                 case Success<T, TError>:
-                    return lastResult;
+                    return PolicyTelemetry.CompleteRetry(activity, lastResult, attemptCount);
                 case Failure<T, TError>(var failureError):
                     error = failureError;
                     break;
@@ -87,13 +90,14 @@ public sealed record RetryPolicy
                 break;
 
             var delay = BackoffStrategy(attempt);
+            PolicyTelemetry.RecordRetry(error);
             OnRetryCallback?.Invoke(attempt, error, delay);
 
             if (delay > TimeSpan.Zero)
                 Thread.Sleep(delay);
         }
 
-        return lastResult!;
+        return PolicyTelemetry.CompleteRetry(activity, lastResult!, attemptCount);
     }
 
     /// <summary>
@@ -103,17 +107,20 @@ public sealed record RetryPolicy
     public async Task<Result<T, TError>> ExecuteAsync<T, TError>(Func<Task<Result<T, TError>>> func)
         where TError : Error
     {
+        using var activity = PolicyTelemetry.StartRetry(MaxAttempts);
         Result<T, TError>? lastResult = null;
+        var attemptCount = 0;
 
         for (var attempt = 1; attempt <= MaxAttempts; attempt++)
         {
+            attemptCount = attempt;
             lastResult = await func();
 
             TError error;
             switch (lastResult)
             {
                 case Success<T, TError>:
-                    return lastResult;
+                    return PolicyTelemetry.CompleteRetry(activity, lastResult, attemptCount);
                 case Failure<T, TError>(var failureError):
                     error = failureError;
                     break;
@@ -129,13 +136,14 @@ public sealed record RetryPolicy
                 break;
 
             var delay = BackoffStrategy(attempt);
+            PolicyTelemetry.RecordRetry(error);
             OnRetryCallback?.Invoke(attempt, error, delay);
 
             if (delay > TimeSpan.Zero)
                 await Task.Delay(delay);
         }
 
-        return lastResult!;
+        return PolicyTelemetry.CompleteRetry(activity, lastResult!, attemptCount);
     }
 
     /// <summary>
@@ -149,19 +157,22 @@ public sealed record RetryPolicy
         CancellationToken cancellationToken = default)
         where TError : Error
     {
+        using var activity = PolicyTelemetry.StartRetry(MaxAttempts);
         Result<T, TError>? lastResult = null;
+        var attemptCount = 0;
 
         for (var attempt = 1; attempt <= MaxAttempts; attempt++)
         {
             cancellationToken.ThrowIfCancellationRequested();
 
+            attemptCount = attempt;
             lastResult = await func(cancellationToken);
 
             TError error;
             switch (lastResult)
             {
                 case Success<T, TError>:
-                    return lastResult;
+                    return PolicyTelemetry.CompleteRetry(activity, lastResult, attemptCount);
                 case Failure<T, TError>(var failureError):
                     error = failureError;
                     break;
@@ -177,13 +188,14 @@ public sealed record RetryPolicy
                 break;
 
             var delay = BackoffStrategy(attempt);
+            PolicyTelemetry.RecordRetry(error);
             OnRetryCallback?.Invoke(attempt, error, delay);
 
             if (delay > TimeSpan.Zero)
                 await Task.Delay(delay, cancellationToken);
         }
 
-        return lastResult!;
+        return PolicyTelemetry.CompleteRetry(activity, lastResult!, attemptCount);
     }
 
     private static InvalidOperationException NullResult() =>

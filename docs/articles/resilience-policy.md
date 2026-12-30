@@ -483,3 +483,4 @@ return result.Match(
 - [Retry](retry.md) — Retry failed operations with backoff
 - [Circuit Breaker](circuit-breaker.md) — Prevent cascading failures
 - [Bulkhead](bulkhead.md) — Limit concurrency to protect resources
+- [OpenTelemetry](telemetry.md) — Metrics and traces emitted by each policy, including how composed policies nest in a trace

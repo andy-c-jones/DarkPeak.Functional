@@ -50,6 +50,8 @@
   href: health-checks.md
 - name: Logging
   href: logging.md
+- name: OpenTelemetry
+  href: telemetry.md
 - name: Mediator
   href: mediator.md
 - name: "Example: Blazor Form"

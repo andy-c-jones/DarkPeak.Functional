@@ -36,6 +36,8 @@ var result = await Retry
 
 `OnRetry` callbacks are additive: each call adds a callback and they run in the order they were added, so `WithLogging` from [`DarkPeak.Functional.Logging`](logging.md) never replaces your own callback. If a callback throws, the callbacks added after it are not invoked.
 
+Retries are also counted by the `darkpeak.functional.retry.attempts` metric and recorded on a `retry` span; see [OpenTelemetry](telemetry.md).
+
 ## Backoff Strategies
 
 The `Backoff` class provides factory methods for common delay patterns:

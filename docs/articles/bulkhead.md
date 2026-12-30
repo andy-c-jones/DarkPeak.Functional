@@ -39,6 +39,8 @@ var result = await bulkhead.ExecuteAsync<Response, Error>(
 
 `OnRejected` callbacks are additive: each call adds a callback and they run in the order they were added, so `WithLogging` from [`DarkPeak.Functional.Logging`](logging.md) never replaces your own callback. If a callback throws, the callbacks added after it are not invoked.
 
+Rejections are also counted by the `darkpeak.functional.bulkhead.rejections` metric and calls are recorded on a `bulkhead` span; see [OpenTelemetry](telemetry.md).
+
 ## State Management
 
 The bulkhead tracks:

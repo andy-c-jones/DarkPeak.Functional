@@ -1,3 +1,5 @@
+using System.Diagnostics;
+
 namespace DarkPeak.Functional;
 
 /// <summary>
@@ -90,17 +92,15 @@ public sealed record BulkheadPolicy
         CancellationToken cancellationToken = default)
         where TError : Error
     {
+        using var activity = PolicyTelemetry.StartBulkhead();
+
         // Try to acquire a slot
         if (!await StateTracker.TryAcquireAsync(MaxConcurrency, MaxQueueSize, cancellationToken))
-        {
-            var rejection = CreateRejection();
-            OnRejectedCallback?.Invoke(rejection);
-            return Result.Failure<T, TError>((TError)(Error)rejection);
-        }
+            return Reject<T, TError>(activity);
 
         try
         {
-            return await func(cancellationToken);
+            return PolicyTelemetry.Complete(activity, await func(cancellationToken));
         }
         finally
         {
@@ -120,13 +120,11 @@ public sealed record BulkheadPolicy
         CancellationToken cancellationToken = default)
         where TError : Error
     {
+        using var activity = PolicyTelemetry.StartBulkhead();
+
         // Try to acquire a slot
         if (!await StateTracker.TryAcquireAsync(MaxConcurrency, MaxQueueSize, cancellationToken))
-        {
-            var rejection = CreateRejection();
-            OnRejectedCallback?.Invoke(rejection);
-            return Result.Failure<T, TError>((TError)(Error)rejection);
-        }
+            return Reject<T, TError>(activity);
 
         try
         {
@@ -139,12 +137,19 @@ public sealed record BulkheadPolicy
         }
     }
 
-    private BulkheadRejectedError CreateRejection() => new()
+    private Result<T, TError> Reject<T, TError>(Activity? activity) where TError : Error
     {
-        Message = "Request rejected. Maximum concurrency and queue size reached.",
-        MaxConcurrency = MaxConcurrency,
-        MaxQueueSize = MaxQueueSize
-    };
+        var rejection = new BulkheadRejectedError
+        {
+            Message = "Request rejected. Maximum concurrency and queue size reached.",
+            MaxConcurrency = MaxConcurrency,
+            MaxQueueSize = MaxQueueSize
+        };
+
+        PolicyTelemetry.RecordBulkheadRejection();
+        OnRejectedCallback?.Invoke(rejection);
+        return PolicyTelemetry.Complete(activity, Result.Failure<T, TError>((TError)(Error)rejection));
+    }
 }
 
 /// <summary>

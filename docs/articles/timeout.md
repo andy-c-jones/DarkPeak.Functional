@@ -251,3 +251,4 @@ Timeout policies are stateless and thread-safe. A single `TimeoutPolicy` instanc
 - [Circuit Breaker](circuit-breaker.md) — Prevent cascading failures
 - [Bulkhead](bulkhead.md) — Limit concurrency to protect resources
 - [Resilience Policy](resilience-policy.md) — Compose all resilience policies
+- [OpenTelemetry](telemetry.md) — The `timeout` span and `darkpeak.functional.timeout.expirations` metric
