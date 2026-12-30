@@ -73,7 +73,7 @@ public sealed class DapperOutboxStoreShould(PostgresFixture fixture) : OutboxSto
         await using var harness = await CreateHarnessAsync();
         await harness.AddAsync(Entry("a"));
         var claim = (await harness.Store.ClaimAsync(1, TimeSpan.FromMinutes(1), CancellationToken.None)).GetValueOrThrow().Single();
-        var cause = new PublishError { Message = new string('a', 600), Metadata = new() { ["secret"] = "private" } };
+        var cause = new PublishError { Message = new string('a', 600), Metadata = new Dictionary<string, object> { ["secret"] = "private" } };
         (await harness.Store.ParkAsync("a", claim.LeaseToken, cause.AsPermanent(), CancellationToken.None)).GetValueOrThrow();
 
         await using var connection = fixture.Connect();
