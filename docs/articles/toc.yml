@@ -56,5 +56,7 @@
   href: telemetry.md
 - name: Mediator
   href: mediator.md
+- name: Object Storage
+  href: storage.md
 - name: "Example: Blazor Form"
   href: example-blazor-form.md

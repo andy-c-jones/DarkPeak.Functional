@@ -10,6 +10,9 @@
     <Project Path="src/DarkPeak.Functional.Logging/DarkPeak.Functional.Logging.csproj" />
     <Project Path="src/DarkPeak.Functional.Mediator/DarkPeak.Functional.Mediator.csproj" />
     <Project Path="src/DarkPeak.Functional.OpenTelemetry/DarkPeak.Functional.OpenTelemetry.csproj" />
+    <Project Path="src/DarkPeak.Functional.Storage/DarkPeak.Functional.Storage.csproj" />
+    <Project Path="src/DarkPeak.Functional.Storage.AzureBlobs/DarkPeak.Functional.Storage.AzureBlobs.csproj" />
+    <Project Path="src/DarkPeak.Functional.Storage.S3/DarkPeak.Functional.Storage.S3.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/DarkPeak.Functional.Tests/DarkPeak.Functional.Tests.csproj" />
@@ -22,6 +25,9 @@
     <Project Path="tests/DarkPeak.Functional.Logging.Tests/DarkPeak.Functional.Logging.Tests.csproj" />
     <Project Path="tests/DarkPeak.Functional.Mediator.Tests/DarkPeak.Functional.Mediator.Tests.csproj" />
     <Project Path="tests/DarkPeak.Functional.OpenTelemetry.Tests/DarkPeak.Functional.OpenTelemetry.Tests.csproj" />
+    <Project Path="tests/DarkPeak.Functional.Storage.Tests/DarkPeak.Functional.Storage.Tests.csproj" />
+    <Project Path="tests/DarkPeak.Functional.Storage.AzureBlobs.Tests/DarkPeak.Functional.Storage.AzureBlobs.Tests.csproj" />
+    <Project Path="tests/DarkPeak.Functional.Storage.S3.Tests/DarkPeak.Functional.Storage.S3.Tests.csproj" />
   </Folder>
   <Folder Name="/skill/">
     <Project Path="tests/DarkPeak.Functional.Skill.Tests/DarkPeak.Functional.Skill.Tests.csproj" />

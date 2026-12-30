@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <PackageId>DarkPeak.Functional.Storage.S3</PackageId>
+    <Description>Amazon S3 object store for DarkPeak.Functional.Storage. Implements IObjectStore over a caller-supplied IAmazonS3 client and bucket, with streaming reads and writes, a single PutObject or a bounded multipart upload, atomic create-only writes, safe deletes and paged listing, all returning Result&lt;T, Error&gt;.</Description>
+    <PackageTags>functional;storage;object-store;s3;amazon-s3;aws;streams;result;railway</PackageTags>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <None Include="../../README.md" Pack="true" PackagePath="/" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- 4.0.18.3 is the first release that sends encoding-type=url in lower case, as S3 spells it, and it needs AWSSDK.Core 4.0.3.3, the first without GHSA-9cvc-h2w8-phrp. -->
+    <PackageReference Include="AWSSDK.S3" Version="4.0.18.3" />
+    <ProjectReference Include="..\DarkPeak.Functional.Storage\DarkPeak.Functional.Storage.csproj" />
+    <ProjectReference Include="..\DarkPeak.Functional\DarkPeak.Functional.csproj" />
+    <InternalsVisibleTo Include="DarkPeak.Functional.Storage.S3.Tests" />
+  </ItemGroup>
+
+</Project>
