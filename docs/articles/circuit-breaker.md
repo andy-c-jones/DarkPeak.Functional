@@ -57,7 +57,9 @@ The circuit breaker has three states:
 
 - **Closed** — Normal operation. Failures increment a counter. When the counter reaches the failure threshold, the circuit opens.
 - **Open** — All requests are immediately rejected with `CircuitBreakerOpenError`. After the reset timeout elapses, the circuit transitions to half-open.
-- **HalfOpen** — One probe request is allowed through. On success the circuit closes and the failure counter resets; on failure it reopens.
+- **HalfOpen** — One probe request is allowed through. Concurrent requests are rejected with `CircuitBreakerOpenError` (with `RetryAfter` set to `null`) until the probe completes, so a recovering dependency receives a single trial call rather than a burst. On success the circuit closes and the failure counter resets; on failure it reopens. A probe that throws, that fails with an error `WithBreakWhen` ignores, or whose `WithBreakWhen` predicate throws, leaves the circuit half-open, and the next request becomes the probe.
+
+A request that was admitted before the circuit changed state, such as a slow call that started while the circuit was closed and finishes while it is open or half-open, still returns its result to its caller, but its outcome is ignored: it cannot close, reopen or count against the circuit. Only requests admitted in the current state, and in half-open only the probe, change it.
 
 ## Sync and Async
 
@@ -94,7 +96,7 @@ var result = await breaker.ExecuteAsync(() => CallServiceAsync());
 
 ## The Open Error
 
-When the circuit is open, `CircuitBreakerOpenError` is returned with a `RetryAfter` property indicating when the circuit will transition to half-open:
+When the circuit rejects a request, `CircuitBreakerOpenError` is returned. While the circuit is open, its `RetryAfter` property indicates when the circuit will transition to half-open; while a half-open probe is in progress it is `null`:
 
 ```csharp
 var result = await breaker.ExecuteAsync(() => CallServiceAsync());

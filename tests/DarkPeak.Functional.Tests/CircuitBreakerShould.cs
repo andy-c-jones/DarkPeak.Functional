@@ -1,4 +1,5 @@
 using DarkPeak.Functional;
+using Microsoft.Extensions.Time.Testing;
 using TUnit.Assertions.Enums;
 
 namespace DarkPeak.Functional.Tests;
@@ -225,6 +226,195 @@ public class CircuitBreakerShould
         await Assert.That(result.IsFailure).IsTrue();
         var error = result.Match(_ => null!, e => e);
         await Assert.That(error).IsAssignableTo<CircuitBreakerOpenError>();
+    }
+
+    private static (CircuitBreakerPolicy Breaker, FakeTimeProvider Clock) OpenBreaker(
+        Func<Error, bool>? breakWhen = null)
+    {
+        var clock = new FakeTimeProvider();
+        var breaker = CircuitBreaker.WithFailureThreshold(1).WithResetTimeout(TimeSpan.FromMinutes(1)) with { Clock = clock };
+        if (breakWhen is not null)
+            breaker = breaker.WithBreakWhen(breakWhen);
+
+        breaker.Execute(() => Result.Failure<int, Error>(new ExternalServiceError { Message = "down" }));
+        clock.Advance(TimeSpan.FromMinutes(1));
+        return (breaker, clock);
+    }
+
+    [Test]
+    public async Task Allow_one_half_open_probe_and_reject_concurrent_calls_fast()
+    {
+        var (breaker, _) = OpenBreaker();
+        var probeStarted = new TaskCompletionSource();
+        var releaseProbe = new TaskCompletionSource();
+
+        var probe = breaker.ExecuteAsync(async _ =>
+        {
+            probeStarted.SetResult();
+            await releaseProbe.Task;
+            return Result.Success<int, Error>(1);
+        });
+        await probeStarted.Task;
+
+        var calls = 0;
+        var asyncCall = await breaker.ExecuteAsync(_ =>
+        {
+            calls++;
+            return Task.FromResult(Result.Success<int, Error>(2));
+        });
+        var syncCall = breaker.Execute(() =>
+        {
+            calls++;
+            return Result.Success<int, Error>(3);
+        });
+
+        await Assert.That(calls).IsEqualTo(0);
+        await Assert.That(asyncCall.Match(_ => null!, error => error)).IsTypeOf<CircuitBreakerOpenError>();
+        await Assert.That(syncCall.Match(_ => null!, error => error)).IsTypeOf<CircuitBreakerOpenError>();
+        await Assert.That(breaker.GetSnapshot().State).IsEqualTo(CircuitBreakerState.HalfOpen);
+
+        releaseProbe.SetResult();
+        await Assert.That((await probe).GetValueOrThrow()).IsEqualTo(1);
+        await Assert.That(breaker.GetSnapshot().State).IsEqualTo(CircuitBreakerState.Closed);
+        await Assert.That(breaker.Execute(() => Result.Success<int, Error>(4)).GetValueOrThrow()).IsEqualTo(4);
+    }
+
+    [Test]
+    public async Task Admit_a_new_probe_after_the_half_open_probe_throws()
+    {
+        var (breaker, _) = OpenBreaker();
+
+        await Assert.That(async () => await breaker.ExecuteAsync<int>(_ => throw new InvalidOperationException("boom")))
+            .Throws<InvalidOperationException>();
+
+        var next = await breaker.ExecuteAsync(_ => Task.FromResult(Result.Success<int, Error>(5)));
+        await Assert.That(next.GetValueOrThrow()).IsEqualTo(5);
+        await Assert.That(breaker.GetSnapshot().State).IsEqualTo(CircuitBreakerState.Closed);
+    }
+
+    [Test]
+    public async Task Admit_a_new_probe_after_the_half_open_probe_fails_with_an_ignored_error()
+    {
+        var (breaker, _) = OpenBreaker(error => error is ExternalServiceError);
+
+        var ignored = breaker.Execute(() => Result.Failure<int, Error>(new NotFoundError { Message = "missing" }));
+        var next = breaker.Execute(() => Result.Success<int, Error>(6));
+
+        await Assert.That(ignored.Match(_ => null!, error => error)).IsTypeOf<NotFoundError>();
+        await Assert.That(next.GetValueOrThrow()).IsEqualTo(6);
+    }
+
+    [Test]
+    public async Task Reopen_and_reject_after_the_half_open_probe_fails()
+    {
+        var (breaker, clock) = OpenBreaker();
+
+        breaker.Execute(() => Result.Failure<int, Error>(new ExternalServiceError { Message = "still down" }));
+        var rejected = breaker.Execute(() => Result.Success<int, Error>(7));
+
+        await Assert.That(rejected.Match(_ => null!, error => error)).IsTypeOf<CircuitBreakerOpenError>();
+        await Assert.That(breaker.GetSnapshot().State).IsEqualTo(CircuitBreakerState.Open);
+
+        clock.Advance(TimeSpan.FromMinutes(1));
+        await Assert.That(breaker.Execute(() => Result.Success<int, Error>(8)).GetValueOrThrow()).IsEqualTo(8);
+    }
+
+    private static Task<Result<int, Error>> Gated(
+        CircuitBreakerPolicy breaker, TaskCompletionSource started, Task<Result<int, Error>> outcome) =>
+        breaker.ExecuteAsync(async _ =>
+        {
+            started.SetResult();
+            return await outcome;
+        });
+
+    [Test]
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task Ignore_a_call_admitted_while_closed_that_completes_during_the_half_open_probe(bool staleSucceeds)
+    {
+        var clock = new FakeTimeProvider();
+        var transitions = new List<(CircuitBreakerState From, CircuitBreakerState To)>();
+        var breaker = (CircuitBreaker.WithFailureThreshold(1).WithResetTimeout(TimeSpan.FromMinutes(1)) with { Clock = clock })
+            .OnStateChange((from, to) => transitions.Add((from, to)));
+
+        var staleStarted = new TaskCompletionSource();
+        var staleOutcome = new TaskCompletionSource<Result<int, Error>>();
+        var stale = Gated(breaker, staleStarted, staleOutcome.Task);
+        await staleStarted.Task;
+
+        breaker.Execute(() => Result.Failure<int, Error>(new ExternalServiceError { Message = "down" }));
+        clock.Advance(TimeSpan.FromMinutes(1));
+
+        var probeStarted = new TaskCompletionSource();
+        var probeOutcome = new TaskCompletionSource<Result<int, Error>>();
+        var probe = Gated(breaker, probeStarted, probeOutcome.Task);
+        await probeStarted.Task;
+
+        staleOutcome.SetResult(staleSucceeds
+            ? Result.Success<int, Error>(1)
+            : Result.Failure<int, Error>(new ExternalServiceError { Message = "late" }));
+        await stale;
+
+        var calls = 0;
+        var duringProbe = breaker.Execute(() =>
+        {
+            calls++;
+            return Result.Success<int, Error>(2);
+        });
+
+        await Assert.That(breaker.GetSnapshot().State).IsEqualTo(CircuitBreakerState.HalfOpen);
+        await Assert.That(calls).IsEqualTo(0);
+        await Assert.That(duringProbe.Match(_ => null!, error => error)).IsTypeOf<CircuitBreakerOpenError>();
+
+        probeOutcome.SetResult(Result.Success<int, Error>(3));
+        await Assert.That((await probe).GetValueOrThrow()).IsEqualTo(3);
+        await Assert.That(transitions).IsEquivalentTo(new[]
+        {
+            (CircuitBreakerState.Closed, CircuitBreakerState.Open),
+            (CircuitBreakerState.Open, CircuitBreakerState.HalfOpen),
+            (CircuitBreakerState.HalfOpen, CircuitBreakerState.Closed),
+        });
+    }
+
+    [Test]
+    public async Task Ignore_a_call_admitted_before_the_circuit_opened_that_fails_after_it_closed_again()
+    {
+        var clock = new FakeTimeProvider();
+        var breaker = CircuitBreaker.WithFailureThreshold(1).WithResetTimeout(TimeSpan.FromMinutes(1)) with { Clock = clock };
+
+        var staleStarted = new TaskCompletionSource();
+        var staleOutcome = new TaskCompletionSource<Result<int, Error>>();
+        var stale = Gated(breaker, staleStarted, staleOutcome.Task);
+        await staleStarted.Task;
+
+        breaker.Execute(() => Result.Failure<int, Error>(new ExternalServiceError { Message = "down" }));
+        clock.Advance(TimeSpan.FromMinutes(1));
+        breaker.Execute(() => Result.Success<int, Error>(1));
+
+        staleOutcome.SetResult(Result.Failure<int, Error>(new ExternalServiceError { Message = "late" }));
+        await stale;
+
+        await Assert.That(breaker.GetSnapshot().State).IsEqualTo(CircuitBreakerState.Closed);
+        await Assert.That(breaker.GetSnapshot().ConsecutiveFailures).IsEqualTo(0);
+        await Assert.That(breaker.Execute(() => Result.Success<int, Error>(2)).GetValueOrThrow()).IsEqualTo(2);
+    }
+
+    [Test]
+    public async Task Admit_a_new_probe_after_the_break_predicate_throws_for_the_probe()
+    {
+        var (breaker, _) = OpenBreaker(error => error is NotFoundError
+            ? throw new InvalidOperationException("predicate")
+            : true);
+
+        await Assert.That(() => breaker.Execute(() => Result.Failure<int, Error>(new NotFoundError { Message = "sync" })))
+            .Throws<InvalidOperationException>();
+        await Assert.That(async () => await breaker.ExecuteAsync(_ =>
+                Task.FromResult(Result.Failure<int, Error>(new NotFoundError { Message = "async" }))))
+            .Throws<InvalidOperationException>();
+
+        var next = breaker.Execute(() => Result.Success<int, Error>(9));
+        await Assert.That(next.GetValueOrThrow()).IsEqualTo(9);
+        await Assert.That(breaker.GetSnapshot().State).IsEqualTo(CircuitBreakerState.Closed);
     }
 
     #endregion

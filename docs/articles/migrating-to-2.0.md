@@ -361,6 +361,14 @@ var result = await bulkhead.ExecuteAsync(ct => LoadAsync(ct), cancelledWhileQueu
 
 If you matched on `BulkheadRejectedError` to detect a client that went away, catch `OperationCanceledException` instead.
 
+### A half-open circuit breaker admits one probe at a time
+
+In 1.x, `HalfOpen` let every call through until one of them completed, so a burst of traffic arriving after the reset timeout hit a dependency that was still recovering, which is what the breaker exists to prevent. In 2.0 the first call after the reset timeout is the only one that runs. Calls that arrive while it is in progress are rejected at once with `CircuitBreakerOpenError`, with `RetryAfter` set to `null` because the probe's duration is unknown. The probe's success closes the circuit and its failure reopens it, as before. A probe that throws, that fails with an error `WithBreakWhen` ignores, or whose `WithBreakWhen` predicate throws, leaves the circuit half-open, and the next call becomes the probe.
+
+Only the probe decides the half-open outcome. In 1.x, a slow call admitted while the circuit was still closed could finish after it opened: a late success closed the circuit at once, and a late failure reopened it or counted towards the next threshold. In 2.0 the breaker records the period each call was admitted in, and a call that completes after the circuit has changed state is ignored. Its caller still receives its result, but it cannot close, reopen or count against the circuit.
+
+Callers that retry `CircuitBreakerOpenError` keep working. Give the operation a deadline and honour its token, because a probe that never completes keeps the circuit half-open and rejecting.
+
 ## Behavior Notes
 
 Library code now switches on the cases directly instead of checking `IsSuccess` and calling `Match` with an impossible branch. Valid inputs behave exactly as before. Inputs that break the non-null contracts fail with a clearer exception:
