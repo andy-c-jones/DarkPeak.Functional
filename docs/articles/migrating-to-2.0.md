@@ -291,6 +291,28 @@ Library code now switches on the cases directly instead of checking `IsSuccess` 
 
 `System.Text.Json` serialization changes, so compare any stored or published JSON before upgrading. In 1.x, `Option<T>` serialized as an array because it is an `IEnumerable<T>`: `Some(42)` became `[42]` and `None` became `[]`. It now writes a tagged object: `{"$type":"some","value":42}` and `{"$type":"none"}`. `Result`, `Either` and `Validation` used to write only their `IsSuccess`-style flags, which silently dropped the value or error, and none of the four could be read back. All four now round-trip, and so do the core `Error` types. To keep a plain value or `null` for an optional field, opt in to `CompactOptionJsonConverter<T>`. See [JSON Serialization](json-serialization.md).
 
+The `OnRetry`, `OnStateChange` and `OnRejected` hooks, on the policies and on the `ResiliencePolicy` builders, now add a callback instead of replacing the previous one. In 1.x the last call won and silently dropped earlier ones. In 2.0 every callback runs, in the order it was registered, so integrations such as `WithLogging` from `DarkPeak.Functional.Logging` can add their own without overwriting yours. If a callback throws, the callbacks registered after it do not run.
+
+Before:
+
+```csharp
+var retry = Retry.WithMaxAttempts(3)
+    .OnRetry((attempt, error) => metrics.RecordRetry(attempt))
+    .OnRetry((attempt, error) => logger.LogWarning("Retry {Attempt}", attempt));
+// 1.x: only the logger call ran, because it replaced the metrics callback
+```
+
+After:
+
+```csharp
+var retry = Retry.WithMaxAttempts(3)
+    .OnRetry((attempt, error) => metrics.RecordRetry(attempt))
+    .OnRetry((attempt, error) => logger.LogWarning("Retry {Attempt}", attempt));
+// 2.0: the metrics call runs first, then the logger call
+```
+
+If you relied on a later call replacing an earlier one, for example to override a hook configured by shared setup code, register only the callback you want to keep.
+
 ## Dependencies
 
 - `DarkPeak.Functional.EntityFramework` references `Microsoft.EntityFrameworkCore` 11.x.
