@@ -1,6 +1,6 @@
 # Logging
 
-The `DarkPeak.Functional.Logging` package integrates DarkPeak.Functional with `Microsoft.Extensions.Logging`. It lets you log failed results declaratively instead of repeating `if (result is Failure) logger.LogWarning(...)` at every call site, and it logs what resilience policies do: retry attempts, circuit breaker state transitions and bulkhead rejections.
+The `DarkPeak.Functional.Logging` package integrates DarkPeak.Functional with `Microsoft.Extensions.Logging`. It lets you log failed results declaratively instead of repeating `if (result is Failure) logger.LogWarning(...)` at every call site, and it logs what resilience policies and pipelines do: retry attempts, circuit breaker state transitions, bulkhead rejections and pipeline steps.
 
 The package depends only on the `ILogger` abstractions that ship in the .NET 11 shared framework. It does not bring a concrete logger, so it works with whichever provider your application configures (console, Serilog, OpenTelemetry, Application Insights, and so on).
 
@@ -134,6 +134,32 @@ Each event has a stable event ID and name, so you can filter on it or alert on i
 
 The retry event is logged for each failed attempt that will be retried. The failure returned after the final attempt is not logged by the policy, so add `LogOnFailure` to the result if you want it.
 
+## Logging Pipelines
+
+`WithLogging(logger)` is also available on the [pipeline builder](pipeline.md#pipeline-builder). Name the pipeline and its steps so the log reads clearly:
+
+```csharp
+var checkout = Pipeline.Create<Order, Error>("checkout")
+    .WithLogging(logger)
+    .Then("validate", order => Validate(order))
+    .Then("price", order => order with { Total = Price(order) })
+    .ThenAsync("charge", order => ChargeAsync(order))
+    .Build();
+```
+
+Every step that runs logs when it starts and when it completes, and a failed step logs a warning with the error:
+
+| Event ID | Event name | Level | Message | Properties |
+|----------|------------|-------|---------|------------|
+| 4 | `PipelineStepStarted` | `Debug` | `Pipeline checkout step validate (#1) started` | `PipelineName`, `StepName`, `StepIndex` |
+| 5 | `PipelineStepSucceeded` | `Debug` | `Pipeline checkout step validate (#1) succeeded in 0.42 ms` | `PipelineName`, `StepName`, `StepIndex`, `ElapsedMs` |
+| 6 | `PipelineStepFailed` | `Warning` | `Pipeline checkout step charge (#3) failed after 120.5 ms with ExternalServiceError: gateway down` | `PipelineName`, `StepName`, `StepIndex`, `ElapsedMs`, `ErrorType`, `ErrorMessage` |
+
+- When a step fails the later steps do not run, so they are not logged.
+- An unnamed pipeline logs as `unnamed`, and unnamed steps as `step_1`, `step_2` and so on.
+- `WithLogging` adds a pipeline observer, so it composes with observers you add yourself with `Observe`, and it covers every step whatever the order of the builder calls.
+- Only `Result` outcomes are logged. An exception thrown by a step propagates unchanged and is not logged by the pipeline.
+
 ## Hooks Are Additive
 
 Before the logging package, `OnRetry`, `OnStateChange` and `OnRejected` each held a single callback, and calling one a second time replaced the first. That made it impossible for a library to add logging without overwriting your own callback.
@@ -153,7 +179,7 @@ var retry = Retry
 
 ## What Is Not Logged
 
-Logging for pipeline steps and for `Memoize` caches is not part of this package yet. Pipeline steps are anonymous delegates, so a useful log entry needs step names first.
+Logging for `Memoize` caches is not part of this package yet.
 
 ## API Reference
 
@@ -163,3 +189,4 @@ Logging for pipeline steps and for `Memoize` caches is not part of this package 
 | `OptionLoggingExtensions` | `LogOnNone` on `Option<T>` and `Task<Option<T>>`, with and without a `LogLevel` |
 | `ValidationLoggingExtensions` | `LogOnInvalid` on `Validation<T, TError>` and `Task<Validation<T, TError>>`, with and without a `LogLevel` |
 | `PolicyLoggingExtensions` | `WithLogging` on `RetryPolicy`, `CircuitBreakerPolicy`, `BulkheadPolicy`, `RetryPolicyBuilder`, `CircuitBreakerPolicyBuilder` and `BulkheadPolicyBuilder` |
+| `PipelineLoggingExtensions` | `WithLogging` on `Pipeline.IPipelineBuilder<TInput, TCurrent, TError>` and `Pipeline.IAsyncPipelineBuilder<TInput, TCurrent, TError>` |

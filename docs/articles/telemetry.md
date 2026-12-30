@@ -1,6 +1,6 @@
 # OpenTelemetry & Telemetry
 
-DarkPeak.Functional emits metrics and traces for its resilience policies, and records failed results on the current trace. The instrumentation is OpenTelemetry-compatible but has **no dependency on the OpenTelemetry SDK**: it uses the `System.Diagnostics.Metrics` and `System.Diagnostics` APIs that ship with .NET, and your application decides whether anything listens.
+DarkPeak.Functional emits metrics and traces for its resilience policies and pipelines, and records failed results on the current trace. The instrumentation is OpenTelemetry-compatible but has **no dependency on the OpenTelemetry SDK**: it uses the `System.Diagnostics.Metrics` and `System.Diagnostics` APIs that ship with .NET, and your application decides whether anything listens.
 
 There is no separate telemetry package, and nothing to install beyond the OpenTelemetry packages your application already uses.
 
@@ -53,31 +53,36 @@ Both names are `"DarkPeak.Functional"`. Anything that understands `System.Diagno
 
 ## Metrics
 
-Meter `DarkPeak.Functional`. All instruments are counters.
+Meter `DarkPeak.Functional`.
 
-| Instrument | Unit | Description | Tags |
-|------------|------|-------------|------|
-| `darkpeak.functional.retry.attempts` | `{attempt}` | Retries started after a failed attempt | `error.type` |
-| `darkpeak.functional.circuit_breaker.state_transitions` | `{transition}` | Circuit breaker state changes | `darkpeak.functional.circuit_breaker.state.from`, `darkpeak.functional.circuit_breaker.state.to` (`closed`, `open`, `half_open`) |
-| `darkpeak.functional.bulkhead.rejections` | `{rejection}` | Requests rejected because the bulkhead was full | none |
-| `darkpeak.functional.timeout.expirations` | `{timeout}` | Operations that exceeded their timeout | none |
+| Instrument | Type | Unit | Description | Tags |
+|------------|------|------|-------------|------|
+| `darkpeak.functional.retry.attempts` | Counter | `{attempt}` | Retries started after a failed attempt | `error.type` |
+| `darkpeak.functional.circuit_breaker.state_transitions` | Counter | `{transition}` | Circuit breaker state changes | `darkpeak.functional.circuit_breaker.state.from`, `darkpeak.functional.circuit_breaker.state.to` (`closed`, `open`, `half_open`) |
+| `darkpeak.functional.bulkhead.rejections` | Counter | `{rejection}` | Requests rejected because the bulkhead was full | none |
+| `darkpeak.functional.timeout.expirations` | Counter | `{timeout}` | Operations that exceeded their timeout | none |
+| `darkpeak.functional.pipeline.step.duration` | Histogram | `s` | Duration of pipeline steps | `darkpeak.functional.pipeline.step.name`, `darkpeak.functional.pipeline.name` (named pipelines only), `error.type` (failed steps only) |
 
-Every tag is low cardinality: `error.type` is the name of an `Error` subtype, and the circuit state is one of three fixed values. The counters carry no per-request or per-user values.
+Every tag is low cardinality: `error.type` is the name of an `Error` subtype, the circuit state is one of three fixed values, and the pipeline and step names are the fixed names you give them in code. Do not build those names from request data. The instruments carry no per-request or per-user values.
 
 The meter reports the retries that were *started*, so a call that succeeds on its first attempt adds nothing, and a call that fails after three attempts adds two. The final failure is visible on the span (see below).
 
+The pipeline histogram has no separate failure counter: the count of measurements that carry `error.type` is the number of failed steps. The histogram suggests second-scale bucket boundaries (1 ms to 10 s) to the SDK through `InstrumentAdvice`, because the SDK's default boundaries are tuned for milliseconds.
+
 ## Traces
 
-Activity source `DarkPeak.Functional`. Each execution through a policy is an internal span:
+Activity source `DarkPeak.Functional`. Each execution through a policy or a pipeline is an internal span:
 
-| Span name | Policy | Attributes |
+| Span name | Source | Attributes |
 |-----------|--------|------------|
 | `retry` | `RetryPolicy` | `darkpeak.functional.retry.max_attempts`, `darkpeak.functional.retry.attempt_count` |
 | `circuit_breaker` | `CircuitBreakerPolicy` | `darkpeak.functional.circuit_breaker.state` (the state when the call arrived) |
 | `timeout` | `TimeoutPolicy` | none |
 | `bulkhead` | `BulkheadPolicy` | none |
+| `pipeline` | A built [`Pipeline`](pipeline.md) | `darkpeak.functional.pipeline.name` (named pipelines only) |
+| `pipeline.step` | One step of a pipeline | `darkpeak.functional.pipeline.step.name`, `darkpeak.functional.pipeline.step.index`, `darkpeak.functional.pipeline.name` (named pipelines only) |
 
-When the policy returns a failed result, the span status is set to `Error` and the `error.type` attribute is set to the `Error` subtype name, for example `ExternalServiceError`, `CircuitBreakerOpenError`, `BulkheadRejectedError` or `TimeoutError`. A successful result leaves the status unset, which is what the OpenTelemetry conventions ask of instrumentation libraries.
+When a policy, a pipeline or a pipeline step returns a failed result, the span status is set to `Error` and the `error.type` attribute is set to the `Error` subtype name, for example `ExternalServiceError`, `CircuitBreakerOpenError`, `BulkheadRejectedError` or `TimeoutError`. A successful result leaves the status unset, which is what the OpenTelemetry conventions ask of instrumentation libraries.
 
 Policies composed with [`ResiliencePolicy`](resilience-policy.md) nest in the order they are applied, so a trace shows what each layer did. The bulkhead span includes the time spent waiting in the queue:
 
@@ -91,8 +96,19 @@ timeout                      overall timeout
 
 Spans are children of whatever activity is current when the policy runs, so they appear under your HTTP request or message handler span automatically.
 
+A built [pipeline](pipeline.md) records one `pipeline` span with a `pipeline.step` child for each step that runs, so a failed step is easy to find. Name the pipeline and its steps to make the trace readable; unnamed steps are called `step_1`, `step_2` and so on:
+
+```
+pipeline                     darkpeak.functional.pipeline.name = checkout
+├── pipeline.step            step.name = validate, step.index = 1
+├── pipeline.step            step.name = price, step.index = 2
+└── pipeline.step            step.name = charge, step.index = 3, error.type = ExternalServiceError
+```
+
+When a step fails, the later steps do not run and have no span.
+
 > [!NOTE]
-> A policy span records the outcome of the `Result` that passes through it. An exception thrown by your delegate (including cancellation) propagates unchanged and is not recorded by the policy; the surrounding span, such as the ASP.NET Core request, is the place that records it.
+> A policy or pipeline span records the outcome of the `Result` that passes through it. An exception thrown by your delegate or step (including cancellation) propagates unchanged and is not recorded; the surrounding span, such as the ASP.NET Core request, is the place that records it.
 
 ## Recording Failed Results
 
@@ -133,8 +149,9 @@ Telemetry is opt-in at runtime. When no meter listener or activity listener subs
 - `ActivitySource.StartActivity` returns `null`, and no span, tag or attribute value is created.
 - Each counter is checked with `Instrument.Enabled` before any tag value is computed, so no tag or `KeyValuePair` work happens.
 - Circuit state names are constant strings, so nothing is boxed or formatted.
+- A pipeline run checks once whether anything observes it. If nothing does, it runs the plain step composition, so no per-step work happens at all.
 
-In a console benchmark with no listeners, `RetryPolicy.Execute` and `CircuitBreakerPolicy.Execute` allocated 0 bytes per call.
+In a console benchmark with no listeners, `RetryPolicy.Execute` and `CircuitBreakerPolicy.Execute` allocated 0 bytes per call. A three-step synchronous pipeline allocated the same 96 bytes per call and took the same time, about 29 ns per call, as it did before pipelines were instrumented.
 
 ## Testing
 

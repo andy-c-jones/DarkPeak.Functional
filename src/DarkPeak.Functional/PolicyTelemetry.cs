@@ -10,27 +10,24 @@ namespace DarkPeak.Functional;
 /// </summary>
 internal static class PolicyTelemetry
 {
-    private static readonly string? Version = typeof(PolicyTelemetry).Assembly.GetName().Version?.ToString();
+    private static ActivitySource Source => TelemetryHub.Source;
 
-    private static readonly ActivitySource Source = new(FunctionalTelemetry.ActivitySourceName, Version);
-    private static readonly Meter Meter = new(FunctionalTelemetry.MeterName, Version);
-
-    private static readonly Counter<long> RetryAttempts = Meter.CreateCounter<long>(
+    private static readonly Counter<long> RetryAttempts = TelemetryHub.Meter.CreateCounter<long>(
         "darkpeak.functional.retry.attempts",
         unit: "{attempt}",
         description: "Number of retries started after a failed attempt.");
 
-    private static readonly Counter<long> StateTransitions = Meter.CreateCounter<long>(
+    private static readonly Counter<long> StateTransitions = TelemetryHub.Meter.CreateCounter<long>(
         "darkpeak.functional.circuit_breaker.state_transitions",
         unit: "{transition}",
         description: "Number of circuit breaker state transitions.");
 
-    private static readonly Counter<long> BulkheadRejections = Meter.CreateCounter<long>(
+    private static readonly Counter<long> BulkheadRejections = TelemetryHub.Meter.CreateCounter<long>(
         "darkpeak.functional.bulkhead.rejections",
         unit: "{rejection}",
         description: "Number of requests rejected because the bulkhead was full.");
 
-    private static readonly Counter<long> TimeoutExpirations = Meter.CreateCounter<long>(
+    private static readonly Counter<long> TimeoutExpirations = TelemetryHub.Meter.CreateCounter<long>(
         "darkpeak.functional.timeout.expirations",
         unit: "{timeout}",
         description: "Number of operations that exceeded their timeout.");

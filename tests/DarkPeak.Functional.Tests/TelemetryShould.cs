@@ -12,6 +12,7 @@ internal sealed class TelemetryCapture : IDisposable
     private readonly MeterListener _meterListener = new();
     private readonly ActivityListener _activityListener;
     private readonly List<Measurement> _measurements = [];
+    private readonly List<DoubleMeasurement> _doubleMeasurements = [];
     private readonly List<Activity> _activities = [];
     private readonly Lock _lock = new();
 
@@ -30,6 +31,15 @@ internal sealed class TelemetryCapture : IDisposable
 
             lock (_lock)
                 _measurements.Add(new Measurement(instrument.Name, instrument.Unit, value, tagMap));
+        });
+        _meterListener.SetMeasurementEventCallback<double>((instrument, value, tags, _) =>
+        {
+            var tagMap = new Dictionary<string, object?>();
+            foreach (var tag in tags)
+                tagMap[tag.Key] = tag.Value;
+
+            lock (_lock)
+                _doubleMeasurements.Add(new DoubleMeasurement(instrument.Name, instrument.Unit, value, tagMap));
         });
         _meterListener.Start();
 
@@ -67,6 +77,12 @@ internal sealed class TelemetryCapture : IDisposable
     public IReadOnlyList<Measurement> For(string instrument) =>
         [.. Measurements.Where(measurement => measurement.Instrument == instrument)];
 
+    public IReadOnlyList<DoubleMeasurement> ForDouble(string instrument)
+    {
+        lock (_lock)
+            return [.. _doubleMeasurements.Where(measurement => measurement.Instrument == instrument)];
+    }
+
     public Activity Span(string name) => Activities.Single(activity => activity.OperationName == name);
 
     public void Dispose()
@@ -78,6 +94,9 @@ internal sealed class TelemetryCapture : IDisposable
 
 internal sealed record Measurement(
     string Instrument, string? Unit, long Value, IReadOnlyDictionary<string, object?> Tags);
+
+internal sealed record DoubleMeasurement(
+    string Instrument, string? Unit, double Value, IReadOnlyDictionary<string, object?> Tags);
 
 // Policies share one static meter and activity source, so these tests must not overlap with
 // any other test that runs a policy while a listener is subscribed.

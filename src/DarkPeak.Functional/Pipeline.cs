@@ -117,7 +117,28 @@ public static class Pipeline
     public static IPipelineBuilder<TInput, TInput, TError> Create<TInput, TError>()
         where TError : Error =>
         new SyncPipelineBuilder<TInput, TInput, TError>(
-            input => Result.Success<TInput, TError>(input));
+            (_, _) => input => Result.Success<TInput, TError>(input),
+            PipelineSettings.Default,
+            0);
+
+    /// <summary>
+    /// Creates a new named pipeline builder that starts with a value of type <typeparamref name="TInput"/>.
+    /// The name identifies the pipeline in logs, traces and metrics.
+    /// </summary>
+    /// <typeparam name="TInput">The input type for the pipeline.</typeparam>
+    /// <typeparam name="TError">The error type for all steps.</typeparam>
+    /// <param name="name">The pipeline name. Use a fixed value, because it is used as a metric tag.</param>
+    /// <returns>A pipeline builder ready to accept steps.</returns>
+    public static IPipelineBuilder<TInput, TInput, TError> Create<TInput, TError>(string name)
+        where TError : Error
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(name);
+
+        return new SyncPipelineBuilder<TInput, TInput, TError>(
+            (_, _) => input => Result.Success<TInput, TError>(input),
+            PipelineSettings.Default.WithName(name),
+            0);
+    }
 
     /// <summary>
     /// Defines the synchronous pipeline builder interface.
@@ -150,6 +171,57 @@ public static class Pipeline
         /// <param name="step">An async function that takes the current value and returns a Result.</param>
         /// <returns>An async pipeline builder with the added step.</returns>
         IAsyncPipelineBuilder<TInput, TNext, TError> ThenAsync<TNext>(Func<TCurrent, Task<Result<TNext, TError>>> step);
+
+        /// <summary>
+        /// Adds a named Result-returning step to the pipeline. The name identifies the step in logs, traces and metrics.
+        /// </summary>
+        /// <typeparam name="TNext">The output type of this step.</typeparam>
+        /// <param name="stepName">The step name. Use a fixed value, because it is used as a metric tag.</param>
+        /// <param name="step">A function that takes the current value and returns a Result.</param>
+        /// <returns>A new pipeline builder with the added step.</returns>
+        /// <remarks>
+        /// The default implementation ignores the name. The builders returned by <see cref="Pipeline.Create{TInput, TError}()"/> honor it.
+        /// </remarks>
+        IPipelineBuilder<TInput, TNext, TError> Then<TNext>(string stepName, Func<TCurrent, Result<TNext, TError>> step) =>
+            Then(step);
+
+        /// <summary>
+        /// Adds a named plain mapping step to the pipeline (auto-wrapped in Success).
+        /// </summary>
+        /// <typeparam name="TNext">The output type of this step.</typeparam>
+        /// <param name="stepName">The step name. Use a fixed value, because it is used as a metric tag.</param>
+        /// <param name="step">A function that transforms the current value.</param>
+        /// <returns>A new pipeline builder with the added step.</returns>
+        /// <remarks>
+        /// The default implementation ignores the name. The builders returned by <see cref="Pipeline.Create{TInput, TError}()"/> honor it.
+        /// </remarks>
+        IPipelineBuilder<TInput, TNext, TError> Then<TNext>(string stepName, Func<TCurrent, TNext> step) =>
+            Then(step);
+
+        /// <summary>
+        /// Adds a named async Result-returning step, transitioning the pipeline to async mode.
+        /// </summary>
+        /// <typeparam name="TNext">The output type of this step.</typeparam>
+        /// <param name="stepName">The step name. Use a fixed value, because it is used as a metric tag.</param>
+        /// <param name="step">An async function that takes the current value and returns a Result.</param>
+        /// <returns>An async pipeline builder with the added step.</returns>
+        /// <remarks>
+        /// The default implementation ignores the name. The builders returned by <see cref="Pipeline.Create{TInput, TError}()"/> honor it.
+        /// </remarks>
+        IAsyncPipelineBuilder<TInput, TNext, TError> ThenAsync<TNext>(
+            string stepName, Func<TCurrent, Task<Result<TNext, TError>>> step) =>
+            ThenAsync(step);
+
+        /// <summary>
+        /// Adds an observer that is told when each step starts and completes, for example to log them.
+        /// Observers are additive and apply to the whole pipeline, whatever the order of the builder calls.
+        /// </summary>
+        /// <param name="observer">The observer to add.</param>
+        /// <returns>A new pipeline builder that also notifies the observer.</returns>
+        /// <remarks>
+        /// The default implementation ignores the observer. The builders returned by <see cref="Pipeline.Create{TInput, TError}()"/> honor it.
+        /// </remarks>
+        IPipelineBuilder<TInput, TCurrent, TError> Observe(IPipelineObserver observer) => this;
 
         /// <summary>
         /// Builds the pipeline into a reusable function.
@@ -191,47 +263,302 @@ public static class Pipeline
         IAsyncPipelineBuilder<TInput, TNext, TError> ThenAsync<TNext>(Func<TCurrent, Task<Result<TNext, TError>>> step);
 
         /// <summary>
+        /// Adds a named Result-returning step to the async pipeline. The name identifies the step in logs, traces and metrics.
+        /// </summary>
+        /// <typeparam name="TNext">The output type of this step.</typeparam>
+        /// <param name="stepName">The step name. Use a fixed value, because it is used as a metric tag.</param>
+        /// <param name="step">A function that takes the current value and returns a Result.</param>
+        /// <returns>A new async pipeline builder with the added step.</returns>
+        /// <remarks>
+        /// The default implementation ignores the name. The builders returned by <see cref="Pipeline.Create{TInput, TError}()"/> honor it.
+        /// </remarks>
+        IAsyncPipelineBuilder<TInput, TNext, TError> Then<TNext>(string stepName, Func<TCurrent, Result<TNext, TError>> step) =>
+            Then(step);
+
+        /// <summary>
+        /// Adds a named plain mapping step to the async pipeline (auto-wrapped in Success).
+        /// </summary>
+        /// <typeparam name="TNext">The output type of this step.</typeparam>
+        /// <param name="stepName">The step name. Use a fixed value, because it is used as a metric tag.</param>
+        /// <param name="step">A function that transforms the current value.</param>
+        /// <returns>A new async pipeline builder with the added step.</returns>
+        /// <remarks>
+        /// The default implementation ignores the name. The builders returned by <see cref="Pipeline.Create{TInput, TError}()"/> honor it.
+        /// </remarks>
+        IAsyncPipelineBuilder<TInput, TNext, TError> Then<TNext>(string stepName, Func<TCurrent, TNext> step) =>
+            Then(step);
+
+        /// <summary>
+        /// Adds a named async Result-returning step to the async pipeline.
+        /// </summary>
+        /// <typeparam name="TNext">The output type of this step.</typeparam>
+        /// <param name="stepName">The step name. Use a fixed value, because it is used as a metric tag.</param>
+        /// <param name="step">An async function that takes the current value and returns a Result.</param>
+        /// <returns>A new async pipeline builder with the added step.</returns>
+        /// <remarks>
+        /// The default implementation ignores the name. The builders returned by <see cref="Pipeline.Create{TInput, TError}()"/> honor it.
+        /// </remarks>
+        IAsyncPipelineBuilder<TInput, TNext, TError> ThenAsync<TNext>(
+            string stepName, Func<TCurrent, Task<Result<TNext, TError>>> step) =>
+            ThenAsync(step);
+
+        /// <summary>
+        /// Adds an observer that is told when each step starts and completes, for example to log them.
+        /// Observers are additive and apply to the whole pipeline, whatever the order of the builder calls.
+        /// </summary>
+        /// <param name="observer">The observer to add.</param>
+        /// <returns>A new async pipeline builder that also notifies the observer.</returns>
+        /// <remarks>
+        /// The default implementation ignores the observer. The builders returned by <see cref="Pipeline.Create{TInput, TError}()"/> honor it.
+        /// </remarks>
+        IAsyncPipelineBuilder<TInput, TCurrent, TError> Observe(IPipelineObserver observer) => this;
+
+        /// <summary>
         /// Builds the async pipeline into a reusable function.
         /// </summary>
         /// <returns>A function that executes the full async pipeline.</returns>
         Func<TInput, Task<Result<TCurrent, TError>>> Build();
     }
 
+    private static string DefaultStepName(int index) => FormattableString.Invariant($"step_{index}");
+
+    // The factories build the pipeline twice: once with plain composition, which is what runs while nothing is
+    // observing, and once with every step measured. Each run picks one, so an idle pipeline pays no per-step cost.
     private sealed class SyncPipelineBuilder<TInput, TCurrent, TError>(
-        Func<TInput, Result<TCurrent, TError>> pipeline)
+        Func<PipelineSettings, bool, Func<TInput, Result<TCurrent, TError>>> factory,
+        PipelineSettings settings,
+        int stepCount)
         : IPipelineBuilder<TInput, TCurrent, TError> where TError : Error
     {
         public IPipelineBuilder<TInput, TNext, TError> Then<TNext>(Func<TCurrent, Result<TNext, TError>> step) =>
-            new SyncPipelineBuilder<TInput, TNext, TError>(input => pipeline(input).Bind(step));
+            AddStep(null, step);
+
+        public IPipelineBuilder<TInput, TNext, TError> Then<TNext>(
+            string stepName, Func<TCurrent, Result<TNext, TError>> step)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(stepName);
+            return AddStep(stepName, step);
+        }
 
         public IPipelineBuilder<TInput, TNext, TError> Then<TNext>(Func<TCurrent, TNext> step) =>
-            new SyncPipelineBuilder<TInput, TNext, TError>(input => pipeline(input).Map(step));
+            AddMapStep(null, step);
+
+        public IPipelineBuilder<TInput, TNext, TError> Then<TNext>(string stepName, Func<TCurrent, TNext> step)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(stepName);
+            return AddMapStep(stepName, step);
+        }
 
         public IAsyncPipelineBuilder<TInput, TNext, TError> ThenAsync<TNext>(
             Func<TCurrent, Task<Result<TNext, TError>>> step) =>
-            new AsyncPipelineBuilder<TInput, TNext, TError>(
-                async input => await pipeline(input).BindAsync(step));
+            AddAsyncStep(null, step);
 
-        public Func<TInput, Result<TCurrent, TError>> Build() => pipeline;
+        public IAsyncPipelineBuilder<TInput, TNext, TError> ThenAsync<TNext>(
+            string stepName, Func<TCurrent, Task<Result<TNext, TError>>> step)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(stepName);
+            return AddAsyncStep(stepName, step);
+        }
+
+        public IPipelineBuilder<TInput, TCurrent, TError> Observe(IPipelineObserver observer)
+        {
+            ArgumentNullException.ThrowIfNull(observer);
+            return new SyncPipelineBuilder<TInput, TCurrent, TError>(factory, settings.WithObserver(observer), stepCount);
+        }
+
+        public Func<TInput, Result<TCurrent, TError>> Build()
+        {
+            var resolved = settings;
+            var plain = factory(resolved, false);
+            var measured = factory(resolved, true);
+            return input => PipelineTelemetry.IsIdle(resolved)
+                ? plain(input)
+                : PipelineTelemetry.RunPipeline(resolved, measured, input);
+        }
+
+        private IPipelineBuilder<TInput, TNext, TError> AddStep<TNext>(
+            string? name, Func<TCurrent, Result<TNext, TError>> step)
+        {
+            var index = stepCount + 1;
+            var stepName = name ?? DefaultStepName(index);
+
+            return new SyncPipelineBuilder<TInput, TNext, TError>(
+                (resolved, measure) =>
+                {
+                    var previous = factory(resolved, measure);
+                    if (!measure)
+                        return input => previous(input).Bind(step);
+
+                    var info = new PipelineStep(resolved.Name, stepName, index);
+                    Func<TCurrent, Result<TNext, TError>> measured =
+                        value => PipelineTelemetry.RunStep(resolved, info, step, value);
+                    return input => previous(input).Bind(measured);
+                },
+                settings,
+                index);
+        }
+
+        private IPipelineBuilder<TInput, TNext, TError> AddMapStep<TNext>(string? name, Func<TCurrent, TNext> map)
+        {
+            var index = stepCount + 1;
+            var stepName = name ?? DefaultStepName(index);
+
+            return new SyncPipelineBuilder<TInput, TNext, TError>(
+                (resolved, measure) =>
+                {
+                    var previous = factory(resolved, measure);
+                    if (!measure)
+                        return input => previous(input).Map(map);
+
+                    var info = new PipelineStep(resolved.Name, stepName, index);
+                    Func<TCurrent, Result<TNext, TError>> mapped = value => new Success<TNext, TError>(map(value));
+                    Func<TCurrent, Result<TNext, TError>> measured =
+                        value => PipelineTelemetry.RunStep(resolved, info, mapped, value);
+                    return input => previous(input).Bind(measured);
+                },
+                settings,
+                index);
+        }
+
+        private IAsyncPipelineBuilder<TInput, TNext, TError> AddAsyncStep<TNext>(
+            string? name, Func<TCurrent, Task<Result<TNext, TError>>> step)
+        {
+            var index = stepCount + 1;
+            var stepName = name ?? DefaultStepName(index);
+
+            return new AsyncPipelineBuilder<TInput, TNext, TError>(
+                (resolved, measure) =>
+                {
+                    var previous = factory(resolved, measure);
+                    if (!measure)
+                        return async input => await previous(input).BindAsync(step);
+
+                    var info = new PipelineStep(resolved.Name, stepName, index);
+                    Func<TCurrent, Task<Result<TNext, TError>>> measured =
+                        value => PipelineTelemetry.RunStepAsync(resolved, info, step, value);
+                    return async input => await previous(input).BindAsync(measured);
+                },
+                settings,
+                index);
+        }
     }
 
     private sealed class AsyncPipelineBuilder<TInput, TCurrent, TError>(
-        Func<TInput, Task<Result<TCurrent, TError>>> pipeline)
+        Func<PipelineSettings, bool, Func<TInput, Task<Result<TCurrent, TError>>>> factory,
+        PipelineSettings settings,
+        int stepCount)
         : IAsyncPipelineBuilder<TInput, TCurrent, TError> where TError : Error
     {
         public IAsyncPipelineBuilder<TInput, TNext, TError> Then<TNext>(Func<TCurrent, Result<TNext, TError>> step) =>
-            new AsyncPipelineBuilder<TInput, TNext, TError>(
-                async input => (await pipeline(input)).Bind(step));
+            AddStep(null, step);
+
+        public IAsyncPipelineBuilder<TInput, TNext, TError> Then<TNext>(
+            string stepName, Func<TCurrent, Result<TNext, TError>> step)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(stepName);
+            return AddStep(stepName, step);
+        }
 
         public IAsyncPipelineBuilder<TInput, TNext, TError> Then<TNext>(Func<TCurrent, TNext> step) =>
-            new AsyncPipelineBuilder<TInput, TNext, TError>(
-                async input => (await pipeline(input)).Map(step));
+            AddMapStep(null, step);
+
+        public IAsyncPipelineBuilder<TInput, TNext, TError> Then<TNext>(string stepName, Func<TCurrent, TNext> step)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(stepName);
+            return AddMapStep(stepName, step);
+        }
 
         public IAsyncPipelineBuilder<TInput, TNext, TError> ThenAsync<TNext>(
             Func<TCurrent, Task<Result<TNext, TError>>> step) =>
-            new AsyncPipelineBuilder<TInput, TNext, TError>(
-                async input => await (await pipeline(input)).BindAsync(step));
+            AddAsyncStep(null, step);
 
-        public Func<TInput, Task<Result<TCurrent, TError>>> Build() => pipeline;
+        public IAsyncPipelineBuilder<TInput, TNext, TError> ThenAsync<TNext>(
+            string stepName, Func<TCurrent, Task<Result<TNext, TError>>> step)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(stepName);
+            return AddAsyncStep(stepName, step);
+        }
+
+        public IAsyncPipelineBuilder<TInput, TCurrent, TError> Observe(IPipelineObserver observer)
+        {
+            ArgumentNullException.ThrowIfNull(observer);
+            return new AsyncPipelineBuilder<TInput, TCurrent, TError>(factory, settings.WithObserver(observer), stepCount);
+        }
+
+        public Func<TInput, Task<Result<TCurrent, TError>>> Build()
+        {
+            var resolved = settings;
+            var plain = factory(resolved, false);
+            var measured = factory(resolved, true);
+            return input => PipelineTelemetry.IsIdle(resolved)
+                ? plain(input)
+                : PipelineTelemetry.RunPipelineAsync(resolved, measured, input);
+        }
+
+        private IAsyncPipelineBuilder<TInput, TNext, TError> AddStep<TNext>(
+            string? name, Func<TCurrent, Result<TNext, TError>> step)
+        {
+            var index = stepCount + 1;
+            var stepName = name ?? DefaultStepName(index);
+
+            return new AsyncPipelineBuilder<TInput, TNext, TError>(
+                (resolved, measure) =>
+                {
+                    var previous = factory(resolved, measure);
+                    if (!measure)
+                        return async input => (await previous(input)).Bind(step);
+
+                    var info = new PipelineStep(resolved.Name, stepName, index);
+                    Func<TCurrent, Result<TNext, TError>> measured =
+                        value => PipelineTelemetry.RunStep(resolved, info, step, value);
+                    return async input => (await previous(input)).Bind(measured);
+                },
+                settings,
+                index);
+        }
+
+        private IAsyncPipelineBuilder<TInput, TNext, TError> AddMapStep<TNext>(string? name, Func<TCurrent, TNext> map)
+        {
+            var index = stepCount + 1;
+            var stepName = name ?? DefaultStepName(index);
+
+            return new AsyncPipelineBuilder<TInput, TNext, TError>(
+                (resolved, measure) =>
+                {
+                    var previous = factory(resolved, measure);
+                    if (!measure)
+                        return async input => (await previous(input)).Map(map);
+
+                    var info = new PipelineStep(resolved.Name, stepName, index);
+                    Func<TCurrent, Result<TNext, TError>> mapped = value => new Success<TNext, TError>(map(value));
+                    Func<TCurrent, Result<TNext, TError>> measured =
+                        value => PipelineTelemetry.RunStep(resolved, info, mapped, value);
+                    return async input => (await previous(input)).Bind(measured);
+                },
+                settings,
+                index);
+        }
+
+        private IAsyncPipelineBuilder<TInput, TNext, TError> AddAsyncStep<TNext>(
+            string? name, Func<TCurrent, Task<Result<TNext, TError>>> step)
+        {
+            var index = stepCount + 1;
+            var stepName = name ?? DefaultStepName(index);
+
+            return new AsyncPipelineBuilder<TInput, TNext, TError>(
+                (resolved, measure) =>
+                {
+                    var previous = factory(resolved, measure);
+                    if (!measure)
+                        return async input => await (await previous(input)).BindAsync(step);
+
+                    var info = new PipelineStep(resolved.Name, stepName, index);
+                    Func<TCurrent, Task<Result<TNext, TError>>> measured =
+                        value => PipelineTelemetry.RunStepAsync(resolved, info, step, value);
+                    return async input => await (await previous(input)).BindAsync(measured);
+                },
+                settings,
+                index);
+        }
     }
 }

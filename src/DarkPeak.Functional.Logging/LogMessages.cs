@@ -31,6 +31,31 @@ internal static partial class LogMessages
     internal static partial void BulkheadRejected(
         ILogger logger, int? maxConcurrency, int? maxQueueSize);
 
+    [LoggerMessage(
+        EventId = 4,
+        EventName = "PipelineStepStarted",
+        Level = LogLevel.Debug,
+        Message = "Pipeline {PipelineName} step {StepName} (#{StepIndex}) started")]
+    internal static partial void PipelineStepStarted(
+        ILogger logger, string pipelineName, string stepName, int stepIndex);
+
+    [LoggerMessage(
+        EventId = 5,
+        EventName = "PipelineStepSucceeded",
+        Level = LogLevel.Debug,
+        Message = "Pipeline {PipelineName} step {StepName} (#{StepIndex}) succeeded in {ElapsedMs} ms")]
+    internal static partial void PipelineStepSucceeded(
+        ILogger logger, string pipelineName, string stepName, int stepIndex, double elapsedMs);
+
+    [LoggerMessage(
+        EventId = 6,
+        EventName = "PipelineStepFailed",
+        Level = LogLevel.Warning,
+        Message = "Pipeline {PipelineName} step {StepName} (#{StepIndex}) failed after {ElapsedMs} ms with {ErrorType}: {ErrorMessage}")]
+    internal static partial void PipelineStepFailed(
+        ILogger logger, string pipelineName, string stepName, int stepIndex, double elapsedMs,
+        string errorType, string errorMessage);
+
     internal static string ErrorType(Error error) => error.GetType().Name;
 
     // The user's own message template is logged as written, with the error appended as structured
