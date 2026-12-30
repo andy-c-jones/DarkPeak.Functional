@@ -185,6 +185,7 @@ Integrates with the [Mediator](https://github.com/martinothamar/Mediator) source
   - `GetStreamResultAsync()` — GET returning `Result<Stream, Error>` with `ResponseHeadersRead` for streaming
   - `GetBytesResultAsync()` — GET returning `Result<byte[], Error>` for binary data
   - All methods above (except `SendResultAsync`) have an overload accepting `Action<HttpRequestMessage> configure` for per-request header/auth customization
+  - Without `JsonSerializerOptions` every method writes and reads JSON with `JsonSerializerOptions.Web` (camelCase, case-insensitive), the BCL `ReadFromJsonAsync` defaults, through the private `WithDefaults` helper. Never fall back to `JsonSerializerOptions.Default`: it is case-sensitive, so camelCase APIs read as default-valued records
 - **`HttpError`** — Error type for HTTP responses with `StatusCode`, `ReasonPhrase`, `ResponseBody`
 - **`HttpRequestError`** — Error type for transport-level failures (network errors, timeouts)
 - **Status code mapping**: 400→BadRequestError, 401→UnauthorizedError, 403→ForbiddenError, 404→NotFoundError, 409→ConflictError, 422→ValidationError, 5xx→ExternalServiceError, other (including remote 429)→HttpError

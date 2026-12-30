@@ -1,5 +1,4 @@
 using System.Net.Http.Headers;
-using System.Text.Json;
 using DarkPeak.Functional;
 using DarkPeak.Functional.Extensions;
 using DarkPeak.Functional.Http;
@@ -17,15 +16,12 @@ public sealed record Listing(Product Product, Stock Stock);
 
 public sealed class CatalogClient(HttpClient http)
 {
-    // The helpers fall back to JsonSerializerOptions.Default, which is case-sensitive: camelCase JSON then
-    // deserializes into records full of default values without any error. Pass web options explicitly.
-    private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
-
+    // Without options the helpers use JsonSerializerOptions.Web: camelCase bodies, case-insensitive reads.
     public Task<Result<Product, Error>> GetProductAsync(string id, CancellationToken cancellationToken) =>
-        http.GetResultAsync<Product>($"/products/{id}", Json, cancellationToken);
+        http.GetResultAsync<Product>($"/products/{id}", cancellationToken: cancellationToken);
 
     public Task<Result<Stock, Error>> GetStockAsync(string id, CancellationToken cancellationToken) =>
-        http.GetResultAsync<Stock>($"/stock/{id}", Json, cancellationToken);
+        http.GetResultAsync<Stock>($"/stock/{id}", cancellationToken: cancellationToken);
 
     // The configure callback sets per-request headers; SendResultAsync has no configure overload.
     public Task<Result<Product, Error>> CreateProductAsync(
@@ -34,8 +30,7 @@ public sealed class CatalogClient(HttpClient http)
             "/products",
             product,
             request => request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token),
-            Json,
-            cancellationToken);
+            cancellationToken: cancellationToken);
 
     public Task<Result<Unit, Error>> DeleteProductAsync(string id, CancellationToken cancellationToken) =>
         http.DeleteResultAsync($"/products/{id}", cancellationToken);

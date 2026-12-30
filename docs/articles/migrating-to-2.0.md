@@ -16,6 +16,7 @@ DarkPeak.Functional 2.0 is a breaking release for .NET 11 and C# 15. C# 15 can n
 | `Timeout.Create()` | Entry point for timeout policies | Removed: call `TimeoutPolicy.Create()` |
 | `TimeoutPolicy`, `CircuitBreakerPolicy`, `BulkheadPolicy`, `ResiliencePolicy` builder methods | Generic over `TError`, cast their own errors at run time | `Result<T, Error>` only: a narrower error is a compile error, so widen it with `MapError` |
 | `TimeoutError` in `ToIResult` and `ToProblemDetails` | 500 Internal Server Error | 504 Gateway Timeout |
+| `HttpClientExtensions` without `JsonSerializerOptions` | `JsonSerializerOptions.Default` for reads and for `PostResultAsync` / `PutResultAsync` bodies (case-sensitive, PascalCase) | `JsonSerializerOptions.Web` everywhere (case-insensitive reads, camelCase bodies) |
 
 Everything else stays: `Match`, `MatchAsync`, LINQ support, `Unit`, pipelines, validation, resilience policies, caching and all integration packages.
 
@@ -377,6 +378,36 @@ Callers that retry `CircuitBreakerOpenError` keep working. Give the operation a 
 `ToIResult`, `ToCreatedResult`, `ToNoContentResult` and `ToProblemDetails` now map `TimeoutError` to `504 Gateway Timeout` with the title `Gateway Timeout`. In 1.x it fell through to `500 Internal Server Error`, so a downstream call that ran out of time looked like a bug in your service, and clients, proxies and dashboards that treat 504 as a retryable upstream condition could not tell the difference. A 504 says what happened: the server, acting as a gateway to a dependency, did not get a response in time. It sits next to the existing `ExternalServiceError` → 502 mapping.
 
 If a client or test asserted on 500 for a timeout, expect 504. If you want a different status, map `TimeoutError` yourself before calling `ToIResult`.
+
+## HTTP Client Extensions
+
+### JSON defaults to `JsonSerializerOptions.Web`
+
+When you pass no `JsonSerializerOptions`, every `HttpClientExtensions` method now reads response bodies and writes request bodies with `JsonSerializerOptions.Web`, the defaults that .NET's own `ReadFromJsonAsync`, `PostAsJsonAsync` and `JsonContent` use. In 1.x the helpers fell back to `JsonSerializerOptions.Default`, which matches property names case-sensitively. A camelCase response such as `{"id":7,"name":"Widget"}`, which ASP.NET Core and most JSON APIs produce, then deserialized into a record full of default values and still returned `Success`, so the data loss went unnoticed. Writing was inconsistent too: `PostResultAsync` and `PutResultAsync` wrote PascalCase, while their `configure` overloads and `PatchResultAsync` wrote camelCase.
+
+In 2.0 reads are case-insensitive and every request body is camelCase:
+
+Before:
+
+```csharp
+var item = await httpClient.GetResultAsync<Item>("/api/items/7");
+// 1.x with {"id":7,"name":"Widget"}: Success(Item { Id = 0, Name = null })
+
+await httpClient.PostResultAsync<Item>("/api/items", new Item(7, "Widget"));
+// 1.x request body: {"Id":7,"Name":"Widget"}
+```
+
+After:
+
+```csharp
+var item = await httpClient.GetResultAsync<Item>("/api/items/7");
+// 2.0 with {"id":7,"name":"Widget"}: Success(Item { Id = 7, Name = Widget })
+
+await httpClient.PostResultAsync<Item>("/api/items", new Item(7, "Widget"));
+// 2.0 request body: {"id":7,"name":"Widget"}
+```
+
+If you already pass options, nothing changes. If you call an API that requires PascalCase request bodies, pass `JsonSerializerOptions.Default` (or your own options) to the call.
 
 ## Behavior Notes
 
