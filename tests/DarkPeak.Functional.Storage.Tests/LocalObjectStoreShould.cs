@@ -414,10 +414,14 @@ public sealed class LocalObjectStoreShould
     [Test]
     [Arguments(false)]
     [Arguments(true)]
-    public async Task Pick_exactly_one_winner_in_every_round_of_a_create_only_race(bool hardLinkPublish)
+    public async Task Pick_exactly_one_winner_in_every_round_of_a_create_only_race(bool forceHardLink)
     {
+        // The platform's own publish (a move on Windows, a hard link elsewhere) and, forced on, the hard link: the
+        // move is not an atomic no-replace on Unix, so it is never run there.
         using var root = new TempRoot();
-        var store = new LocalObjectStore(root.Path) { HardLinkPublish = hardLinkPublish };
+        var store = forceHardLink
+            ? new LocalObjectStore(root.Path) { HardLinkPublish = true }
+            : new LocalObjectStore(root.Path);
 
         for (var round = 0; round < 40; round++)
         {
@@ -433,6 +437,12 @@ public sealed class LocalObjectStoreShould
 
             await Assert.That(results.Count(r => r is Success<Unit, Error>)).IsEqualTo(1);
             await Assert.That(results.Count(r => r is Failure<Unit, Error>(ConflictError))).IsEqualTo(11);
+
+            // The object is exactly the winner's upload, not a mix or a loser's.
+            var winner = Array.FindIndex(results, r => r is Success<Unit, Error>);
+            await using var content = await Ok(store.OpenReadAsync(key));
+            var stored = await ContractStreams.ReadAllAsync(content.Stream);
+            await Assert.That(stored).IsEquivalentTo(ContractStreams.Bytes(5_000 + winner, seed: (byte)(winner + 1)));
         }
 
         await Assert.That(root.StagingFiles()).IsEmpty();

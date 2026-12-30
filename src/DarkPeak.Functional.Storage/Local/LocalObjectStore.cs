@@ -99,8 +99,9 @@ public sealed class LocalObjectStore : IObjectStore
     /// </summary>
     public string RootPath => _root;
 
-    // Windows publishes a new object with a non-overwriting move; other systems with a hard link. Tests switch the second
-    // way on to run it where hard links also exist.
+    // Windows publishes a new object with a non-overwriting move; other systems with a hard link. On Unix,
+    // File.Move(overwrite: false) is not an atomic no-replace (two racing writers both succeeded on Linux and macOS in
+    // CI), which is why it is never used there. Tests switch the hard link on to run it where the move also exists.
     internal bool HardLinkPublish { get; init; } = !OperatingSystem.IsWindows();
 
     /// <inheritdoc />
@@ -592,8 +593,8 @@ public sealed class LocalObjectStore : IObjectStore
                 return (Outcome.Exists, null);
             }
 
-            return (Outcome.Failed, StorageErrors.Other(
-                ProviderName, "Publishing the object failed.", IoErrorCode, null, isTransient: false));
+            var failed = StorageErrors.Other(ProviderName, "Publishing the object failed.", IoErrorCode, null, isTransient: false);
+            return ParentVanished(destination) ? (Outcome.Retry, failed) : (Outcome.Failed, failed);
         }
     }
 
@@ -650,8 +651,13 @@ public sealed class LocalObjectStore : IObjectStore
             return (Outcome.Retry, ExhaustedError(exception, key));
         }
 
-        return (Outcome.Failed, MapIo(exception, key) ?? throw new InvalidOperationException("Unexpected failure while publishing.", exception));
+        var mapped = MapIo(exception, key) ?? throw new InvalidOperationException("Unexpected failure while publishing.", exception);
+        return exception is IOException && ParentVanished(destination) ? (Outcome.Retry, mapped) : (Outcome.Failed, mapped);
     }
+
+    // The directory the object is published into was pruned by a concurrent delete after it was created.
+    private static bool ParentVanished(string destination) =>
+        !Directory.Exists(Path.GetDirectoryName(destination));
 
     private (Outcome Outcome, Error? Error) EnsureParents(StorageKey key, string destination)
     {
@@ -683,6 +689,16 @@ public sealed class LocalObjectStore : IObjectStore
             if (mapped is null)
             {
                 throw;
+            }
+
+            // A concurrent delete can prune a directory just after it was created or found. Unix runtimes report that
+            // as a FileNotFoundException (the parent vanished under the mkdir) or an IOException ("exists", then gone),
+            // not as a DirectoryNotFoundException. If the directory is there now the publish goes on and reports
+            // anything that is really wrong; if not, try again, and report the error only when the retries run out.
+            // Access denied is never retried.
+            if (ex is IOException)
+            {
+                return Directory.Exists(parent) ? (Outcome.Published, null) : (Outcome.Retry, mapped);
             }
 
             return (Outcome.Failed, mapped);
