@@ -41,8 +41,9 @@ public sealed record ConsumerOptions
 
     /// <summary>
     /// Gets which failures say that a local protection or the dependency, not the message, is at fault. The consumer keeps such a delivery:
-    /// it waits for the delay the failure asked for (or the backoff) and for the consumer to be running, then handles the same delivery
-    /// again, without counting an attempt, so the failure never dead-letters the message. The default is an open circuit and nothing else
+    /// it waits for the delay the failure asked for (or the backoff, and never less than 10 milliseconds) and for the consumer to be running,
+    /// then handles the same delivery again,
+    /// without counting an attempt, so the failure never dead-letters the message. The default is an open circuit and nothing else
     /// (<see cref="CircuitBreakerOpenError"/>). A <see cref="RateLimitError"/> is an ordinary failure that honours its <c>RetryAfter</c> and
     /// counts towards <see cref="MaxDeliveryAttempts"/>. While held, the delivery occupies a concurrency slot and the broker's lock,
     /// visibility timeout or consumer timeout on it keeps running, so how long an outage can be outlasted is bounded by the broker: when

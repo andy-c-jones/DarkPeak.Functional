@@ -65,6 +65,13 @@ public static class ProviderRegistration
 - Rebalances: the in-flight handlers of a revoked partition are cancelled and given `RebalanceGracePeriod` (5 s) to report back. The new owner continues from the last stored offset, so a record that was in flight can be handled again: handlers must be idempotent.
 - Request/reply: each requester listens on the shared reply topic for its own instance key; a newly declared reply topic keeps messages for five minutes.
 
+## When a broker takes a delivery back
+
+- RabbitMQ closes the channel (for example past `consumer_timeout`) and returns every unacknowledged message; Kafka revokes the partition at a rebalance. The runtime abandons the work it still holds (the handler's token is cancelled, a held outage or in-place retry stops) and the old owner settles nothing.
+- What the redelivery does to `DeliveryAttempt` is the broker's: RabbitMQ marks it redelivered and the runtime adds one to its counted header; Kafka has no count, so a record in flight can be handled again with the same attempt number. Handlers must be idempotent.
+- A batch handler call is shared by its items: if the broker takes back only some of them the call is not cancelled, it runs on for the rest, and a lost item's result is dropped unsettled. The call is cancelled only when every item is gone or the shutdown grace period ends.
+- The in-memory transport counts what is in flight per ordering key on the queue, so ordering holds across every ordered consumer of the queue, and it forgets idle keys.
+
 ## Testing and CI
 
 Everything below `ITransportHarness` and the shared contract suites in `tests/Messaging.Contracts` runs against the in-memory transport on a developer machine without Docker. The real brokers run in CI only, through Testcontainers (`rabbitmq:4.2-alpine`, Kafka `cp-kafka:7.7.1` in KRaft mode): offline tests of an adapter prove its mapping and failure handling, not the behavior of a live broker. A change to an adapter needs the Docker-backed suites green in CI before it is trusted.

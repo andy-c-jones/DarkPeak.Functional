@@ -14,6 +14,11 @@ namespace DarkPeak.Functional.Messaging;
 /// settled alone (retried in place after its backoff, or dead-lettered), and the items after it are put back at the head of the lane and
 /// handled again, in order. A message that has failed before, and one that could not be read or has an unknown type, is handled alone.
 /// </para>
+/// <para>
+/// The handler call of a batch is shared by its items. A delivery the transport abandons never enters a handler afterwards, but the call
+/// that is already running is cancelled only when every item of it has been given up (or the shutdown grace period ends): when only some
+/// are lost it runs on for the others, and the result for a lost item is dropped without settling it.
+/// </para>
 /// </summary>
 internal sealed class BatchConsumerHost<TMessage>(ConsumerServices services, ConsumerOptions options) : ConsumerHost(services, options)
 {

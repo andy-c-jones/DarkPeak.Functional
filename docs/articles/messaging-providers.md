@@ -66,13 +66,19 @@ Delayed *redelivery* of a failed message works on every broker. Only a **schedul
 - **Dead letters**: the transport reads with manual assignment and never joins the replay group; a receive keeps its member alive until the last lease is settled, so Kafka can fence a stale commit and only the owning member can remove records.
 - `librdkafka` is a native library that `Confluent.Kafka` brings as the `librdkafka.redist` package. Check that your runtime identifier and base image (for example Alpine, or ARM) are covered before deploying.
 
+## When a broker takes a delivery back
+
+A delivery can be taken from the consumer that is handling it: RabbitMQ closes the channel (for example when a delivery outlives `consumer_timeout`) and returns every unacknowledged message to its queue, and Kafka revokes the partition at a rebalance. The runtime then abandons the work it still holds for those deliveries: the handler's token is cancelled, a held outage or an in-place retry stops, and the old owner settles nothing, so the broker's redelivery to another consumer is the only one that counts. What the redelivery does to `DeliveryAttempt` is the broker's, not the runtime's: RabbitMQ marks it redelivered and the runtime adds one to its counted header, and Kafka has no count of its own, so a record that was in flight can be handled again with the same attempt number. Handlers must be idempotent.
+
+Several deliveries can share one batch handler call. When the broker takes back only some of them, the call is **not** cancelled: it runs on for the items still owned, and the result for a lost item is dropped without settling it. The call is cancelled only when every item of it is gone or the shutdown grace period ends.
+
 ## Ordering: what is and is not guaranteed
 
 Ordering is **per ordering key** with `Ordered = true`, never global.
 
 | | Guaranteed | Not guaranteed |
 |---|---|---|
-| In-memory | Messages of one key are handed out in publish order, one at a time (a window of `MaxBatchSize` for an ordered batch consumer, handled in order); a failure is retried in place; a stopped consumer returns every unsettled delivery to its place in the queue, so a consumer started later gets them in publish order, ahead of anything published after | Order between keys; anything across process restarts |
+| In-memory | Messages of one key are handed out in publish order, one at a time (a window of `MaxBatchSize` for an ordered batch consumer, handled in order), and the queue counts what is in flight per key, so this holds across every consumer on the queue, not only within one; a failure is retried in place; a stopped consumer returns every unsettled delivery to its place in the queue, so a consumer started later gets them in publish order, ahead of anything published after | Order between keys; anything across process restarts |
 | RabbitMQ | One message per key in flight in a single-active-consumer queue (a window of `MaxBatchSize` for an ordered batch consumer), in the order they reached the queue; retries on an ordered consumer happen in place, so nothing overtakes a failing message. A paused ordered consumer keeps its subscription, so a standby cannot take later messages first | Order between publishers or processes (messages interleave in arrival order); order after a dead-letter (the message leaves a gap: use `PauseOnDeadLetter`); order on an **unordered** consumer, where a retry goes behind later messages |
 | Kafka | Order within a partition, so for one key while the topic's partition count does not change; an ordered consumer keeps one message per key in flight (a window of `MaxBatchSize` for an ordered batch consumer) and retries in place, and after a revocation puts the unfinished suffix of a key back in order | Order across partitions or keys; order after repartitioning; order of retries on an **unordered** consumer (separate retry topics, so a retry can overtake earlier records); no guarantee that a record is not repeated after a crash or a rebalance |
 
