@@ -451,32 +451,36 @@ public static class OptionExtensions
     // --- Async Parallel ---
 
     /// <summary>
-    /// Awaits all tasks concurrently, then sequences the results.
-    /// Returns Some with all values if all are Some, or None if any is None.
+    /// Returns Some with all values in input order, or returns on the first None, fault or cancellation.
     /// </summary>
+    /// <remarks>
+    /// Enumerates the source once up front. Already completed tasks are checked in input order, then
+    /// pending tasks in completion order. Exceptions and cancellation propagate. Other tasks keep
+    /// running and their later faults are observed, even if enumeration throws.
+    /// </remarks>
     /// <typeparam name="T">The value type.</typeparam>
     /// <param name="tasks">The tasks producing options.</param>
     /// <returns>Some with all values, or None.</returns>
-    public static async Task<Option<IEnumerable<T>>> SequenceParallel<T>(
-        this IEnumerable<Task<Option<T>>> tasks)
-    {
-        var results = await Task.WhenAll(tasks);
-        return results.Sequence();
-    }
+    public static Task<Option<IEnumerable<T>>> SequenceParallel<T>(
+        this IEnumerable<Task<Option<T>>> tasks) =>
+        FailFast.SequenceAsync(tasks, static option => option.IsNone ? Option.None<IEnumerable<T>>() : null,
+            static options => options.Sequence());
 
     /// <summary>
-    /// Applies an async Option-returning function to all elements concurrently, then sequences the results.
-    /// Returns Some with all mapped values if all return Some, or None if any returns None.
+    /// Starts the calls concurrently and preserves source order on success.
+    /// Returns on the first None or propagates the first fault or cancellation.
     /// </summary>
+    /// <remarks>
+    /// Invokes the selector for each element up front. Already completed tasks are checked in source
+    /// order, then pending tasks in completion order. Other tasks keep running and their later faults
+    /// are observed, even if enumeration or the selector throws synchronously.
+    /// </remarks>
     /// <typeparam name="T">The source element type.</typeparam>
     /// <typeparam name="TResult">The mapped value type.</typeparam>
     /// <param name="source">The source sequence.</param>
     /// <param name="func">An async function that returns an Option for each element.</param>
     /// <returns>Some with all mapped values, or None.</returns>
     public static async Task<Option<IEnumerable<TResult>>> TraverseParallel<T, TResult>(
-        this IEnumerable<T> source, Func<T, Task<Option<TResult>>> func)
-    {
-        var results = await Task.WhenAll(source.Select(func));
-        return results.Sequence();
-    }
+        this IEnumerable<T> source, Func<T, Task<Option<TResult>>> func) =>
+        await source.Select(func).SequenceParallel();
 }

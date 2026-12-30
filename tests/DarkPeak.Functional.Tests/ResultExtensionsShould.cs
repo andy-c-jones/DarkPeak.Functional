@@ -1,5 +1,6 @@
 using DarkPeak.Functional;
 using DarkPeak.Functional.Extensions;
+using TUnit.Assertions.Enums;
 
 namespace DarkPeak.Functional.Tests;
 
@@ -636,6 +637,69 @@ public class ResultExtensionsShould
     }
 
     // SequenceParallel
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task Parallel_returns_the_first_failure_to_complete_without_waiting(bool traverse)
+    {
+        var slow = new TaskCompletionSource<Result<int, Error>>();
+        var fast = new TaskCompletionSource<Result<int, Error>>();
+        var error = new ConflictError { Message = "second" };
+        var tasks = new[] { slow.Task, fast.Task };
+        var result = traverse ? tasks.TraverseParallel(task => task) : tasks.SequenceParallel();
+
+        fast.SetResult(Result.Failure<int, Error>(error));
+        var failed = await result.WaitAsync(TimeSpan.FromSeconds(5));
+        await Assert.That(failed.Match<Error?>(_ => null, e => e)).IsSameReferenceAs(error);
+        slow.SetResult(Result.Failure<int, Error>(new NotFoundError { Message = "first" }));
+    }
+
+    [Test]
+    public async Task Parallel_checks_completed_failures_and_faults_in_input_order()
+    {
+        var error = new ConflictError { Message = "first" };
+        var failed = Task.FromResult(Result.Failure<int, Error>(error));
+        var fault = Task.FromException<Result<int, Error>>(new InvalidOperationException("boom"));
+        var result = await new[] { failed, fault }.SequenceParallel();
+        await Assert.That(result.Match<Error?>(_ => null, e => e)).IsSameReferenceAs(error);
+        await Assert.That(async () => await new[] { fault, failed }.SequenceParallel())
+            .Throws<InvalidOperationException>();
+    }
+
+    [Test]
+    public async Task Parallel_propagates_a_fault_or_cancellation_without_waiting()
+    {
+        var pending = new TaskCompletionSource<Result<int, Error>>().Task;
+        var fault = Task.FromException<Result<int, Error>>(new InvalidOperationException("boom"));
+        var cancelled = Task.FromCanceled<Result<int, Error>>(new CancellationToken(canceled: true));
+
+        var sequence = new[] { pending, cancelled }.SequenceParallel();
+        var traversal = new[] { pending, fault }.TraverseParallel(task => task);
+        await Assert.That(sequence.IsCanceled).IsTrue();
+        await Assert.That(traversal.IsFaulted).IsTrue();
+        await Assert.That(async () => await traversal).Throws<InvalidOperationException>();
+    }
+
+    [Test]
+    public async Task Parallel_rejects_a_null_result_without_waiting()
+    {
+        var pending = new TaskCompletionSource<Result<int, Error>>().Task;
+        var invalid = Task.FromResult<Result<int, Error>>(null!);
+        var result = new[] { pending, invalid }.SequenceParallel();
+        await Assert.That(result.IsFaulted).IsTrue();
+        await Assert.That(async () => await result).Throws<ArgumentException>();
+    }
+
+    [Test]
+    public async Task Parallel_keeps_source_order_when_the_last_selector_finishes_first()
+    {
+        var slow = new TaskCompletionSource<Result<int, Error>>();
+        var result = new[] { 1, 2 }.TraverseParallel(i =>
+            i == 1 ? slow.Task : Task.FromResult(Result.Success<int, Error>(i)));
+        slow.SetResult(Result.Success<int, Error>(1));
+        await Assert.That((await result).GetValueOrThrow()).IsEquivalentTo([1, 2], CollectionOrdering.Matching);
+    }
 
     [Test]
     public async Task SequenceParallel_all_successes_returns_values()

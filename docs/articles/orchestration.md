@@ -144,10 +144,10 @@ When you have **independent** operations that can run at the same time, prefer t
 | Need | Use | Runs |
 |---|---|---|
 | Combine 2-8 independent `Task<Result>` | `Join` | Concurrent; returns the first failure without waiting for the rest |
-| Combine 2-8 independent `Task<Option>` | `Join` | Concurrent (`Task.WhenAll`) |
+| Combine 2-8 independent `Task<Option>` | `Join` | Concurrent; returns the first `None` without waiting for the rest |
 | Combine 2-8 independent `Task<Validation>` | `Join` / `ZipWithAsync` | Concurrent (`Task.WhenAll`) |
-| Await a collection of `Task<Result>` | `SequenceParallel` / `TraverseParallel` | Concurrent (`Task.WhenAll`) |
-| Await a collection of `Task<Option>` | `SequenceParallel` / `TraverseParallel` | Concurrent (`Task.WhenAll`) |
+| Await a collection of `Task<Result>` | `SequenceParallel` / `TraverseParallel` | Concurrent; returns the first observed failure |
+| Await a collection of `Task<Option>` | `SequenceParallel` / `TraverseParallel` | Concurrent; returns the first observed `None` |
 | Await a collection of `Task<Validation>` | `SequenceParallel` / `TraverseParallel` | Concurrent (`Task.WhenAll`) |
 
 ### Example: Concurrent Validation

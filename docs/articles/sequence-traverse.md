@@ -111,16 +111,22 @@ var result = await tasks.SequenceAsync();
 var result = await ids.TraverseAsync(id => FetchUserAsync(id));
 ```
 
-### Parallel (concurrent via Task.WhenAll)
+### Parallel (concurrent)
 
 ```csharp
-// SequenceParallel — await all tasks concurrently, then sequence
+// SequenceParallel — combine independent tasks
 var tasks = ids.Select(id => FetchUserAsync(id));
 var result = await tasks.SequenceParallel();
 
-// TraverseParallel — apply async function concurrently, then sequence
+// TraverseParallel — start an independent call for each item
 var result = await ids.TraverseParallel(id => FetchUserAsync(id));
 ```
+
+For `Option` and `Result`, the first observed `None`, `Failure`, exception or cancellation wins without waiting for the other tasks. Both operators enumerate the input once up front, so `TraverseParallel` calls the selector for every item unless enumeration or the selector throws synchronously. Such a throw propagates immediately. Tasks already complete after enumeration are checked in input order; pending tasks are checked as their completions are reported. On success, values always follow input order.
+
+Neither operator cancels unfinished work. Even if enumeration throws, faults from tasks already obtained are observed but not reported after the operation ends. If you need to stop the work, pass a cancellation token to the operations you start and cancel it yourself.
+
+`Validation` waits for every task to accumulate errors. `PartitionParallel` and `ChooseParallel` also need every result.
 
 ### Additional Async Collection Operations (Result only)
 
@@ -142,8 +148,8 @@ var values = await tasks.ChooseParallel();
 | `Traverse` | Any None → None | First failure (fail-fast) | Accumulates all errors |
 | `SequenceAsync` | Sequential | Sequential, fail-fast | Sequential, accumulates errors |
 | `TraverseAsync` | Sequential | Sequential, fail-fast | Sequential, accumulates errors |
-| `SequenceParallel` | Concurrent | Concurrent, fail-fast | Concurrent, accumulates errors |
-| `TraverseParallel` | Concurrent | Concurrent, fail-fast | Concurrent, accumulates errors |
+| `SequenceParallel` | Concurrent, fail-fast | Concurrent, fail-fast | Concurrent, accumulates errors |
+| `TraverseParallel` | Concurrent, fail-fast | Concurrent, fail-fast | Concurrent, accumulates errors |
 | `PartitionAsync` | — | Sequential | — |
 | `ChooseAsync` | — | Sequential | — |
 | `PartitionParallel` | — | Concurrent | — |

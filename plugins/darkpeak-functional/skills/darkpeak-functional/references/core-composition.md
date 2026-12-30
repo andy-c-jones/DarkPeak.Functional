@@ -10,9 +10,9 @@ Use when: you have a collection of `Option`/`Result`/`Validation` values, severa
 | Split successes and failures | `Partition` (Result: `(Successes, Failures)`, Either: `(Lefts, Rights)`) | Sync |
 | Collect every error of `Result<T, ValidationError>` values | `CollectErrors()` | Success with all values, or one aggregated `ValidationError`. Prefer `Validation` + `Traverse` for new code |
 | Combine 2 to 8 independent values into a tuple | `Join` on Option, Result, Validation | Option and Result fail-fast, Validation accumulates |
-| Combine independent `Task<...>` values | `Join` on `Task<Result>`, `Task<Option>`, `Task<Validation>` | Concurrent. `Task<Result>` returns the first failure as soon as it completes; `Task<Option>` and `Task<Validation>` wait for every task. The next step receives a tuple |
+| Combine independent `Task<...>` values | `Join` on `Task<Result>`, `Task<Option>`, `Task<Validation>` | Concurrent. Result and Option fail fast; Validation waits for every task. The next step receives a tuple |
 | Combine validations with a projection | `ZipWith` (2 to 8), `ZipWithAsync` | Accumulates; `Apply` is the curried form |
-| Collections of tasks or async functions | `SequenceAsync`, `TraverseAsync` (sequential), `SequenceParallel`, `TraverseParallel` (concurrent) for Option, Result and Validation; `PartitionAsync`, `PartitionParallel`, `ChooseAsync`, `ChooseParallel` for Result | Result and Option fail-fast, Validation accumulates |
+| Collections of tasks or async functions | `SequenceAsync`, `TraverseAsync` (sequential), `SequenceParallel`, `TraverseParallel` (concurrent) for Option, Result and Validation; `PartitionAsync`, `PartitionParallel`, `ChooseAsync`, `ChooseParallel` for Result | Sequence and Traverse fail fast for Result and Option. Validation, Partition and Choose need every result |
 | Chain steps on a task without awaiting | `Map`, `MapAsync`, `Bind`, `BindAsync`, `Tap`, `Match`, `MatchAsync`, `OrElse`, `GetValueOrDefault`, `GetValueOrThrow` on `Task<Result>`; `Task<Option>` and `Task<Validation>` have the matching operations (plus `TapError`, `MapError` for Result) | `Bind` takes a sync step, `BindAsync` a `Task`-returning step |
 | Pipe a value through functions | `Pipe`, `PipeAsync`, `Compose`, `ComposeAsync` | Sequential, ad hoc |
 | Reusable fail-fast workflow | `Pipeline.Create<TInput, TError>()` then `Then`, `ThenAsync`, `Build` | Each step takes the previous output; once you call `ThenAsync` the pipeline stays async |
@@ -151,6 +151,7 @@ public static class Streams
 ## Gotchas
 
 - `Join` on tasks returns a tuple: the following `Map` receives it as one value (`pair.Item1`, `pair.Item2`), not as separate lambda parameters.
+- For `Option` and `Result`, task `Join`, `SequenceParallel` and `TraverseParallel` stop at the first observed `None`, `Failure`, exception or cancellation. Already completed tasks are checked in input order, then the first reported completion wins. Success keeps input order. Other tasks keep running; later faults are observed, not reported.
 - `Bind` takes a function returning `Result`; for a function returning `Task<Result>` call `BindAsync`.
 - `Sequence`/`Traverse` on `Result` stop at the first failure. For all errors use `Validation`.
 - The `*Parallel` operators start every task at once: bound the fan-out for large inputs, or use `Buffer` or a `BulkheadPolicy` (see `core-resilience.md`).
