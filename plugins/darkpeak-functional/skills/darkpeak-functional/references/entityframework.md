@@ -17,7 +17,7 @@ Add: `dotnet add package DarkPeak.Functional.EntityFramework`
 | Transaction | `ExecuteInTransactionAsync(ctx => ..., ct)` | Delegate gets the `DbContext` and returns `Task<Result<T, Error>>`; Unit overload takes `Task<Result<Unit, Error>>` |
 | Missing row as 404 | `*OrDefault*` or `FindResultAsync`, then `.Bind(opt => opt.ToResult<T, Error>(new NotFoundError { ... }))` | `ToResult` is in `DarkPeak.Functional.Extensions` |
 
-Every query method takes `CancellationToken cancellationToken = default` except the `params` overload of `FindResultAsync`. Other exceptions: `OperationCanceledException` becomes `EntityFrameworkError` with code `CANCELLED`; anything else becomes `EntityFrameworkError` with code `UNKNOWN`. `ConcurrencyError.ConflictingEntries` and `SaveChangesError.AffectedEntries` are lists of entity type names; `SaveChangesError.SqlState` is `string?`.
+Pass the caller's token to queries, saves and transactions. An `OperationCanceledException` thrown while that token is cancelled propagates: do not look for cancellation in an `Error` switch. Without caller cancellation, `OperationCanceledException` and `TimeoutException` become `TimeoutError` (code `TIMEOUT`). Other unclassified exceptions become `EntityFrameworkError` (code `UNKNOWN`). `ConcurrencyError.ConflictingEntries` and `SaveChangesError.AffectedEntries` are lists of entity type names; `SaveChangesError.SqlState` is `string?`.
 
 ```csharp
 // Filter and order on the entity, and project into the record last. A Where or OrderBy written against the
@@ -58,17 +58,6 @@ public Task<Result<int, Error>> AddAllAsync(IEnumerable<NewProduct> products, Ca
         cancellationToken);
 ```
 
-```csharp
-public static string Describe(Error error) => error switch
-{
-    NotFoundError notFound => notFound.Message,
-    ConcurrencyError concurrency => $"Changed by someone else: {string.Join(", ", concurrency.ConflictingEntries)}",
-    SaveChangesError { SqlState: "23505" } => "That value already exists",
-    EntityFrameworkError { Code: "CANCELLED" } => "The request was cancelled",
-    Error other => other.Message,
-};
-```
-
 ## Do not hand-roll
 
 - `try { await db.SaveChangesAsync() } catch (DbUpdateConcurrencyException)`; use `SaveChangesResultAsync` and switch on `ConcurrencyError` / `SaveChangesError`.
@@ -80,9 +69,9 @@ public static string Describe(Error error) => error switch
 
 - Compose the query on the entity and put `.Select(record)` last. `Where` or `OrderBy` after a `Select(p => new Product(p.Id, ...))` fails at run time on SQLite (verified) with `EntityFrameworkError` code `UNKNOWN` and "The LINQ expression ... could not be translated", because EF cannot map `.Name` back through the constructor call. The failure comes back as a `Failure`, so a test that only checks for `Failure` would miss it.
 - The delegate in `ExecuteInTransactionAsync` receives a plain `DbContext`: use `context.Set<TEntity>()`, not your typed `DbSet` properties. It must call `SaveChangesResultAsync` itself; nothing is saved automatically.
-- `ExecuteInTransactionAsync` rolls back on `Failure` or an exception (converted to an error), commits only on `Success`. A failure to begin the transaction throws instead of returning `Failure`.
+- `ExecuteInTransactionAsync` maps failures to begin the transaction without running the delegate. Once started, a returned `Failure` rolls back unchanged. Caller cancellation rolls back before throwing, including when the delegate succeeds with a cancelled token. The token is checked before commit, never passed to commit or rollback.
 - `FindResultAsync<T>([id], ct)` needs the array form to select the cancellation-token overload; `FindResultAsync<T>(id)` uses the `params` overload with no token.
 - `AddAsync` above reads `entity.Id` after the save, then maps to a record; the mutable entity never leaves the store.
-- The `Error` switch needs the final `Error other =>` arm because `Error` is open; do not use `_`. `ConcurrencyError` and `SaveChangesError` derive from `EntityFrameworkError`.
+- An `Error` switch needs a final `Error other =>` arm because `Error` is open; do not use `_`. `ConcurrencyError` and `SaveChangesError` derive from `EntityFrameworkError`; `TimeoutError` does not.
 
 API index: `EntityFrameworkError`, `ConcurrencyError`, `SaveChangesError`, `DbContextExtensions`, `DbContextTransactionExtensions`, `SaveChangesResultAsync`, `FindResultAsync`, `FirstOrDefaultResultAsync`, `SingleOrDefaultResultAsync`, `FirstResultAsync`, `SingleResultAsync`, `ToListResultAsync`, `CountResultAsync`, `AnyResultAsync`, `ExecuteInTransactionAsync`
