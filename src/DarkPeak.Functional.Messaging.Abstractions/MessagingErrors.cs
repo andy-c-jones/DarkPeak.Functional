@@ -75,7 +75,9 @@ public static class MessagingErrors
     /// <summary>
     /// Prepares an error to cross a service boundary, such as a reply or a dead-letter header. An <see cref="InternalError"/>
     /// loses its message, because an unexpected exception's message is internal detail, and a stack trace in the metadata
-    /// is dropped. The original error is not changed.
+    /// is dropped. This also holds for an <see cref="InternalError"/> inside a <see cref="TransientError"/> or
+    /// <see cref="PermanentError"/>, whose own message (copied from the cause by <see cref="AsTransient"/> and <see cref="AsPermanent"/>)
+    /// is replaced too. The original error is not changed.
     /// </summary>
     /// <param name="error">The failure.</param>
     /// <returns>An error that is safe to send to another service.</returns>
@@ -86,8 +88,25 @@ public static class MessagingErrors
             Message = "The request could not be processed.",
             Code = error.Code ?? "REQUEST_FAILED",
         },
-        { Metadata: { } metadata } when metadata.ContainsKey("StackTrace") =>
-            error with { Metadata = metadata.Where(pair => pair.Key != "StackTrace").ToDictionary() },
-        _ => error,
+        TransientError transient => WithoutStackTrace(transient with
+        {
+            Cause = transient.Cause.ForTheWire(),
+            Message = SafeMessage(transient.Message, transient.Cause),
+        }),
+        PermanentError permanent => WithoutStackTrace(permanent with
+        {
+            Cause = permanent.Cause.ForTheWire(),
+            Message = SafeMessage(permanent.Message, permanent.Cause),
+        }),
+        _ => WithoutStackTrace(error),
     };
+
+    // A wrapper normally copies the message of its cause, so a cause that is made safe makes the wrapper's copy safe too.
+    private static string SafeMessage(string wrapperMessage, Error cause) =>
+        cause.Cause() is InternalError ? cause.ForTheWire().Message : wrapperMessage;
+
+    private static Error WithoutStackTrace(Error error) =>
+        error is { Metadata: { } metadata } && metadata.ContainsKey("StackTrace")
+            ? error with { Metadata = metadata.Where(pair => pair.Key != "StackTrace").ToDictionary() }
+            : error;
 }
