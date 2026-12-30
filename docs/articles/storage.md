@@ -90,9 +90,9 @@ The contract is the part the three backends genuinely share: whole objects addre
 
 ### Keys and prefixes
 
-`StorageKey.Parse(text)` and `StoragePrefix.Parse("reports/")` return `Result<_, Error>`. A key is 1 to 1,024 UTF-8 bytes in Unicode NFC, with `/` separating segments. Parsing checks **syntax only**: no empty segment, no `.` or `..`, no control character or `\ : * ? " < > |`, no trailing `.` or space, no Windows device name. Provider-specific limits (the base prefix, Azure's segment limits, local path length) are checked when the key is used, and an over-budget key fails with a `StorageError` instead of being rewritten.
+`StorageKey.Parse(text)` and `StoragePrefix.Parse("reports/")` return `Result<_, Error>`. A key is 1 to 1,024 UTF-8 bytes in Unicode NFC, with `/` separating segments. Parsing checks **syntax only**: no empty segment, no `.` or `..`, no control character or `\ : * ? " < > |`, no trailing `.` or space, no Windows device name. Provider-specific limits (the base prefix, Azure's segment limits, local path length) are checked when the key is used, and an over-budget key fails with a `ValidationError` coded `key_budget_exceeded` instead of being rewritten.
 
-A prefix always aligns on whole segments: `reports/` never matches `reports-old/x`. The store maps a key to a place with its scope: the **root directory** for local, the **container** for Azure and the **bucket** for S3, each below an optional `BasePrefix`.
+A prefix always aligns on whole segments: `reports/` never matches `reports-old/x`. A store maps a key to a place inside its scope. A local store's scope is its **root directory** (`RootPath`; it has no `BasePrefix`). An Azure store's scope is the **container** and an S3 store's is the **bucket**, and each of those can place its keys below an optional `BasePrefix` so that several logical stores share one container or bucket.
 
 ### Writing
 
@@ -105,13 +105,13 @@ A prefix always aligns on whole segments: `reports/` never matches `reports-old/
 
 **Stream ownership.**
 
-- With `WriteAsync` the callback's stream is write-only, cannot seek and belongs to the store: do not keep it after the callback returns. The object is complete when the returned task completes.
+- With `WriteAsync` the callback's stream is write-only, cannot seek and belongs to the store: do not keep it after the callback returns. The object is complete when the returned task completes. If the callback throws, nothing is published and its exception propagates unchanged.
 - With `PutAsync` you own the stream. The store reads from the current position to the end, never rewinds or disposes it, and does not need `CanSeek`. Afterwards the position is unspecified, so a retry has to reopen the source. A non-seekable source is buffered in bounded pieces, never as a whole. `contentLength` is optional, lets a store pick its upload strategy without buffering, and is checked: a source that produces a different number of bytes fails with a `ValidationError` coded `content_length_mismatch` and publishes nothing.
 - Success carries no metadata, because reading it back after the write can race other writers. Call `FindAsync` for the stored length.
 
 ### Reading
 
-`OpenReadAsync` returns an `ObjectContent` whose `Stream` is yours to dispose; prefer `ReadAsync`, which does it for you. A read can fail after it opened (a connection drops mid-stream): the stream throws a `StorageStreamException` carrying the `StorageError`, and `ReadAsync` turns it into a `Failure`. A reader keeps a consistent view while the object is replaced or deleted on the local store. On Azure a blob replaced mid-read surfaces as `412 ConditionNotMet`.
+`OpenReadAsync` returns an `ObjectContent` that you must dispose. It owns the stream and the connection or file handle behind it, so dispose the `ObjectContent` itself and not just its `Stream`; prefer `ReadAsync`, which does it for you. A read can fail after it opened (a connection drops mid-stream): the stream throws a `StorageStreamException` carrying the `StorageError`, and `ReadAsync` turns it into a `Failure`. A reader keeps a consistent view while the object is replaced or deleted on the local store. On Azure a blob replaced mid-read surfaces as `412 ConditionNotMet`.
 
 ### Errors
 
@@ -121,12 +121,13 @@ A prefix always aligns on whole segments: `reports/` never matches `reports-old/
 | Missing container, bucket or directory | `NotFoundError` with another `ResourceType` |
 | Key taken on `CreateOnly` | `ConflictError` |
 | Access denied | `ForbiddenError` / `UnauthorizedError` |
-| Throttling, timeouts, 5xx | `StorageError` with `IsTransient` set |
+| Request to the service timed out | `TimeoutError` (not a `StorageError`) |
+| Throttling, 5xx, connection failures, and a read that fails after it opened | `StorageError` with `IsTransient` set |
 | Anything else from the provider | `StorageError` with `Provider` (`local`, `azure-blob` or `s3`) and the provider's code in `Code` |
 
 S3 answers 403 rather than 404 for a missing key when the caller lacks list permission, so `FindAsync` returns `ForbiddenError` there; the store never guesses. Register the error with `new JsonSerializerOptions().AddStorageErrorTypes()` to serialize results carrying it (discriminator `storage`).
 
-**Cancellation is not a failure.** Cancelling throws `OperationCanceledException`; so do exceptions from your own callback or source stream, which propagate unchanged and are never reported as a storage outage.
+**Cancellation is not a failure, and your own exceptions are not the store's.** When the token you passed is cancelled, the operation throws `OperationCanceledException`. An exception that your own callback or source stream throws propagates unchanged and is never reported as a storage outage; that includes an `OperationCanceledException` your source throws by itself while your token is live (a producer that timed out, for instance), which is neither a cancellation by you nor a timeout of the store. A request to the service that times out is a `TimeoutError` failure.
 
 ### Delete
 
@@ -147,11 +148,11 @@ Task<Result<IReadOnlyList<ObjectInfo>, Error>> List(IObjectStore store, Cancella
 ```csharp
 Task<Result<string, Error>> ReadTextWithRetry(IObjectStore store, string id, CancellationToken ct) =>
     Retry.WithMaxAttempts(3)
-        .WithRetryWhen(error => error is StorageError { IsTransient: true })
+        .WithRetryWhen(error => error is TimeoutError or StorageError { IsTransient: true })
         .ExecuteAsync(token => ReadText(store, id, token), ct);
 ```
 
-The caller's token goes to `Retry` itself, so cancelling also ends the wait between attempts.
+A request that times out is a `TimeoutError`, not a `StorageError`, so the predicate names both. The caller's token goes to `Retry` itself, so cancelling also ends the wait between attempts. Retrying is safe only for reads; see [Writing](#writing).
 
 ## Providers
 
@@ -159,18 +160,19 @@ The caller's token goes to `Retry` itself, so cancelling also ends the wait betw
 |---|---|---|---|
 | Store type | `LocalObjectStore` | `AzureBlobObjectStore` | `S3ObjectStore` |
 | Scope | `RootPath` directory | the supplied `BlobContainerClient` | `Bucket` and the supplied `IAmazonS3` |
+| `BasePrefix` | none (the root is the scope) | optional | optional |
 | Create-only | no-replace move (Windows) or hard link (Linux, macOS) | `If-None-Match: *` on Put Blob / Put Block List | `If-None-Match: *` on `PutObject` / `CompleteMultipartUpload` |
-| Memory per write | one copy buffer | about `BlockSize` × (`MaxConcurrency` + 1), 40 MiB by default | one part (`PartSize`, 8 MiB by default); see [S3](#amazon-s3) for rounding |
+| Memory per write | one copy buffer | on the order of `BlockSize` × (`MaxConcurrency` + 1), plus a pooled first-block buffer | about one part (`PartSize`) in a pooled buffer; see [S3](#amazon-s3) |
 | Prefix conflict (`a` and `a/b`) | refused with `ConflictError` | allowed | allowed |
 | Case | insensitive on Windows and default macOS | sensitive | sensitive |
 
-Provider behaviours are not identical and the contract does not pretend they are: entity tags, versioning, listing consistency and conditional-write support differ per service and per S3-compatible product. Run the contract suite against the service you deploy to.
+The memory figures are budgets to plan with, not hard ceilings: buffers come from the shared array pool, which rounds sizes up, and input of unknown length is read ahead before the store knows how to upload it. Provider behaviours are not identical and the contract does not pretend they are: entity tags, versioning, listing consistency and conditional-write support differ per service and per S3-compatible product. Run the contract suite against the service you deploy to.
 
 ### Local
 
 `LocalObjectStoreOptions.RootPath` is a directory **dedicated to the store**. Objects live in `<root>/objects` and uploads are staged in `<root>/staging`, then published atomically:
 
-- `objects` and `staging` must be real directories on **one volume**. A link, junction or mount point in either place is refused, because moving a file across volumes copies it and would break atomic publication.
+- `objects` and `staging` must be real directories on **one volume**, because moving a file across volumes copies it and would break atomic publication. The store refuses a symbolic link or junction (a reparse point) in either place, but it cannot detect a mount point or bind mount: keeping both on one volume is a requirement of a trusted deployment, not something the store verifies. Dedicate the root, and do not mount anything below it.
 - Symbolic links and junctions below `objects` are never followed, and are reported by listing as a `ForbiddenError`.
 - Create-only is a no-replace move on Windows and a hard link on Linux and macOS. On Linux and macOS the first create-only write probes that the file system supports hard links; if it does not, create-only fails with `create_only_unsupported` instead of falling back.
 - A killed writer leaves a staging file, never a published object. The store sweeps staging files older than `StaleStagingAge` (one day by default, `null` keeps them) once, on the first write.
@@ -194,7 +196,7 @@ services.AddAzureBlobObjectStore(
 | `BlockSize` | 8 MiB | At most 1 GiB |
 | `MaxConcurrency` | 4 | Concurrent staged blocks |
 
-An object under one block is buffered and sent as one Put Blob. A larger or unknown-length object is staged as blocks and committed with `If-None-Match: *` on Put Block List only (staging blocks cannot conflict), so create-only holds at the commit. Peak memory is about `BlockSize` × (`MaxConcurrency` + 1).
+An object that fits in one block (up to and including `BlockSize`) is buffered and sent as one Put Blob, whether or not its length was declared: input of unknown length is read up to one block plus one byte first to tell whether it fits, and a source of exactly one block is still a single Put Blob. A larger object is staged as blocks and committed with `If-None-Match: *` on Put Block List only (staging blocks cannot conflict), so create-only holds at the commit. Memory is on the order of `BlockSize` × (`MaxConcurrency` + 1) while staging, plus the pooled buffer for the first block, which the array pool may round up: plan with that, but it is a budget and not a hard ceiling.
 
 The Azure SDK resumes an interrupted download by itself, about five times, pinned to the ETag the download opened with; a blob replaced in the meantime fails the read with `412 ConditionNotMet`. Deleting a blob that has snapshots is a `ConflictError` coded `SnapshotsPresent`. Accounts with a hierarchical namespace are untested.
 
@@ -224,7 +226,7 @@ The store uses `options.Client` or an unkeyed `IAmazonS3` from the container; an
 **Uploads.** Input of unknown length that fits one part is sent with a bounded single `PutObject`. Anything larger, or a known length above the single-request limit, uses a multipart upload with create-only enforced when the upload completes (`If-None-Match: *` on `CompleteMultipartUpload`).
 
 - **Size limits.** A known length that needs more than 10,000 parts gets larger parts automatically, up to 1 GiB each. Input of unknown length is limited to 10,000 × `PartSize` (about 78 GiB by default), because the store cannot choose a larger part once it has started. A declared length above the cap is refused with a `ValidationError` coded `content_too_large` before anything is sent, and bytes beyond the unknown-length limit fail the write with the same error; nothing is published either way. `S3ObjectStoreOptions.MaximumObjectSizeBytes` (10,000 GiB) is the provider's own cap, not the AWS quota: S3 allows larger objects, but the store buffers each part in memory.
-- **Memory.** A write holds one part in memory at a time, but the buffer comes from the shared array pool, which rounds its size up to a power of two: budget up to twice `PartSize`, never more than 1 GiB. The first part of an unknown length is read into a buffer that grows by doubling, so a short object does not rent a whole part, and the old and the new buffer exist together for a moment while it grows. `PartSize` is the unit of memory, not a hard ceiling.
+- **Memory.** A write holds about one part in memory at a time, but the buffer comes from the shared array pool, which rounds its size up to a power of two, so budget up to about twice `PartSize`. The first part of an unknown length is read into a buffer that grows by doubling, so a short object does not rent a whole part, and the old and the new buffer exist together for a moment while it grows; the store also reads one byte beyond a full part to tell whether more follows. `PartSize` is the unit to budget memory in, not a hard ceiling, and it does not cover what the AWS SDK allocates for the request.
 - **Failed multipart uploads.** After a failure or cancellation the store makes a best-effort attempt to abort the upload so its parts stop costing money. If the abort itself fails, the original error is still what the caller gets, and the store records the failure: the counter `darkpeak.functional.storage.multipart.abort.failures` (tags `darkpeak.functional.storage.provider` and `error.type`) and a `storage.multipart_abort_failed` event on the write's span. Neither carries a key, bucket, upload id or message. Add an [`AbortIncompleteMultipartUpload` lifecycle rule](https://docs.aws.amazon.com/AmazonS3/latest/userguide/mpu-abort-incomplete-mpu-lifecycle-config.html) to the bucket as the backstop for uploads that could not be aborted, for example after a crash.
 
 **Missing key or missing bucket.** A `HEAD` answer of 404 has no body, so it cannot say whether the key or the bucket is missing. `FindAsync` then makes one `ListObjectsV2` request (`MaxKeys` of 1, the exact key as prefix) to tell them apart: a missing bucket is a `NotFoundError` with `ResourceType` `bucket`, and a denied or failed listing is an error, never "not found". The probe runs only for that ambiguous 404, never after a successful `HEAD` or a 403.
@@ -240,11 +242,11 @@ Every registered store is wrapped with `WithTelemetry` (also available directly)
 The shared contract suite lives in `tests/Shared/Storage` and is linked into every provider's test project, so the three providers are held to the same behaviour:
 
 - **Local** runs everywhere, against a temporary root. The suite also runs the Unix publish path on Windows, and proves create-only across processes with a helper executable, including a writer killed mid-upload.
-- **Azure Blob** runs against [Azurite](https://learn.microsoft.com/azure/storage/common/storage-use-azurite) when `DARKPEAK_AZURITE_BLOB_CONNECTION_STRING` is set (start Azurite with `--skipApiVersionCheck` unless its version supports the SDK's service version).
-- **S3** runs against an S3-compatible emulator when `DARKPEAK_S3_EMULATOR_ENDPOINT` is set (and `DARKPEAK_S3_EMULATOR_PREFIX_CONFLICT=1` for one that refuses a prefix conflict, like a file-system-backed one). Leave `DARKPEAK_S3_EMULATOR_WHEN_REQUIRED` unset.
-- **Real-cloud parity** is opt-in and never runs by default: set `DARKPEAK_STORAGE_PARITY=1` and `DARKPEAK_STORAGE_PARITY_RUN_ID` with `DARKPEAK_AZURE_BLOB_CONTAINER_URL` (Azure; a container URL with a SAS token is used as it is, any other URL with `DefaultAzureCredential`) and/or `DARKPEAK_S3_PARITY_BUCKET` (with optional `DARKPEAK_S3_PARITY_REGION`; credentials come from the SDK's default chain). Enabling parity without its inputs fails loudly, and every test writes under `parity/<run id>/`, which the suite deletes afterwards. The repository's manual `storage-parity.yml` workflow runs it.
+- **Azure Blob** runs against [Azurite](https://learn.microsoft.com/azure/storage/common/storage-use-azurite) when `DARKPEAK_AZURITE_BLOB_CONNECTION_STRING` is set (start Azurite with `--skipApiVersionCheck` unless its version supports the SDK's service version; CI uses `mcr.microsoft.com/azure-storage/azurite:3.38.0`).
+- **S3** runs against an S3-compatible emulator when `DARKPEAK_S3_EMULATOR_ENDPOINT` is set (and `DARKPEAK_S3_EMULATOR_PREFIX_CONFLICT=1` for one that refuses a prefix conflict, like a file-system-backed one). Leave `DARKPEAK_S3_EMULATOR_WHEN_REQUIRED` unset. CI uses `versity/versitygw:v1.12.0` with its POSIX backend in sidecar metadata mode (`posix --sidecar <metadata-dir> <data-dir>`, listening on `:7070`) and the SDK's default checksums; the extended-attribute metadata mode was not the one that was verified.
+- **Real-cloud parity** is opt-in and never runs by default: set `DARKPEAK_STORAGE_PARITY=1` and `DARKPEAK_STORAGE_PARITY_RUN_ID` with `DARKPEAK_AZURE_BLOB_CONTAINER_URL` (Azure; a container URL with a SAS token is used as it is, any other URL with `DefaultAzureCredential`) and/or `DARKPEAK_S3_PARITY_BUCKET` (with optional `DARKPEAK_S3_PARITY_REGION`; credentials come from the SDK's default chain). Enabling parity without its inputs fails loudly, and every test writes under `parity/<run id>/`, which the suite deletes afterwards (a cancelled run leaves what it wrote, so give the container and the bucket a lifecycle rule on `parity/`, and on S3 an `AbortIncompleteMultipartUpload` rule). Two cases need a principal without `s3:ListBucket` and run only when `DARKPEAK_S3_PARITY_NOLIST_ACCESS_KEY`, `DARKPEAK_S3_PARITY_NOLIST_SECRET_KEY` and optionally `DARKPEAK_S3_PARITY_NOLIST_SESSION_TOKEN` are set; otherwise they are skipped. The repository's manual `storage-parity.yml` workflow runs all of this with GitHub OIDC for both clouds and no stored credentials (see the header of the workflow for the variables, roles and cleanup it expects).
 
-Skipped fixtures show as skipped, not passed, in the test report. The repository's CI runs the local suite on Linux, macOS and Windows, the Azure suite against Azurite and the S3 suite against an S3-compatible gateway (versitygw); the opt-in parity workflow is started by hand.
+Skipped fixtures show as skipped, not passed, in the test report, so the repository's workflows read the TRX files (`.github/scripts/Assert-TestResults.ps1`) and fail when a fixture did not run, when a skip is not one of the contract's deliberate ones, or when too few cases passed. CI runs the local suite on Linux, macOS and Windows (and requires both cross-process cases to have passed on each), the Azure suite against Azurite and the S3 suite against an S3-compatible gateway (versitygw), also with the oldest supported SDK; the opt-in parity workflow is started by hand. Linux and macOS are where the Unix publish path (`File.CreateHardLink`) is exercised for real.
 
 ## Notes
 

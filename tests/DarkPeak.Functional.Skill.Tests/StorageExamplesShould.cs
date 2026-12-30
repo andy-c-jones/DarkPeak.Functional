@@ -70,6 +70,31 @@ public sealed class StorageExamplesShould
     }
 
     [Test]
+    public async Task Retry_a_read_that_timed_out_and_not_one_that_found_nothing()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "darkpeak-skill-storage-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var local = new LocalObjectStore(root);
+            await Ok(ReportArchive.PublishAsync(local, new Report("r", "Report", ["line"]), CancellationToken.None));
+            var flaky = new FlakyStore(local, timeouts: 2);
+            var flakyMissing = new FlakyStore(local, timeouts: 0);
+
+            var recovered = await ReportArchive.ReadTextWithRetryAsync(flaky, "r", CancellationToken.None);
+            var missing = await ReportArchive.ReadTextWithRetryAsync(flakyMissing, "nothing", CancellationToken.None);
+
+            await Assert.That(recovered is Success<string, Error>).IsTrue();
+            await Assert.That(flaky.Opens).IsEqualTo(3);
+            await Assert.That(missing is Failure<string, Error>(NotFoundError)).IsTrue();
+            await Assert.That(flakyMissing.Opens).IsEqualTo(1);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Test]
     public async Task Report_a_missing_object_as_not_found_and_describe_the_outcomes()
     {
         var root = Path.Combine(Path.GetTempPath(), "darkpeak-skill-storage-" + Guid.NewGuid().ToString("N"));
@@ -79,6 +104,8 @@ public sealed class StorageExamplesShould
 
         await Assert.That(missing is Failure<string, Error>(NotFoundError)).IsTrue();
         await Assert.That(ReportArchive.Describe(Result.Failure<Unit, Error>(new ForbiddenError { Message = "no" }))).IsEqualTo("access denied");
+        await Assert.That(ReportArchive.Describe(Result.Failure<Unit, Error>(new TimeoutError { Message = "slow" }))).IsEqualTo("the request timed out");
+        await Assert.That(ReportArchive.Describe(Result.Failure<Unit, Error>(new StorageError { Message = "busy", Provider = "s3", IsTransient = true }))).IsEqualTo("try again later");
         await Assert.That(ReportArchive.Describe(Result.Success<Unit, Error>(Unit.Value))).IsEqualTo("stored");
         await Assert.That(Directory.Exists(root)).IsFalse();
     }
@@ -93,6 +120,32 @@ public sealed class StorageExamplesShould
         var back = JsonSerializer.Deserialize<Error>(json, options);
 
         await Assert.That(back).IsEqualTo(error);
+    }
+
+    // Times out the first few opens, like a slow service, and then behaves like the store it wraps.
+    private sealed class FlakyStore(IObjectStore inner, int timeouts) : IObjectStore
+    {
+        private int _opens;
+
+        public int Opens => _opens;
+
+        public Task<Result<ObjectContent, Error>> OpenReadAsync(StorageKey key, CancellationToken cancellationToken = default) =>
+            Interlocked.Increment(ref _opens) <= timeouts
+                ? Task.FromResult(Result.Failure<ObjectContent, Error>(new TimeoutError { Message = "The request timed out." }))
+                : inner.OpenReadAsync(key, cancellationToken);
+
+        public Task<Result<Unit, Error>> PutAsync(
+            StorageKey key, Stream content, WriteMode mode, long? contentLength = null, CancellationToken cancellationToken = default) =>
+            inner.PutAsync(key, content, mode, contentLength, cancellationToken);
+
+        public Task<Result<Option<ObjectInfo>, Error>> FindAsync(StorageKey key, CancellationToken cancellationToken = default) =>
+            inner.FindAsync(key, cancellationToken);
+
+        public Task<Result<Unit, Error>> DeleteAsync(StorageKey key, CancellationToken cancellationToken = default) =>
+            inner.DeleteAsync(key, cancellationToken);
+
+        public IAsyncEnumerable<Result<ObjectInfo, Error>> ListAsync(StoragePrefix prefix, CancellationToken cancellationToken = default) =>
+            inner.ListAsync(prefix, cancellationToken);
     }
 
     private sealed class ForwardOnlyStream(byte[] bytes) : Stream

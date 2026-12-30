@@ -69,11 +69,12 @@ public static class ReportArchive
         KeyFor(reportId).BindAsync(key => store.DeleteAsync(key, cancellationToken));
 
     // Only reads are retried: they are idempotent, and a retried create-only write could conflict with its own earlier
-    // success. The caller's token goes to Retry itself, so cancelling also ends the wait between attempts.
+    // success. A request that times out is a TimeoutError, not a StorageError, so the predicate names both. The caller's
+    // token goes to Retry itself, so cancelling also ends the wait between attempts.
     public static Task<Result<string, Error>> ReadTextWithRetryAsync(
         IObjectStore store, string reportId, CancellationToken cancellationToken) =>
         Retry.WithMaxAttempts(3)
-            .WithRetryWhen(error => error is StorageError { IsTransient: true })
+            .WithRetryWhen(error => error is TimeoutError or StorageError { IsTransient: true })
             .ExecuteAsync(token => ReadTextAsync(store, reportId, token), cancellationToken);
 
     public static string Describe(Result<Unit, Error> result) => result switch
@@ -82,6 +83,7 @@ public static class ReportArchive
         Failure<Unit, Error>(ConflictError) => "already exists",
         Failure<Unit, Error>(NotFoundError) => "the container or bucket is missing",
         Failure<Unit, Error>(ForbiddenError or UnauthorizedError) => "access denied",
+        Failure<Unit, Error>(TimeoutError) => "the request timed out",
         Failure<Unit, Error>(StorageError { IsTransient: true }) => "try again later",
         Failure<Unit, Error>(var error) => error.Message,
     };
