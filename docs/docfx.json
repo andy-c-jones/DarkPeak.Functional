@@ -19,6 +19,7 @@
             "src/DarkPeak.Functional.Messaging/**/*.csproj",
             "src/DarkPeak.Functional.Messaging.RabbitMQ/**/*.csproj",
             "src/DarkPeak.Functional.Messaging.Kafka/**/*.csproj",
+            "src/DarkPeak.Functional.Messaging.AzureServiceBus/**/*.csproj",
             "src/DarkPeak.Functional.Messaging.Dapper/**/*.csproj",
             "src/DarkPeak.Functional.Messaging.EntityFramework/**/*.csproj",
             "src/DarkPeak.Functional.Messaging.HealthChecks/**/*.csproj",

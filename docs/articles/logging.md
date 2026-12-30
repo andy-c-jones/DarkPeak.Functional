@@ -216,7 +216,7 @@ Messaging logs the same way, through its own `[LoggerMessage]` methods and the `
 |---|---|
 | 201 to 229 | The messaging runtime (`DarkPeak.Functional.Messaging`) |
 | 301 to 399 | `DarkPeak.Functional.Messaging.RabbitMQ` |
-| 401 to 499 | Reserved for `DarkPeak.Functional.Messaging.AzureServiceBus` |
+| 401 to 499 | `DarkPeak.Functional.Messaging.AzureServiceBus` |
 | 501, 502 | `DarkPeak.Functional.Messaging.Dapper` |
 | 551, 552 | `DarkPeak.Functional.Messaging.EntityFramework` |
 | 601 to 699 | `DarkPeak.Functional.Messaging.Kafka` |

@@ -61,8 +61,9 @@ The reply is sent and confirmed **before** the request is acknowledged, so a cra
 | In-memory | An in-process reply channel per requester | Disposed with the requester | Used by every test of the feature |
 | RabbitMQ | Direct reply-to: a pseudo-queue on the requester's channel | The channel's end | Needs permission for **one temporary exclusive queue per channel**, even when `declareQueues` is off. Direct replies are volatile, auto-acknowledged and not mandatory, so a lost reply is a `REPLY_TIMEOUT`, never a duplicate |
 | Kafka | One shared reply topic (`darkpeak.replies`) on which each requester reads its own instance key | The requester's subscription ends with it; a newly declared reply topic keeps messages for five minutes | The topic is created when `DeclareTopology` is on; otherwise provision it |
+| Azure Service Bus | A session-enabled reply queue (`ServiceBusTransportOptions.ReplyQueue`); each requester accepts a session with a unique id, and the responder sends the reply with that session id | The requester releases its session when it is disposed; replies nobody is listening for any more wait until the queue's time to live removes them | You provision the queue, with sessions enabled and a short time to live; without `ReplyQueue` a request fails with `REPLY_QUEUE_NOT_CONFIGURED` |
 
-Service Bus and SQS reply paths are described with those transports in [providers](messaging-providers.md).
+The SQS reply path is described with that transport in [providers](messaging-providers.md).
 
 ## Dead letters
 
@@ -102,6 +103,6 @@ Register it with `AddDeadLetterReplay()`. `ReplayOptions` has `Filter`, `Destina
 
 ### What the brokers allow
 
-Reading dead letters is not equally natural everywhere. RabbitMQ has no non-destructive peek: the transport reads without acknowledging and returns the messages by closing the channel, which can change their order and briefly hides them from other readers. Kafka reads with manual assignment and never joins the replay group; only the owning group member can remove a record. See [providers](messaging-providers.md).
+Reading dead letters is not equally natural everywhere. RabbitMQ has no non-destructive peek: the transport reads without acknowledging and returns the messages by closing the channel, which can change their order and briefly hides them from other readers. Kafka reads with manual assignment and never joins the replay group; only the owning group member can remove a record. Service Bus can peek a queue's dead-letter sub-queue without locking anything; taking dead letters locks them, and the transport renews that lock until the lease is removed or released, up to `MaxLockRenewalDuration`. See [providers](messaging-providers.md).
 
-> **What is verified where.** Request/reply and replay run in the shared contract suites against the in-memory transport on any machine. The same suites run against RabbitMQ and Kafka through Testcontainers in CI only.
+> **What is verified where.** Request/reply and replay run in the shared contract suites against the in-memory transport on any machine. The same suites run against RabbitMQ and Kafka through Testcontainers, and against Azure Service Bus through its emulator, in CI only (the Service Bus adapter's own fake broker runs the contract on every build, which proves its mapping, not the broker).

@@ -6,7 +6,7 @@
 |---|---|
 | `DarkPeak.Functional.Messaging.Abstractions` | The contracts application code and transports compile against: `IMessageHandler<T>`, `IMessagePublisher`, `MessageContext`, the `MessagingError` types, and the transport and outbox-store interfaces for provider authors |
 | `DarkPeak.Functional.Messaging` | The runtime: hosted consumers, publisher, requester, redelivery and dead-letter, replay, the in-memory transport, the JSON serializer, telemetry and logging |
-| [`...Messaging.RabbitMQ`, `...Messaging.Kafka`](messaging-providers.md) | The broker transports |
+| [`...Messaging.RabbitMQ`, `...Messaging.Kafka`, `...Messaging.AzureServiceBus`](messaging-providers.md) | The broker transports |
 | [`...Messaging.Dapper`, `...Messaging.EntityFramework`](messaging-outbox.md) | The transactional outbox and inbox stores |
 | [`...Messaging.HealthChecks`, `...Messaging.AspNet`](messaging-operations.md) | Consumer health checks, and protected endpoints to pause consumers and replay dead letters |
 
@@ -16,7 +16,7 @@ Related articles: [request/reply and dead letters](messaging-request-reply.md), 
 
 ```bash
 dotnet add package DarkPeak.Functional.Messaging
-dotnet add package DarkPeak.Functional.Messaging.RabbitMQ   # or .Kafka
+dotnet add package DarkPeak.Functional.Messaging.RabbitMQ   # or .Kafka, .AzureServiceBus
 ```
 
 All packages target .NET 11.
@@ -51,7 +51,7 @@ public sealed class OrderPublisher(IMessagePublisher publisher)
 }
 
 services.AddDarkPeakMessaging(messaging => messaging
-    .UseInMemory()                       // replace with UseRabbitMQ(...) or UseKafka(...)
+    .UseInMemory()                       // replace with UseRabbitMQ(...), UseKafka(...) or UseAzureServiceBus(...)
     .MapPublisher<OrderPlaced>("orders")
     .AddConsumer<OrderPlaced, OrderPlacedHandler>(options => options with { Queue = "orders" }));
 ```
@@ -198,7 +198,7 @@ var provider = services.BuildServiceProvider(new ServiceProviderOptions { Valida
 
 The same `ConsumerOptions`, `Resilience` and handlers run unchanged against a real broker. Resolve `InMemoryTransport` to count dead letters.
 
-> **What is verified where.** The runtime, the in-memory transport and the in-memory outbox are covered by tests that run on a developer machine without Docker. The RabbitMQ, Kafka and PostgreSQL behavior is covered by suites that run against real brokers through Testcontainers in CI only; offline tests of an adapter prove its mapping and failure handling, not a live broker's behavior.
+> **What is verified where.** The runtime, the in-memory transport and the in-memory outbox are covered by tests that run on a developer machine without Docker. The RabbitMQ, Kafka and PostgreSQL behavior is covered by suites that run against real brokers through Testcontainers in CI only, and the Azure Service Bus behavior by its contract suite against the Service Bus emulator in a separate CI job; offline tests of an adapter prove its mapping and failure handling (Service Bus's run against an in-process fake broker), not a live broker's behavior.
 
 ## Delivery guarantees
 
