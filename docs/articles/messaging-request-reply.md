@@ -1,0 +1,107 @@
+# Messaging: request/reply and dead letters
+
+Both features sit on the same runtime as [messaging](messaging.md) and work with every transport.
+
+## Request/reply
+
+Use it when a caller needs an answer from another service over the broker: a price lookup, a validation, a command with a result. The caller gets a `Result<TResponse, Error>` and the responder is an ordinary consumer.
+
+```csharp
+public sealed record PriceQuery(string Sku);
+public sealed record Price(string Sku, decimal Amount);
+
+public sealed class PriceHandler(IPriceList prices) : IRequestHandler<PriceQuery, Price>
+{
+    // A final answer such as "not found" is sent back as the reply. TransientError, RateLimitError, CircuitBreakerOpenError and InternalError are retried while the caller waits.
+    public async Task<Result<Price, Error>> HandleAsync(PriceQuery request, MessageContext context, CancellationToken cancellationToken)
+    {
+        var found = await prices.FindAsync(request.Sku, cancellationToken);
+        return found.ToResult<Price, Error>(new NotFoundError
+        {
+            Message = $"No price for {request.Sku}.",
+            ResourceType = "Price",
+            ResourceId = request.Sku,
+        });
+    }
+}
+
+public sealed class PriceClient(IMessageRequester requester)
+{
+    public Task<Result<Price, Error>> PriceOfAsync(string sku, CancellationToken cancellationToken) =>
+        requester.RequestAsync<PriceQuery, Price>(
+            new PriceQuery(sku),
+            new RequestOptions { Timeout = TimeSpan.FromSeconds(5) },
+            cancellationToken);
+}
+
+services.AddDarkPeakMessaging(messaging => messaging
+    .UseInMemory()
+    .MapPublisher<PriceQuery>("prices")
+    .AddRequester()
+    .AddRequestHandler<PriceQuery, Price, PriceHandler>(options => options with { Queue = "prices" }));
+```
+
+### Semantics
+
+- The requester sends the request with a fresh correlation id and a **reply address** that belongs to the requesting process, then waits. The reply is matched by the correlation id.
+- No reply within `RequestOptions.Timeout` (default 30 seconds) is a `TimeoutError` with the code `REPLY_TIMEOUT`. The caller's `CancellationToken` cancels the wait.
+- A request handler's failure is the **answer** unless it is a `TransientError`, a `RateLimitError`, a `CircuitBreakerOpenError` or an `InternalError`. So `NotFoundError`, `ValidationError`, `ConflictError`, `TimeoutError`, `UnauthorizedError` and a `PermanentError` are sent back as the reply and the caller sees the same error type. The four exceptions are retried by the consumer's ordinary redelivery while the caller keeps waiting; if the caller times out first, the late reply is acknowledged and dropped.
+- A request that is dead-lettered (too many attempts, or a payload the responder cannot read) also gets an error reply, so the caller does not wait for its timeout.
+- Failure replies cross a service boundary, so they are prepared with `ForTheWire()`: the caller receives the error type and message, but an `InternalError` loses its message and stack trace, including when it is the `Cause` of a transient or permanent error. Those details stay in the responder's logs.
+- A request consumer cannot be `Ordered`.
+
+### Idempotency
+
+The reply is sent and confirmed **before** the request is acknowledged, so a crash in between runs the handler a second time. A request handler must therefore be idempotent, or be a read. A requester that retries a command should send a stable message identity in the command itself, and let the responder use an [inbox](messaging-outbox.md).
+
+### How each broker routes the reply
+
+| Broker | Reply path | Cleanup | Notes |
+|---|---|---|---|
+| In-memory | An in-process reply channel per requester | Disposed with the requester | Used by every test of the feature |
+| RabbitMQ | Direct reply-to: a pseudo-queue on the requester's channel | The channel's end | Needs permission for **one temporary exclusive queue per channel**, even when `declareQueues` is off. Direct replies are volatile, auto-acknowledged and not mandatory, so a lost reply is a `REPLY_TIMEOUT`, never a duplicate |
+| Kafka | One shared reply topic (`darkpeak.replies`) on which each requester reads its own instance key | The requester's subscription ends with it; a newly declared reply topic keeps messages for five minutes | The topic is created when `DeclareTopology` is on; otherwise provision it |
+
+Service Bus and SQS reply paths are described with those transports in [providers](messaging-providers.md).
+
+## Dead letters
+
+A message is dead-lettered by the runtime, never by the handler: a permanent failure goes there at once, any other failure after `MaxDeliveryAttempts`. The dead-lettered copy keeps the original body and headers and adds the reason (`MaxDeliveryAttemptsExceeded`, or `Permanent: <error type>`), the error type, a bounded error message and the original queue.
+
+`IDeadLetterReplayer` moves dead letters back after the cause is fixed:
+
+```csharp
+public sealed class DeadLetterTools(IDeadLetterReplayer replayer, IConsumerControl control)
+{
+    // Look first (DryRun), then replay what the filter accepts. A replay publishes first and removes second,
+    // so a crash in between duplicates a message and never loses one: keep consumers idempotent.
+    public Task<Result<ReplayReport, Error>> DryRunAsync(CancellationToken cancellationToken) =>
+        replayer.ReplayAsync("orders", new ReplayOptions { DryRun = true, MaxMessages = 50 }, cancellationToken);
+
+    public Task<Result<ReplayReport, Error>> ReplayPlacedAsync(CancellationToken cancellationToken) =>
+        replayer.ReplayAsync(
+            "orders",
+            new ReplayOptions { Filter = letter => letter.Delivery.Type == "order.placed", MaxMessages = 50 },
+            cancellationToken);
+
+    public Task<Result<Unit, Error>> StopTheLineAsync(CancellationToken cancellationToken) =>
+        control.PauseAsync("orders", cancellationToken);
+
+    public Task<Result<Unit, Error>> ResumeAsync(CancellationToken cancellationToken) =>
+        control.ResumeAsync("orders", cancellationToken);
+}
+```
+
+Register it with `AddDeadLetterReplay()`. `ReplayOptions` has `Filter`, `Destination` (default: the queue the message came from), `MaxMessages` (100), `DryRun` and `Throttle` (a pause between messages). The `ReplayReport` counts `Examined`, `Replayed`, `Skipped`, `Failed` (published nowhere, put back) and `Duplicated` (published but not removable, so it exists twice until the next replay).
+
+- A replayed message is a **new** message with the same `MessageId`, a `darkpeak-replay-count` header and the dead-letter headers removed. Its attempt count starts again.
+- Replay publishes first and removes second. A crash in between duplicates a message and never loses one.
+- The replayer releases every dead letter it did not finish with, also when the filter or the transport throws or the call is cancelled.
+- `IConsumerControl` pauses and resumes a consumer by name (`PauseAsync`, `ResumeAsync`, `Status`). A consumer with `PauseOnDeadLetter` stops taking messages once one is dead-lettered, which is how an ordered line is stopped for a person to look at it.
+- To do this over HTTP, with an authorization policy that cannot be forgotten, see [health checks and operations](messaging-operations.md).
+
+### What the brokers allow
+
+Reading dead letters is not equally natural everywhere. RabbitMQ has no non-destructive peek: the transport reads without acknowledging and returns the messages by closing the channel, which can change their order and briefly hides them from other readers. Kafka reads with manual assignment and never joins the replay group; only the owning group member can remove a record. See [providers](messaging-providers.md).
+
+> **What is verified where.** Request/reply and replay run in the shared contract suites against the in-memory transport on any machine. The same suites run against RabbitMQ and Kafka through Testcontainers in CI only.

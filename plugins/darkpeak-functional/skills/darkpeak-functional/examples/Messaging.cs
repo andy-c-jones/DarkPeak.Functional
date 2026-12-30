@@ -82,7 +82,7 @@ public sealed class OrderImportHandler : IBatchMessageHandler<OrderPlaced>
 
 public sealed class PriceHandler(IPriceList prices) : IRequestHandler<PriceQuery, Price>
 {
-    // A final answer such as "not found" is sent back as the reply. A transient failure is retried while the caller waits.
+    // A final answer such as "not found" is sent back as the reply. TransientError, RateLimitError, CircuitBreakerOpenError and InternalError are retried while the caller waits.
     public async Task<Result<Price, Error>> HandleAsync(PriceQuery request, MessageContext context, CancellationToken cancellationToken)
     {
         var found = await prices.FindAsync(request.Sku, cancellationToken);
