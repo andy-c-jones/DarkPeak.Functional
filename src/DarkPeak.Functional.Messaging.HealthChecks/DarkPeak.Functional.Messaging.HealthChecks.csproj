@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <PackageId>DarkPeak.Functional.Messaging.HealthChecks</PackageId>
+    <RootNamespace>DarkPeak.Functional.Messaging.HealthChecks</RootNamespace>
+    <Description>Health checks for DarkPeak.Functional.Messaging consumers: an aggregate check and a check per consumer that map running, paused, recovering and faulted consumers to healthy, degraded and unhealthy.</Description>
+    <PackageTags>functional;messaging;health-check;message-queue;diagnostics;result</PackageTags>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <None Include="../../README.md" Pack="true" PackagePath="/" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Extensions.Diagnostics.HealthChecks" Version="11.*" />
+    <ProjectReference Include="..\DarkPeak.Functional.Messaging.Abstractions\DarkPeak.Functional.Messaging.Abstractions.csproj" />
+  </ItemGroup>
+
+</Project>

@@ -10,6 +10,16 @@
     <Project Path="src/DarkPeak.Functional.Logging/DarkPeak.Functional.Logging.csproj" />
     <Project Path="src/DarkPeak.Functional.Mediator/DarkPeak.Functional.Mediator.csproj" />
     <Project Path="src/DarkPeak.Functional.OpenTelemetry/DarkPeak.Functional.OpenTelemetry.csproj" />
+    <Project Path="src/DarkPeak.Functional.Messaging.Abstractions/DarkPeak.Functional.Messaging.Abstractions.csproj" />
+    <Project Path="src/DarkPeak.Functional.Messaging/DarkPeak.Functional.Messaging.csproj" />
+    <Project Path="src/DarkPeak.Functional.Messaging.RabbitMQ/DarkPeak.Functional.Messaging.RabbitMQ.csproj" />
+    <Project Path="src/DarkPeak.Functional.Messaging.AzureServiceBus/DarkPeak.Functional.Messaging.AzureServiceBus.csproj" />
+    <Project Path="src/DarkPeak.Functional.Messaging.AmazonSqs/DarkPeak.Functional.Messaging.AmazonSqs.csproj" />
+    <Project Path="src/DarkPeak.Functional.Messaging.Kafka/DarkPeak.Functional.Messaging.Kafka.csproj" />
+    <Project Path="src/DarkPeak.Functional.Messaging.Dapper/DarkPeak.Functional.Messaging.Dapper.csproj" />
+    <Project Path="src/DarkPeak.Functional.Messaging.EntityFramework/DarkPeak.Functional.Messaging.EntityFramework.csproj" />
+    <Project Path="src/DarkPeak.Functional.Messaging.HealthChecks/DarkPeak.Functional.Messaging.HealthChecks.csproj" />
+    <Project Path="src/DarkPeak.Functional.Messaging.AspNet/DarkPeak.Functional.Messaging.AspNet.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/DarkPeak.Functional.Tests/DarkPeak.Functional.Tests.csproj" />
@@ -22,6 +32,13 @@
     <Project Path="tests/DarkPeak.Functional.Logging.Tests/DarkPeak.Functional.Logging.Tests.csproj" />
     <Project Path="tests/DarkPeak.Functional.Mediator.Tests/DarkPeak.Functional.Mediator.Tests.csproj" />
     <Project Path="tests/DarkPeak.Functional.OpenTelemetry.Tests/DarkPeak.Functional.OpenTelemetry.Tests.csproj" />
+    <Project Path="tests/DarkPeak.Functional.Messaging.Tests/DarkPeak.Functional.Messaging.Tests.csproj" />
+    <Project Path="tests/DarkPeak.Functional.Messaging.RabbitMQ.Tests/DarkPeak.Functional.Messaging.RabbitMQ.Tests.csproj" />
+    <Project Path="tests/DarkPeak.Functional.Messaging.AzureServiceBus.Tests/DarkPeak.Functional.Messaging.AzureServiceBus.Tests.csproj" />
+    <Project Path="tests/DarkPeak.Functional.Messaging.AmazonSqs.Tests/DarkPeak.Functional.Messaging.AmazonSqs.Tests.csproj" />
+    <Project Path="tests/DarkPeak.Functional.Messaging.Kafka.Tests/DarkPeak.Functional.Messaging.Kafka.Tests.csproj" />
+    <Project Path="tests/DarkPeak.Functional.Messaging.Dapper.Tests/DarkPeak.Functional.Messaging.Dapper.Tests.csproj" />
+    <Project Path="tests/DarkPeak.Functional.Messaging.EntityFramework.Tests/DarkPeak.Functional.Messaging.EntityFramework.Tests.csproj" />
   </Folder>
   <Folder Name="/skill/">
     <Project Path="tests/DarkPeak.Functional.Skill.Tests/DarkPeak.Functional.Skill.Tests.csproj" />

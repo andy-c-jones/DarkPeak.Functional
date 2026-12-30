@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="TUnit" Version="1.*" />
+    <ProjectReference Include="..\..\src\DarkPeak.Functional.Messaging.EntityFramework\DarkPeak.Functional.Messaging.EntityFramework.csproj" />
+  </ItemGroup>
+
+  <!-- The reusable store contract: the EF store must pass exactly what the in-memory store passes. -->
+  <ItemGroup>
+    <Compile Include="..\Messaging.Contracts\**\*.cs" LinkBase="Contracts" />
+  </ItemGroup>
+
+</Project>

@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="TUnit" Version="1.*" />
+    <ProjectReference Include="..\..\src\DarkPeak.Functional.Messaging.RabbitMQ\DarkPeak.Functional.Messaging.RabbitMQ.csproj" />
+  </ItemGroup>
+
+  <!-- The reusable transport contract: RabbitMQ must pass exactly what the in-memory transport passes. -->
+  <ItemGroup>
+    <Compile Include="..\Messaging.Contracts\**\*.cs" LinkBase="Contracts" />
+  </ItemGroup>
+
+</Project>

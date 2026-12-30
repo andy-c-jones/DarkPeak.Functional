@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <PackageId>DarkPeak.Functional.Messaging.AzureServiceBus</PackageId>
+    <RootNamespace>DarkPeak.Functional.Messaging.AzureServiceBus</RootNamespace>
+    <Description>Azure Service Bus transport for DarkPeak.Functional.Messaging: processors with lock renewal, scheduled-copy retries, sessions for ordering and request/reply, and dead-letter sub-queue access.</Description>
+    <PackageTags>functional;messaging;azure;service-bus;message-queue;result;event-driven</PackageTags>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <None Include="../../README.md" Pack="true" PackagePath="/" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- The floor, pinned rather than floating; no advisories at this version or at the latest. -->
+    <PackageReference Include="Azure.Messaging.ServiceBus" Version="7.17.1" />
+    <ProjectReference Include="..\DarkPeak.Functional.Messaging.Abstractions\DarkPeak.Functional.Messaging.Abstractions.csproj" />
+  </ItemGroup>
+
+</Project>
