@@ -7,7 +7,7 @@ DarkPeak.Functional 2.0 is a breaking release for .NET 11 and C# 15. C# 15 can n
 | Area | 1.x | 2.0 |
 |---|---|---|
 | Target framework | `net10.0` | `net11.0` (C# 15 is the default language version) |
-| Packages | Eight packages at 1.x | The same eight packages, versioned together on the 2.x line, plus the new `DarkPeak.Functional.Logging` and `DarkPeak.Functional.OpenTelemetry` |
+| Packages | Eight packages at 1.x | The same eight packages, versioned together on the 2.x line, plus the new `DarkPeak.Functional.Logging`, `DarkPeak.Functional.OpenTelemetry`, `DarkPeak.Functional.Storage`, `DarkPeak.Functional.Storage.AzureBlobs` and `DarkPeak.Functional.Storage.S3` |
 | `Option`, `Result`, `Validation`, `Either` | `abstract record` | `closed record`: switches over the cases are exhaustive, and other assemblies cannot add cases |
 | `Error` | Open base record | Unchanged: still open, so your own error types keep working |
 | `Error.Metadata`, `ValidationError.Errors`, `UnrecognizedError.AdditionalProperties` | Mutable `Dictionary<,>`, shared with the caller | `IReadOnlyDictionary<,>` holding the error's own copy (field messages are copied on every read, JSON values are cloned); assign any dictionary when you create the error; use `with` to change it |
@@ -20,9 +20,10 @@ DarkPeak.Functional 2.0 is a breaking release for .NET 11 and C# 15. C# 15 can n
 | `CircuitBreakerOpenError`, `BulkheadRejectedError` in `ToIResult` and `ToProblemDetails` | 500 Internal Server Error | 503 Service Unavailable, with `Retry-After` from the open circuit's `RetryAfter` |
 | `HttpClientExtensions` without `JsonSerializerOptions` | `JsonSerializerOptions.Default` for reads and for `PostResultAsync` / `PutResultAsync` bodies (case-sensitive, PascalCase) | `JsonSerializerOptions.Web` everywhere (case-insensitive reads, camelCase bodies) |
 | `HttpClientExtensions` error for a response with an empty body | `Message` was the empty body | `Message` falls back to the reason phrase or the standard status text; `HttpError.ReasonPhrase` is the response's own value |
-| Dapper query, execute and transaction methods | No `CancellationToken` | Optional `cancellationToken` last parameter; caller cancellation throws `OperationCanceledException` instead of returning a `DatabaseError` |
-| `Memoize.FuncAsync` with a cache provider, `MemoizeResult.FuncAsync` | Concurrent misses could each run the function; `MemoizeResult` called the provider's synchronous `Get` and `Set` | One computation per key at a time, shared by concurrent callers; `GetAsync` and `SetAsync` |
-| `Join` on `Task<Result<T, TError>>` | Waited for every task, then returned the first failure in argument order | Returns the first failure, or throws the first exception, as soon as it happens; the other tasks keep running |
+| Dapper query, execute and transaction methods | No `CancellationToken`; a failure to open the connection or begin a transaction threw | Optional `cancellationToken` last parameter; caller cancellation throws `OperationCanceledException` instead of returning a `DatabaseError`; a failure to open or begin returns `Failure(DatabaseError)` |
+| EF Core query, save and transaction methods | Any `OperationCanceledException` returned `EntityFrameworkError` with code `CANCELLED`, and a `TimeoutException` code `UNKNOWN`; a failure to begin a transaction threw | Caller cancellation throws `OperationCanceledException` (a transaction rolls back first); a `TimeoutException` or an `OperationCanceledException` the caller did not request is `TimeoutError` (`TIMEOUT`); a failure to begin returns `Failure` |
+| `Memoize` and `MemoizeResult` | A throwing zero-argument function and a faulted `FuncAsync` task stayed cached; concurrent misses could each run the function; the synchronous cache with options ran the function and the provider under a cache-wide lock | Every keyed memoizer shares one load per key; exceptions and cancellations are never cached; the function and the provider run outside the cache lock; `MemoizeResult` uses `GetAsync` and `SetAsync` |
+| `Join` on `Task<Result>` and `Task<Option>`, `SequenceParallel` and `TraverseParallel` for `Result` and `Option` | Waited for every task, then returned the first failure or `None` in argument order | Return the first failure or `None`, or throw the first exception, as soon as it happens; the other tasks keep running |
 
 Everything else stays: `Match`, `MatchAsync`, LINQ support, `Unit`, pipelines, validation, resilience policies, caching and all integration packages.
 
@@ -419,6 +420,10 @@ var result = await bulkhead.ExecuteAsync(ct => LoadAsync(ct), cancelledWhileQueu
 
 If you matched on `BulkheadRejectedError` to detect a client that went away, catch `OperationCanceledException` instead.
 
+### A released bulkhead slot never runs the next caller inline
+
+In 1.x, releasing a slot completed the next queued caller's wait while the bulkhead's lock was held, so that caller's operation could start on the releasing caller's thread, inside the lock. Until it yielded, every other acquire and release waited, and under load chained releases built deep stacks. In 2.0 a released slot is reserved under the lock for the oldest queued caller that has not been cancelled, and that caller is signalled after the lock is released, so its operation always resumes asynchronously. Limits, queue order and results are unchanged.
+
 ### A half-open circuit breaker admits one probe at a time
 
 In 1.x, `HalfOpen` let every call through until one of them completed, so a burst of traffic arriving after the reset timeout hit a dependency that was still recovering, which is what the breaker exists to prevent. In 2.0 the first call after the reset timeout is the only one that runs. Calls that arrive while it is in progress are rejected at once with `CircuitBreakerOpenError`, with `RetryAfter` set to `null` because the probe's duration is unknown. The probe's success closes the circuit and its failure reopens it, as before. A probe that throws, that fails with an error `WithBreakWhen` ignores, or whose `WithBreakWhen` predicate throws, leaves the circuit half-open, and the next call becomes the probe.
@@ -516,7 +521,46 @@ var orders = await connection.QueryResultAsync<Order>(
     cancellationToken: cancellationToken);
 ```
 
-Caller cancellation throws `OperationCanceledException` instead of returning a `DatabaseError`, as it does for the bulkhead, the rate limiter and the Mediator exception handler in 2.0. Cancelling is not a database failure, so code that retries, logs or maps `DatabaseError` should not see it. An `OperationCanceledException` thrown while the token is not cancelled is still returned as a `DatabaseError`, as in 1.x. In a transaction, cancellation rolls the transaction back before the exception propagates, including when the token is cancelled by the time the delegate succeeds. See [Dapper](dapper.md#cancellation).
+Caller cancellation throws `OperationCanceledException` instead of returning a `DatabaseError`, as it does for the bulkhead, the rate limiter and the Mediator exception handler in 2.0. Cancelling is not a database failure, so code that retries, logs or maps `DatabaseError` should not see it. An `OperationCanceledException` thrown while the token is not cancelled is still returned as a `DatabaseError`, as in 1.x. In a transaction, cancellation rolls the transaction back before the exception propagates, including when the token is cancelled by the time the delegate succeeds. If that rollback, or the disposal of the transaction, fails, the `OperationCanceledException` still carries your token and the cleanup exception is its `InnerException`. See [Dapper](dapper.md#cancellation).
+
+### Opening the connection or beginning the transaction returns a failure
+
+In 1.x `ExecuteInTransactionAsync` opened the connection and began the transaction before its error handling, so an unreachable server, rejected credentials, an exhausted pool or a refused `BEGIN` threw the provider's exception, while a failure inside the delegate became `Failure(DatabaseError)`. In 2.0 both overloads return `Failure(DatabaseError)` for these too, with the provider's `SqlState` and error number. The delegate does not run and nothing is rolled back, because no transaction started. A connection the wrapper opened stays open, and you still own and dispose it. Caller cancellation still throws.
+
+If you caught `DbException` around `ExecuteInTransactionAsync`, handle the `DatabaseError` in the result instead.
+
+## Entity Framework Core
+
+### Caller cancellation throws instead of returning `CANCELLED`
+
+In 1.x every EF method turned an `OperationCanceledException` into `Failure(EntityFrameworkError)` with code `CANCELLED`, so a client that went away appeared in error logs and metrics, and `ToIResult` answered 500. In 2.0 EF follows the same rule as Dapper, the bulkhead, the rate limiter and the Mediator exception handler: an already cancelled token, or an `OperationCanceledException` thrown while your token is cancelled, propagates as `OperationCanceledException`. `ExecuteInTransactionAsync` rolls back first, including when the token is cancelled by the time the delegate succeeds. The token is checked just before the commit and is no longer passed to the commit or the rollback, so a commit that has started is never abandoned half way. If the rollback or the disposal of the transaction fails during cancellation, the `OperationCanceledException` still carries your token and the cleanup exception is its `InnerException`.
+
+An `OperationCanceledException` the caller did not request (for example a command timeout reported that way) and a `TimeoutException` are now a `TimeoutError` with code `TIMEOUT`, instead of `EntityFrameworkError` with `CANCELLED` or `UNKNOWN`. `TimeoutError` is the core error, not an `EntityFrameworkError`: `ToIResult` maps it to 504 and JSON needs no registration for it.
+
+Before:
+
+```csharp
+var message = error switch
+{
+    EntityFrameworkError { Code: "CANCELLED" } => "The request was cancelled",
+    Error other => other.Message,
+};
+```
+
+After:
+
+```csharp
+// Caller cancellation is an OperationCanceledException, never an Error.
+var message = error switch
+{
+    TimeoutError => "The database did not respond in time",
+    Error other => other.Message,
+};
+```
+
+### A failure to begin a transaction returns a failure
+
+In 1.x `ExecuteInTransactionAsync` began the transaction before its error handling, so a failure to begin threw. In 2.0 that exception is mapped like any other and returned as a `Failure`; the delegate does not run and there is nothing to roll back. See [Entity Framework Core](entity-framework.md#cancellation).
 
 ## Joining Tasks
 
@@ -526,23 +570,36 @@ The `Join` overloads on `Task<Result<T, TError>>` (arities 2 to 8) were document
 
 In 2.0 `Join` returns as soon as a task completes with a `Failure`, and throws as soon as a task throws or is canceled. Tasks that had already finished when `Join` was called are checked in argument order, as before; after that the first failure to complete wins, so with several late failures you may get a different error than in 1.x. Tasks that complete together before `Join` resumes follow the first one in argument order.
 
-`Join` has no cancellation token, so the other tasks keep running. An exception they throw later is observed by `Join`, so it does not raise `TaskScheduler.UnobservedTaskException`, but it is not reported to you. Pass a token to the operations and cancel it when the join fails if they should stop; see [Join](join.md#when-a-result-task-fails). The `Option` and `Validation` overloads are unchanged and still wait for every task.
+`Join` has no cancellation token, so the other tasks keep running. An exception they throw later is observed by `Join`, so it does not raise `TaskScheduler.UnobservedTaskException`, but it is not reported to you. Pass a token to the operations and cancel it when the join fails if they should stop; see [Join](join.md#when-a-result-task-fails). The `Validation` overloads are unchanged and still wait for every task, to accumulate every error.
+
+### `Join` on tasks of `Option`, `SequenceParallel` and `TraverseParallel` return without waiting
+
+In 1.x, `Join` on `Task<Option<T>>` (arities 2 to 8) and `SequenceParallel` / `TraverseParallel` for `Option` and `Result` awaited `Task.WhenAll` before combining, so a `None` or a `Failure` still waited for the slowest task. In 2.0 they follow the rules of `Join` on `Task<Result>` above: the first `None`, `Failure`, exception or cancellation observed wins. Tasks that are already complete are checked in argument or input order, then the first completion reported wins, so with several late failures you may get a different one than in 1.x. When every task succeeds, the values keep their argument or input order.
+
+The other tasks keep running, and their later faults are observed but not reported. `TraverseParallel` still enumerates the input and calls the selector for every item before it waits; an exception thrown by the enumeration or the selector propagates at once. `ZipWithAsync`, the `Validation` overloads, `PartitionParallel` and `ChooseParallel` still wait for every task, because they need every result. See [Sequence and Traverse](sequence-traverse.md#parallel-concurrent) and [Join](join.md#when-an-option-task-returns-none).
 
 ## Caching
 
-### Concurrent misses share one computation with a cache provider
+### Every memoizer shares one load per key and never caches an exception
 
-`Memoize.FuncAsync` with `WithCacheProvider` now runs the function once for concurrent calls that miss the same key, as it already did without a provider. In 1.x each concurrent miss read the provider, ran the function and wrote the provider, so a burst of requests for a cold key reached the expensive call, for example a database or an HTTP API, once per request.
+In 1.x the memoizers behaved differently from one overload to the next:
 
-`MemoizeResult.FuncAsync` already shared an in-flight call, but a caller that finished could remove a newer in-flight entry for the same key, and two callers could start the function together, so the function sometimes ran more than once per key.
+- The zero-argument `Memoize.Func` used a `Lazy<T>` that cached an exception: once the function threw, every later call rethrew it.
+- `Memoize.FuncAsync` without a provider cached the task itself, so a faulted or canceled task was returned to every later caller for that key, forever without options and until expiry or eviction with them. The entry's time to live started when the call started, and a load in progress took a slot of `WithMaxSize`.
+- `Memoize.FuncAsync` with a provider read the provider, ran the function and wrote the provider once per concurrent miss, so a burst of requests for a cold key reached the expensive call, for example a database or an HTTP API, once per request.
+- The synchronous memoizers without options could run the function more than once for a key under a race, and `MemoizeResult.Func` ran it once per concurrent miss. `Memoize.Func` with options called the provider and the function while holding a lock shared by every key, so one slow miss blocked the hits for every other key.
+- `MemoizeResult.FuncAsync` shared an in-flight call, but a caller that finished could remove a newer in-flight entry for the same key, and two callers could start the function together. It called the provider's synchronous `Get` and `Set`, which blocked a thread on every Redis round trip.
 
-In 2.0 both use one mechanism:
+In 2.0 every keyed memoizer, synchronous or asynchronous, with or without options or a provider, follows the same rules:
 
-- The first call that misses runs the provider read, the function and the store. Calls for the same key that arrive meanwhile wait for it and receive its result, its exception or its cancellation (a canceled computation cancels every waiting call, with the same token). No lock is held while the provider or the function is awaited, so other keys are not delayed.
-- Nothing that fails is cached, as before. A `Memoize.FuncAsync` exception (with a provider) and a `MemoizeResult` `Failure` reach every waiting caller, and the next call runs the function again.
-- A call that waits for a computation already in flight raises `CacheEventKind.MemoryHit` and counts as a memory hit in `darkpeak.functional.cache.requests`, as a call that finds the in-flight task without a provider always did. In 1.x every concurrent miss counted as a miss.
-- `MemoizeResult.FuncAsync` now reads and writes a provider with `GetAsync` and `SetAsync`. In 1.x it called the synchronous `Get` and `Set`, which blocked a thread on every Redis round trip.
+- Concurrent calls for a key share one load: the provider read, the function call and the store. Callers that join it receive its value, its exception or its cancellation (every joined task is canceled with the same token). Loads are shared per memoized delegate; a distributed provider shares stored values between processes, not work in progress.
+- Exceptions and cancellations are never cached, and the next call runs the function again. The zero-argument `Memoize.Func` follows the same rule: concurrent calls share one attempt, a throw lets the next call retry, and the first successful value is kept for the lifetime of the delegate. `Memoize` still caches a returned `Failure` like any other value; only `MemoizeResult` skips it, and it shares that `Failure` with the callers waiting for it.
+- Only completed values enter the cache. The time to live starts when a value is stored, and a load in progress takes no `WithMaxSize` slot, so it cannot expire or evict another entry.
+- The function and the provider run outside the cache lock, so a slow miss never delays other keys. Both must support concurrent calls for different keys. A synchronous call for a key that is already loading blocks until that load finishes, so use an asynchronous overload for I/O.
+- A call that joins a load in progress raises `CacheEventKind.MemoryHit` and counts as a memory hit in `darkpeak.functional.cache.requests`.
+- `MemoizeResult.FuncAsync` reads and writes a provider with `GetAsync` and `SetAsync`.
 
+If you relied on an exception staying cached, for example to stop calling a dependency that failed, memoize a `Result` with `Memoize` instead, or put a [circuit breaker](circuit-breaker.md) in front of the function. See [Memoization](memoize.md#thread-safety).
 ## Behavior Notes
 
 Library code now switches on the cases directly instead of checking `IsSuccess` and calling `Match` with an impossible branch. Valid inputs behave exactly as before. Inputs that break the non-null contracts fail with a clearer exception:
