@@ -135,7 +135,7 @@ validated.Match(
     invalid: errors => Results.BadRequest(errors.Select(e => e.Message)));
 ```
 
-See [Minimal Web API Example](example-web-api.md) for a complete example of this approach.
+See the [Minimal API Example](aspnet.md#minimal-api-example) for an endpoint that stays in `Validation` until every field error is folded into one `ValidationError` and returned in a single 422 response, and [Example: Blazor Form](example-blazor-form.md) for a form that matches on the `Validation` to show each error next to its field.
 
 ## Concurrency
 

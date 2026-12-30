@@ -134,7 +134,7 @@ var problem = error.ToProblemDetails();
 
 ## Minimal API Example
 
-A complete user registration API using `Validation`, `Result`, and the AspNet extensions:
+A complete user registration API using `Validation`, `Result`, and the AspNet extensions. `ZipWith` collects every field error, and `Match` folds them into one `ValidationError` keyed by field, so a client sees all of them in a single response. (`ToResult()` would keep only the first error.)
 
 ```csharp
 using DarkPeak.Functional;
@@ -152,8 +152,16 @@ app.MapPost("/users", (CreateUserRequest request, IUserRepository repo) =>
             ValidateEmail(request.Email),
             ValidateAge(request.Age),
             (name, email, age) => new User(name, email, age, Guid.NewGuid()))
-        .ToResult()
-        .Bind(user => repo.Save(user))
+        .Match<Result<User, Error>>(
+            valid: user => user,
+            invalid: errors => new ValidationError
+            {
+                Message = "One or more validation errors occurred.",
+                Errors = errors
+                    .GroupBy(error => error.Code ?? "request")
+                    .ToDictionary(group => group.Key, group => group.Select(error => error.Message).ToArray()),
+            })
+        .Bind(repo.Save)
         .ToCreatedResult(user => $"/users/{user.Id}"));
 
 app.Run();
@@ -252,10 +260,13 @@ Content-Type: application/json
 
 ```http
 HTTP/1.1 422 Unprocessable Entity
+Content-Type: application/problem+json
 
 {
-  "type": "https://tools.ietf.org/html/rfc9110#section-15.5.1",
-  "title": "One or more validation errors occurred.",
+  "type": "https://tools.ietf.org/html/rfc4918#section-11.2",
+  "title": "Validation Failed",
+  "status": 422,
+  "detail": "One or more validation errors occurred.",
   "errors": {
     "name": ["Name is required"],
     "email": ["Email must be a valid address"],
@@ -268,12 +279,13 @@ HTTP/1.1 422 Unprocessable Entity
 
 ```http
 HTTP/1.1 409 Conflict
+Content-Type: application/problem+json
 
 {
   "type": "https://tools.ietf.org/html/rfc9110#section-15.5.10",
   "title": "Conflict",
-  "detail": "User with email alice@example.com already exists",
-  "status": 409
+  "status": 409,
+  "detail": "User with email alice@example.com already exists"
 }
 ```
 
