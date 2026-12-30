@@ -72,6 +72,7 @@ Delayed *redelivery* of a failed message works on every broker. Only a **schedul
 - Keep **automatic connection and topology recovery** enabled on the factory. The transport uses separate connections for publishing and receiving, created on first use, and the transport owns them: stop consumers before disposing it.
 - **Request/reply** uses direct reply-to. Opening the reply channel needs permission to create and delete one temporary exclusive queue **even with declarations off**. Direct replies are volatile, auto-acknowledged and at most once, so a lost reply is a `REPLY_TIMEOUT` for the caller, never a duplicate.
 - **Dead letters**: RabbitMQ has no non-destructive peek. The transport reads without acknowledging and returns the messages by closing the channel, which can change their order and briefly hides them from other readers.
+- **Trace context.** When something subscribes to the RabbitMQ client's own `RabbitMQ.Client.Publisher` activity source (an OpenTelemetry setup that adds it, or any listener), the client writes its own `traceparent` and `tracestate` into every publish and replaces the library's. The transport therefore sends the library's context a second time as `darkpeak-traceparent` and `darkpeak-tracestate`, which the client never touches, and puts it back when a message is read. The consumer's `process` span stays a child of the library's `publish` span; the client's own spans appear beside them.
 
 ## Kafka
 

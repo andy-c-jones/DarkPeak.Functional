@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Text;
 using System.Threading.Channels;
 using DarkPeak.Functional.Messaging.Contracts;
@@ -342,6 +343,48 @@ public sealed class RabbitMqAdapterShould
         await Assert.That(send.Properties.ReplyTo).IsEqualTo("amq.rabbitmq.reply-to");
         await Assert.That(send.Mandatory).IsTrue();
         await broker.Connection.Received(1).CreateChannelAsync(Arg.Any<CreateChannelOptions>(), Arg.Any<CancellationToken>());
+    }
+
+    [Test]
+    public async Task Deliver_the_trace_context_the_publisher_set_when_the_clients_own_tracing_overwrites_it()
+    {
+        const string traceParent = "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01";
+        await using var broker = new Broker();
+        var received = new TaskCompletionSource<Delivery>(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var handle = await broker.StartAsync(Endpoint, (delivery, _) =>
+        {
+            received.TrySetResult(delivery);
+            return Task.FromResult<Disposition>(new Acknowledge());
+        });
+        var message = ContractSupport.Message("orders", "traced") with
+        {
+            Headers = new Dictionary<string, string>
+            {
+                [MessagingHeaders.TraceParent] = traceParent,
+                [MessagingHeaders.TraceState] = "vendor=1",
+            },
+        };
+        await broker.Transport.SendAsync(message, CancellationToken.None);
+        var sent = (await broker.NextPublishAsync()).Properties;
+
+        // What the client does inside BasicPublishAsync when anything listens to its publisher source.
+        using var listener = new ActivityListener
+        {
+            ShouldListenTo = _ => true,
+            Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllData,
+        };
+        ActivitySource.AddActivityListener(listener);
+        using var source = new ActivitySource("RabbitMqAdapterShould");
+        using var clientSpan = source.StartActivity("client send");
+        RabbitMQActivitySource.ContextInjector(clientSpan!, sent.Headers!);
+        await Assert.That(sent.Headers![MessagingHeaders.TraceParent]).IsNotEqualTo(traceParent);
+
+        await broker.DeliverAsync(1, sent);
+        var delivery = await received.Task.WaitAsync(Patience);
+
+        await Assert.That(delivery.Headers[MessagingHeaders.TraceParent]).IsEqualTo(traceParent);
+        await Assert.That(delivery.Headers[MessagingHeaders.TraceState]).IsEqualTo("vendor=1");
+        await Assert.That(delivery.Headers.Keys.Any(key => key.StartsWith(MessagingHeaders.Prefix + "trace", StringComparison.Ordinal))).IsFalse();
     }
 
     private sealed class Builder : IMessagingBuilder

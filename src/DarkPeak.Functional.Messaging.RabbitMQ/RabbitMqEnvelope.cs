@@ -9,11 +9,23 @@ internal static class RabbitMqEnvelope
     private const string LogicalId = MessagingHeaders.Prefix + "message-id";
     private const string Key = MessagingHeaders.Prefix + "ordering-key";
 
+    // The client writes its own traceparent and tracestate into the headers of every publish when anything listens to its
+    // activity source, replacing what the publisher set. The publisher's context therefore travels a second time under a name
+    // the client never touches, and a read puts it back.
+    private static readonly (string Name, string Copy)[] TraceHeaders =
+    [
+        (MessagingHeaders.TraceParent, MessagingHeaders.Prefix + "traceparent"),
+        (MessagingHeaders.TraceState, MessagingHeaders.Prefix + "tracestate"),
+    ];
+
     internal static BasicProperties Properties(OutboundMessage message)
     {
         var headers = new Dictionary<string, object?>();
         foreach (var (key, value) in message.Headers)
             headers[key] = value;
+        foreach (var (name, copy) in TraceHeaders)
+            if (message.Headers.TryGetValue(name, out var trace))
+                headers[copy] = trace;
         headers[LogicalId] = message.MessageId;
         if (message.OrderingKey is not null)
             headers[Key] = message.OrderingKey;
@@ -49,6 +61,9 @@ internal static class RabbitMqEnvelope
 
         headers.Remove(LogicalId, out var id);
         headers.Remove(Key, out var orderingKey);
+        foreach (var (name, copy) in TraceHeaders)
+            if (headers.Remove(copy, out var trace))
+                headers[name] = trace;
         int.TryParse(headers.GetValueOrDefault(MessagingHeaders.DeliveryAttempt), NumberStyles.None,
             CultureInfo.InvariantCulture, out var previous);
         return new Delivery
