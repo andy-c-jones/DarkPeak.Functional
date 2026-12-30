@@ -17,6 +17,16 @@ internal sealed class ManualTime : TimeProvider
         }
     }
 
+    /// <summary>When the earliest armed timer falls due, or null when none is armed.</summary>
+    public DateTimeOffset? NextDue
+    {
+        get
+        {
+            lock (_timers)
+                return _timers.Count == 0 ? null : _timers.Min(timer => timer.Due);
+        }
+    }
+
     public override DateTimeOffset GetUtcNow() => _now;
 
     public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
@@ -211,9 +221,12 @@ public sealed class ConsumerGateShould
     public async Task Resume_after_the_circuit_by_itself_and_try_again_when_the_resume_is_refused()
     {
         var (_, gate, handle, time) = Setup();
+        var circuitEnds = time.GetUtcNow() + TimeSpan.FromSeconds(30);
 
         gate.PauseForCircuit(TimeSpan.FromSeconds(30));
         await EventuallyAsync(() => handle.Calls.Contains("pause"));
+        // The timer is armed once the pause was applied, a moment after the handle recorded it: advance only when it is armed for the end of the circuit.
+        await EventuallyAsync(() => time.NextDue == circuitEnds);
         handle.FailNext(1);
         time.Advance(TimeSpan.FromSeconds(30));
         await EventuallyAsync(() => handle.Calls.Count(call => call == "resume") == 1);
@@ -272,8 +285,10 @@ public sealed class ConsumerGateShould
     public async Task Leave_no_timer_and_no_call_on_the_handle_once_the_consumer_is_stopping()
     {
         var (registry, gate, handle, time) = Setup();
+        var circuitEnds = time.GetUtcNow() + TimeSpan.FromSeconds(30);
         gate.PauseForCircuit(TimeSpan.FromSeconds(30));
         await EventuallyAsync(() => handle.Calls.Contains("pause"));
+        await EventuallyAsync(() => time.NextDue == circuitEnds);
         handle.FailNext(1);
         time.Advance(TimeSpan.FromSeconds(30));
         await EventuallyAsync(() => handle.Calls.Count(call => call == "resume") == 1);
