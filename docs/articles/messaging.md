@@ -72,9 +72,9 @@ The runtime classifies the error type of a failed `Result`:
 |---|---|
 | `PermanentError`, `DeserializationError`, `ValidationError`, `BadRequestError` | Dead-lettered at once: a payload that cannot be read, or input that is invalid, never succeeds on a retry |
 | Any other error: `NotFoundError`, `ExternalServiceError`, `RateLimitError`, `TimeoutError`, `InternalError`, `TransientError`, `UnknownMessageTypeError`, `UnauthorizedError`, `ForbiddenError` | Transient. Redelivered after `RedeliveryBackoff` (5 s, doubling, up to 5 min), or after the `RetryAfter` the error carries. Dead-lettered with the reason `MaxDeliveryAttemptsExceeded` when the attempt number reaches `MaxDeliveryAttempts` (default 5) |
-| `CircuitBreakerOpenError` (only; change it with `IsOutage`) | An outage, not the message's fault. It never dead-letters on its own, waits out the circuit's `RetryAfter`, and still raises the attempt counter. With `PauseWhenCircuitOpen` (default `true`) the consumer pauses so messages stay on the broker |
+| `CircuitBreakerOpenError` (only; change it with `IsOutage`) | An outage, not the message's fault. The consumer **holds** the delivery: it waits out the circuit's `RetryAfter` (or the backoff) and for the consumer to be running, then handles the same delivery again. No attempt is counted, so it never dead-letters on its own. With `PauseWhenCircuitOpen` (default `true`) the consumer also pauses so messages stay on the broker |
 
-`UnauthorizedError` and `ForbiddenError` are transient on purpose: a permission can be granted, and a dead letter can be replayed whereas a dropped message cannot. An unknown message type is retried up to the delivery limit (the consumer can be deployed after the publisher) and then dead-lettered; it is distinct from a malformed payload, which is dead-lettered at once. Mark an error yourself with `AsTransient(retryAfter)` or `AsPermanent()`:
+`UnauthorizedError` and `ForbiddenError` are transient on purpose: a permission can be granted, and a dead letter can be replayed whereas a dropped message cannot. An unknown message type is retried up to the delivery limit (the consumer can be deployed after the publisher) and then dead-lettered; it is distinct from a malformed payload, which is dead-lettered at once. A `RateLimitError` honours its `RetryAfter` but is an ordinary failure that is counted; only an open circuit is an outage unless you change `IsOutage`. Mark an error yourself with `AsTransient(retryAfter)` or `AsPermanent()`:
 
 ```csharp
 // "Come back in 30 seconds": a transient failure that carries the delay.
@@ -92,6 +92,8 @@ Two retries exist, and they are different.
 
 - **In process.** `ConsumerOptions.Resilience` is a `ResiliencePolicy<Error>` that wraps each handler call: [Retry](retry.md), [Timeout](timeout.md), [Circuit Breaker](circuit-breaker.md), [Bulkhead](bulkhead.md) and [Rate Limiting](rate-limiting.md), exactly as documented, with nothing reimplemented.
 - **Redelivery.** The message goes back to the broker and its attempt number rises. A copy is **confirmed first**, then the original is settled: if the copy cannot be confirmed, the original stays unsettled and the broker delivers it again, so a retry is never lost.
+
+An outage is neither: the consumer keeps the delivery and handles it again in place, so the broker is not involved and `DeliveryAttempt` stays the number of times the broker really delivered it. That has a price to know about. While an outage is outlasted, each held delivery occupies a concurrency slot (`MaxConcurrency`, and for a batch consumer up to `MaxConcurrency` times `MaxBatchSize` items) and the broker's lock, visibility timeout or consumer timeout on it keeps running. How long an outage can be outlasted is therefore bounded by the broker: RabbitMQ closes a channel whose delivery outlives `consumer_timeout` (30 minutes by default), and Service Bus, SQS and Kafka have their own lock, visibility and poll limits. When the broker takes the delivery back, it is delivered again with its attempt counted, like after any lost lock, and a message that ends as a dead letter can be replayed. A stop hands a held delivery back and never dead-letters it.
 
 ```csharp
 public static ResiliencePolicy<Error> BillingPolicy() =>
@@ -140,7 +142,7 @@ The dispatcher routes by wire name. A message type has one handler, and register
 
 ## Ordering
 
-`Ordered = true` handles the messages that share an `OrderingKey` one at a time, in publish order, and keeps different keys concurrent. A failure is retried **in place** with the consumer's backoff, so nothing overtakes it. A dead-lettered message still leaves a gap in the sequence: set `PauseOnDeadLetter = true` to stop the line until a person has looked at it. Ordering is per key and never global, and the source must be an ordered one (a Service Bus session queue, an SQS FIFO queue, a RabbitMQ single-active-consumer queue or a Kafka topic keyed by the ordering key). What each broker guarantees, and what it does not, is in [providers](messaging-providers.md).
+`Ordered = true` keeps the messages that share an `OrderingKey` in publish order and keeps different keys concurrent. A single-message consumer handles one message of a key at a time; an ordered batch consumer works on a window of up to `MaxBatchSize` messages of one key at a time (see [batches](#batches)). A failure is retried **in place** with the consumer's backoff, so nothing overtakes it. A dead-lettered message still leaves a gap in the sequence: set `PauseOnDeadLetter = true` to stop the line until a person has looked at it. Ordering is per key and never global, and the source must be an ordered one (a Service Bus session queue, an SQS FIFO queue, a RabbitMQ single-active-consumer queue or a Kafka topic keyed by the ordering key). What each broker guarantees, and what it does not, is in [providers](messaging-providers.md).
 
 ## Batches
 
@@ -168,7 +170,7 @@ services.AddDarkPeakMessaging(messaging => messaging
     }));
 ```
 
-The batch handler returns one `Result` per item, and each item is settled by its own result, so a bad item never fails its neighbours. A message that has failed before is handled in a batch of its own. On an **ordered** batch consumer the successes before the first failure are acknowledged, that failure is retried in place alone, and every result after it is ignored, so those items are handled again in order. If the transport abandons a delivery (a revoked Kafka partition, a lost Service Bus lock), the item never enters a handler afterwards and one already running is cancelled.
+The batch handler returns one `Result` per item, and each item is settled by its own result, so a bad item never fails its neighbours. A message that has failed before is handled in a batch of its own. On an **ordered** batch consumer a batch is a window of up to `MaxBatchSize` messages of one key, in publish order: the successes before the first failure are acknowledged, that failure is retried in place alone, and every result after it is ignored, so those items are handled again in order. If the transport abandons a delivery (a revoked Kafka partition, a lost Service Bus lock), the item never enters a handler afterwards and one already running is cancelled; on an ordered consumer the items behind it are handed back with it, whether the batch was already running or still filling, so nothing runs without the item in front of it. An item held for an outage is retried in place, in order.
 
 ## Serialization
 
@@ -181,7 +183,7 @@ Messaging shares the library's `DarkPeak.Functional` meter and activity source, 
 - **Spans**: `publish {destination}` (producer) and `process {queue}` (consumer, a child of the publisher through the W3C `traceparent` and `tracestate` message headers). A batch is one root span with a link per message. Tags follow the OpenTelemetry messaging semantic conventions (`messaging.system`, `messaging.destination.name`, `messaging.operation.type`, `messaging.message.id`), and failures set `error.type`.
 - **Histograms**: `darkpeak.functional.messaging.publish.duration`, `process.duration` (with the tag `darkpeak.functional.messaging.disposition` of `acknowledge`, `redeliver` or `dead_letter`, or `darkpeak.functional.messaging.result` for a batch), `request.duration` and `batch.size`. The full list of instruments, units and tags is in [OpenTelemetry](telemetry.md#metrics).
 - **Counters**: `darkpeak.functional.messaging.dead_letters` (reason `permanent`, `max_delivery_attempts` or `other`), `consumer.pauses`, `outbox.dispatch` and `operations`.
-- **Logging**: category `DarkPeak.Functional.Messaging`, event IDs 201 to 227 for the runtime. The ranges for the providers and stores are listed in [logging](logging.md). Message bodies and headers are never logged, and message ids, types and error messages are never metric tags (the message id is a span attribute, as the OpenTelemetry messaging conventions have it).
+- **Logging**: category `DarkPeak.Functional.Messaging`, event IDs 201 to 229 for the runtime. The ranges for the providers and stores are listed in [logging](logging.md). Message bodies and headers are never logged, and message ids, types and error messages are never metric tags (the message id is a span attribute, as the OpenTelemetry messaging conventions have it).
 
 ## Testing
 

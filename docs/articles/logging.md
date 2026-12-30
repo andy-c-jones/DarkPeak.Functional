@@ -214,7 +214,7 @@ Messaging logs the same way, through its own `[LoggerMessage]` methods and the `
 
 | Event IDs | Owner |
 |---|---|
-| 201 to 227 | The messaging runtime (`DarkPeak.Functional.Messaging`) |
+| 201 to 229 | The messaging runtime (`DarkPeak.Functional.Messaging`) |
 | 301 to 399 | `DarkPeak.Functional.Messaging.RabbitMQ` |
 | 401 to 499 | Reserved for `DarkPeak.Functional.Messaging.AzureServiceBus` |
 | 501, 502 | `DarkPeak.Functional.Messaging.Dapper` |

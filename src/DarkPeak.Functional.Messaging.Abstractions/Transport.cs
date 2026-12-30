@@ -138,7 +138,10 @@ public sealed record ConsumeEndpoint
 /// Handles one delivery and says what to do with it. The token is cancelled when the transport wants the delivery abandoned: when it is
 /// stopping, when it lost the lock, when a partition was revoked. A transport must never let an exception from the processor lose the message,
 /// and on an ordered endpoint it must invoke the processor for the deliveries of one key in publish order (the call, not its completion: the
-/// processor may take a while to return, and a window of several deliveries of a key can be in flight).
+/// processor may take a while to return, and a window of several deliveries of a key can be in flight). The processor can take long: it
+/// holds a delivery while an outage lasts (an open circuit), so a transport should keep the delivery alive for as long as the processor
+/// runs, by renewing the lock or extending the visibility where its broker needs that, and treat the broker taking the delivery back as
+/// abandoning it (the token).
 /// </summary>
 /// <param name="delivery">The delivery.</param>
 /// <param name="cancellationToken">Cancelled to abandon the delivery.</param>

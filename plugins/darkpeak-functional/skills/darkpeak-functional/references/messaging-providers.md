@@ -54,14 +54,14 @@ public static class ProviderRegistration
 - Retries are republished with a counted attempt header, including zero-delay retries: RabbitMQ's `redelivered` flag cannot count repeated immediate retries.
 - Request/reply uses direct reply-to. Opening the reply channel needs permission to create and delete one temporary exclusive queue **even with declarations off**. Direct replies are volatile, auto-acknowledged and at most once, so a lost reply is a `REPLY_TIMEOUT` for the caller, not a duplicate.
 - Reading dead letters has no non-destructive peek in RabbitMQ: the transport reads without acknowledging and returns the messages by closing the channel, which can change their order and briefly hides them from other readers.
-- Ordering: an ordered consumer needs a single-active-consumer queue. The runtime keeps one message per ordering key in flight and retries a failure in place. A paused ordered consumer keeps its subscription, because cancelling it would promote a standby consumer that could process later messages first.
+- Ordering: an ordered consumer needs a single-active-consumer queue. The runtime keeps one message per ordering key in flight (a window of `MaxBatchSize` for an ordered batch consumer) and retries a failure in place. A paused ordered consumer keeps its subscription, because cancelling it would promote a standby consumer that could process later messages first.
 
 ## Kafka
 
 - `Client` is the Confluent `ClientConfig`: bootstrap servers, TLS and SASL belong there. The consumer's `Name` is its group id (with `GroupIdPrefix` in front), so give each consumer of a topic a distinct name when two services read the same topic.
 - Source topics must be provisioned by you. With `DeclareTopology` (default `true`) the transport creates the missing `.retry.0`, `.retry.1`, `.retry.2`, `.dead-letter` and reply topics on first use.
 - Offsets: the transport stores the offset of the contiguous prefix of settled records per partition (a watermark), so one failing record does not block the acknowledgement of its neighbours, and a retry or dead letter is confirmed on its own topic before the original offset moves. A crash before settlement repeats the delivery.
-- Ordering is per partition and per key, and only while the partition count of the topic does not change. Ordered consumers keep one message per key in flight and retry in place. Retries on unordered consumers use separate topics and can overtake earlier records.
+- Ordering is per partition and per key, and only while the partition count of the topic does not change. Ordered consumers keep one message per key in flight (a window of `MaxBatchSize` for an ordered batch consumer) and retry in place. Retries on unordered consumers use separate topics and can overtake earlier records.
 - Rebalances: the in-flight handlers of a revoked partition are cancelled and given `RebalanceGracePeriod` (5 s) to report back. The new owner continues from the last stored offset, so a record that was in flight can be handled again: handlers must be idempotent.
 - Request/reply: each requester listens on the shared reply topic for its own instance key; a newly declared reply topic keeps messages for five minutes.
 

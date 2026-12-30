@@ -45,7 +45,7 @@ There is no overload without an authorization policy: the endpoints are **protec
 | Endpoint | Does |
 |---|---|
 | `GET /consumers`, `GET /consumers/{name}` | Name, queue, state, `pausedManually`, `pausedByCircuitUntil`, last error type |
-| `POST /consumers/{name}/pause`, `.../resume` | Pauses or resumes, and returns the new status |
+| `POST /consumers/{name}/pause`, `.../resume` | Pauses or resumes, and returns the new status. A pause or resume that the transport refuses is a 500, not a success, and leaves the state as it was, so the call can be repeated; the request's cancellation reaches the transport |
 | `GET /consumers/{name}/dead-letters?max=` | Peeks at the dead letters of the consumer's queue: message id, type, attempt, reason, error type, error message (cut to 200 characters), time and `bodyBytes`. **Never the body or the headers**, which may contain personal data |
 | `POST /consumers/{name}/dead-letters/replay` | Body `{ "max": 100, "dryRun": false, "type": "order.placed", "reason": "..." }`, all fields optional. `max` is clamped to 1 to 1000. Returns the `ReplayReport`. Needs `AddDeadLetterReplay()` |
 
