@@ -53,6 +53,83 @@ public sealed class LeaseLosingStore(InMemoryOutboxStore inner) : IOutboxStore
 
 public sealed class OutboxDispatcherShould
 {
+    /// <summary>Refuses every verdict on a failed send, and every purge, as a store would that lost its lease or its connection.</summary>
+    private sealed class RefusingStore(InMemoryOutboxStore inner) : IOutboxStore
+    {
+        public Task<Result<IReadOnlyList<OutboxClaim>, Error>> ClaimAsync(int max, TimeSpan lease, CancellationToken cancellationToken) =>
+            inner.ClaimAsync(max, lease, cancellationToken);
+
+        public Task<Result<Unit, Error>> CompleteAsync(string id, Guid leaseToken, CancellationToken cancellationToken) =>
+            inner.CompleteAsync(id, leaseToken, cancellationToken);
+
+        public Task<Result<Unit, Error>> RescheduleAsync(string id, Guid leaseToken, TimeSpan delay, Error cause, CancellationToken cancellationToken) =>
+            Task.FromResult(Result.Failure<Unit, Error>(OutboxStoreErrors.LeaseLost(id)));
+
+        public Task<Result<Unit, Error>> ParkAsync(string id, Guid leaseToken, Error cause, CancellationToken cancellationToken) =>
+            Task.FromResult(Result.Failure<Unit, Error>(OutboxStoreErrors.LeaseLost(id)));
+
+        public Task<Result<int, Error>> PurgeAsync(TimeSpan olderThan, CancellationToken cancellationToken) =>
+            Task.FromResult(Result.Failure<int, Error>(new ExternalServiceError { Message = "the store is gone" }));
+    }
+
+    private static async Task<(MessagingTestHost Host, FlakyTransport Transport, InMemoryOutboxStore Store)> StartRefusingAsync(Recorder recorder)
+    {
+        var host = await MessagingTestHost.StartAsync(
+            builder =>
+            {
+                builder.UseInMemoryOutbox();
+                builder.Services.AddSingleton<IMessageTransport>(sp => new FlakyTransport(sp.GetRequiredService<InMemoryTransport>()));
+                builder.Services.AddSingleton<IOutboxStore>(sp => new RefusingStore(sp.GetRequiredService<InMemoryOutboxStore>()));
+                builder.AddOutboxDispatcher(o => o with { PollInterval = TimeSpan.FromMilliseconds(10), LeaseDuration = TimeSpan.FromMinutes(5) });
+            },
+            services => services.AddSingleton(recorder));
+
+        return (host, (FlakyTransport)host.Services.GetRequiredService<IMessageTransport>(), host.Services.GetRequiredService<InMemoryOutboxStore>());
+    }
+
+    [Test]
+    public async Task Not_say_an_entry_was_rescheduled_when_the_store_refused_the_verdict()
+    {
+        var recorder = new Recorder();
+        var (host, transport, store) = await StartRefusingAsync(recorder);
+        await using var running = host;
+        transport.Fault = (_, _) => new PublishError { Message = "broker down" };
+
+        store.Add(Entry("a"));
+        await recorder.SettleAsync(TimeSpan.FromMilliseconds(400));
+
+        await Assert.That(host.Logs.Entries.Any(entry => entry.EventId == 225 && entry.Message.Contains("reschedule"))).IsTrue();
+        await Assert.That(host.Logs.Entries.Any(entry => entry.EventId == 218)).IsFalse();
+    }
+
+    [Test]
+    public async Task Not_say_an_entry_was_parked_when_the_store_refused_the_verdict()
+    {
+        var recorder = new Recorder();
+        var (host, transport, store) = await StartRefusingAsync(recorder);
+        await using var running = host;
+        transport.Fault = (_, _) => new PublishError { Message = "message too large" }.AsPermanent();
+
+        store.Add(Entry("a"));
+        await recorder.SettleAsync(TimeSpan.FromMilliseconds(400));
+
+        await Assert.That(host.Logs.Entries.Any(entry => entry.EventId == 225 && entry.Message.Contains("park"))).IsTrue();
+        await Assert.That(host.Logs.Entries.Any(entry => entry.EventId == 219)).IsFalse();
+        await Assert.That(store.Parked).IsEmpty();
+    }
+
+    [Test]
+    public async Task Report_a_purge_the_store_refused()
+    {
+        var (host, _, _) = await StartRefusingAsync(new Recorder());
+        await using var running = host;
+        var dispatcher = host.Services.GetServices<Microsoft.Extensions.Hosting.IHostedService>().OfType<OutboxDispatcher>().Single();
+
+        await dispatcher.PurgeAsync(CancellationToken.None);
+
+        await Assert.That(host.Logs.Entries.Count(entry => entry.EventId == 225 && entry.Message.Contains("purge"))).IsEqualTo(1);
+    }
+
     private static OutboxEntry Entry(string id, string? key = null) => new()
     {
         Id = id,

@@ -58,7 +58,7 @@ internal sealed class OutboxDispatcher(
                 if (time.GetElapsedTime(lastPurge) > TimeSpan.FromMinutes(1))
                 {
                     lastPurge = time.GetTimestamp();
-                    await store.PurgeAsync(_options.RetainDispatchedFor, stoppingToken);
+                    await PurgeAsync(stoppingToken);
                 }
 
                 if (!worked)
@@ -74,6 +74,14 @@ internal sealed class OutboxDispatcher(
                 await DelayQuietlyAsync(stoppingToken);
             }
         }
+    }
+
+    // Removes what was dispatched long enough ago; a store that refuses is reported and tried again at the next round.
+    internal async Task PurgeAsync(CancellationToken cancellationToken)
+    {
+        var purged = await store.PurgeAsync(_options.RetainDispatchedFor, cancellationToken);
+        if (purged is Failure<int, Error>(var purgeError))
+            MessagingLogMessages.OutboxStoreFailed(_logger, "purge", "(dispatched)", purgeError.GetType().Name, purgeError.Message);
     }
 
     // Claims one batch and sends it; says whether there was anything to send.
@@ -143,18 +151,25 @@ internal sealed class OutboxDispatcher(
         Result<Unit, Error> settled;
         if (permanent)
         {
-            MessagingLogMessages.OutboxParked(_logger, entry.Id, attempts, failure.Cause().GetType().Name);
-            Count("parked");
             settled = await store.ParkAsync(entry.Id, claim.LeaseToken, failure, cancellationToken);
+            if (settled is Success<Unit, Error>)
+            {
+                MessagingLogMessages.OutboxParked(_logger, entry.Id, attempts, failure.Cause().GetType().Name);
+                Count("parked");
+            }
         }
         else
         {
             var delay = MessagingErrors.RetryAfterOf(failure) ?? _options.Backoff(attempts);
-            MessagingLogMessages.OutboxRescheduled(_logger, entry.Id, attempts, failure.Cause().GetType().Name, delay.TotalMilliseconds);
-            Count("rescheduled");
             settled = await store.RescheduleAsync(entry.Id, claim.LeaseToken, delay, failure, cancellationToken);
+            if (settled is Success<Unit, Error>)
+            {
+                MessagingLogMessages.OutboxRescheduled(_logger, entry.Id, attempts, failure.Cause().GetType().Name, delay.TotalMilliseconds);
+                Count("rescheduled");
+            }
         }
 
+        // A store that refused (a lost lease, a failed write) did not take the verdict: only the failure is reported, never a park or reschedule.
         if (settled is Failure<Unit, Error>(var storeError))
             MessagingLogMessages.OutboxStoreFailed(
                 _logger, permanent ? "park" : "reschedule", entry.Id, storeError.GetType().Name, storeError.Message);
@@ -211,23 +226,20 @@ internal sealed class DeadLetterReplayer(IDeadLetterTransport deadLetters, IMess
             return Result.Failure<ReplayReport, Error>(((Failure<IReadOnlyList<IDeadLetterLease>, Error>)received).Error);
 
         int replayed = 0, skipped = 0, failed = 0, duplicated = 0;
+
+        // The first lease that is not settled yet: whatever goes wrong, this one and every one after it are put back.
         var next = 0;
         try
         {
-            for (; next < leases.Count; next++)
+            while (next < leases.Count)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 var lease = leases[next];
-                if (cancellationToken.IsCancellationRequested)
-                {
-                    // Put back what was not looked at: a lease that is never settled would hide the dead letter until the broker's lock runs out.
-                    await TryReleaseAsync(lease);
-                    continue;
-                }
-
                 if (!matches(lease.Message))
                 {
                     await TryReleaseAsync(lease);
                     skipped++;
+                    next++;
                     continue;
                 }
 
@@ -244,25 +256,19 @@ internal sealed class DeadLetterReplayer(IDeadLetterTransport deadLetters, IMess
                         break;
                 }
 
-                if (options.Throttle > TimeSpan.Zero && next < leases.Count - 1)
-                {
-                    try
-                    {
-                        await Task.Delay(options.Throttle, cancellationToken);
-                    }
-                    catch (OperationCanceledException)
-                    {
-                        // The next iteration puts the remaining dead letters back.
-                    }
-                }
+                next++;
+                if (options.Throttle > TimeSpan.Zero && next < leases.Count)
+                    await Task.Delay(options.Throttle, cancellationToken);
             }
         }
         catch (Exception exception)
         {
-            // A throwing filter or a cancelled send must not strand the leases that were not settled yet.
+            // A throwing filter or a cancelled send or throttle must not strand the leases that were not settled yet, and a lease that was
+            // settled is never put back.
             for (var rest = next; rest < leases.Count; rest++)
                 await TryReleaseAsync(leases[rest]);
 
+            // Cancelling is an answer, not a report: what was replayed before stays replayed and everything else is back where it was.
             if (exception is OperationCanceledException)
                 throw;
 
@@ -304,6 +310,9 @@ internal sealed class DeadLetterReplayer(IDeadLetterTransport deadLetters, IMess
                 Body = original.Body,
                 Type = original.Type,
                 OrderingKey = original.OrderingKey,
+
+                // A replayed request keeps its route back: without it the handler would answer into nothing and dead-letter again.
+                ReplyTo = original.ReplyTo,
                 Headers = headers,
             },
             cancellationToken);
@@ -325,15 +334,23 @@ internal sealed class DeadLetterReplayer(IDeadLetterTransport deadLetters, IMess
         }
     }
 
-    private static async Task TryReleaseAsync(IDeadLetterLease lease)
+    private async Task TryReleaseAsync(IDeadLetterLease lease)
     {
+        // Cleanup runs even when the caller cancelled, so it ignores the caller's token.
+        string reason;
         try
         {
-            await lease.ReleaseAsync(CancellationToken.None);
+            if (await lease.ReleaseAsync(CancellationToken.None) is not Failure<Unit, Error>(var error))
+                return;
+
+            reason = error.GetType().Name;
         }
-        catch (Exception)
+        catch (Exception exception)
         {
-            // The broker's lock runs out and puts the dead letter back.
+            reason = exception.GetType().Name;
         }
+
+        // The broker's lock runs out and puts the dead letter back; until then it is hidden, which an operator should be able to see.
+        MessagingLogMessages.DeadLetterReleaseFailed(_logger, lease.Message.Delivery.MessageId, lease.Message.OriginalQueue, reason);
     }
 }

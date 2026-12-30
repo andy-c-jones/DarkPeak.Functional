@@ -1,3 +1,4 @@
+using DarkPeak.Functional.Messaging.InMemory;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace DarkPeak.Functional.Messaging.Tests;
@@ -137,7 +138,7 @@ public sealed class DeadLetterReplayShould
     }
 
     [Test]
-    public async Task Put_back_the_dead_letters_it_did_not_get_to_when_cancelled()
+    public async Task Stop_with_the_cancellation_and_put_every_dead_letter_back_when_cancelled_before_it_starts()
     {
         var recorder = new Recorder();
         var script = new Script<OrderPlaced> { Handle = (_, _, _) => Task.FromResult(Script<OrderPlaced>.Fail(new ValidationError { Message = "no" })) };
@@ -148,9 +149,130 @@ public sealed class DeadLetterReplayShould
 
         using var cancel = new CancellationTokenSource();
         await cancel.CancelAsync();
-        await host.Services.GetRequiredService<IDeadLetterReplayer>().ReplayAsync("orders", new ReplayOptions(), cancel.Token);
+        var caught = await CaughtAsync(() => host.Services.GetRequiredService<IDeadLetterReplayer>().ReplayAsync("orders", new ReplayOptions(), cancel.Token));
 
-        // Nothing was replayed, and nothing is stuck on a lease that nobody will settle.
+        // Cancelling is not a report of success: the caller is told, nothing was replayed and nothing is stuck on a lease nobody will settle.
+        await Assert.That(caught).IsAssignableTo<OperationCanceledException>();
         await Assert.That(host.Transport.DeadLetterCount("orders")).IsEqualTo(3);
+    }
+
+    [Test]
+    public async Task Put_back_only_the_dead_letters_it_did_not_replay_when_cancelled_while_throttled()
+    {
+        var recorder = new Recorder();
+        var script = new Script<OrderPlaced> { Handle = (_, _, _) => Task.FromResult(Script<OrderPlaced>.Fail(new ValidationError { Message = "no" })) };
+        await using var host = await StartAsync(script, recorder);
+        foreach (var id in new[] { "a", "b", "c" })
+            await host.Publisher.PublishAsync(new OrderPlaced(id));
+        await WaitForDeadLettersAsync(host, 3);
+        await recorder.WaitForAsync(3);
+
+        script.Handle = (_, _, _) => Task.FromResult(Script<OrderPlaced>.Ok);
+        using var cancel = new CancellationTokenSource();
+        var replay = host.Services.GetRequiredService<IDeadLetterReplayer>().ReplayAsync(
+            "orders", new ReplayOptions { Throttle = TimeSpan.FromMinutes(1) }, cancel.Token);
+        await recorder.WaitForAsync(4);
+        await cancel.CancelAsync();
+        var caught = await CaughtAsync(() => replay);
+        var events = await recorder.SettleAsync();
+
+        // The first was replayed and stays replayed: putting its lease back would bring the same dead letter back and send it twice.
+        await Assert.That(caught).IsAssignableTo<OperationCanceledException>();
+        await Assert.That(host.Transport.DeadLetterCount("orders")).IsEqualTo(2);
+        await Assert.That(events.Count).IsEqualTo(4);
+    }
+
+    [Test]
+    public async Task Keep_the_route_back_of_a_replayed_request()
+    {
+        var service = new PriceService
+        {
+            Answer = _ => Result.Failure<Price, Error>(new InternalError { Message = "the price database is down" }),
+        };
+        var recorder = new Recorder();
+        await using var host = await MessagingTestHost.StartAsync(
+            builder => builder
+                .MapPublisher<PriceQuery>("prices")
+                .AddRequester()
+                .AddDeadLetterReplay()
+                .AddRequestHandler<PriceQuery, Price, PriceHandler>(o => o with
+                {
+                    Queue = "prices",
+                    MaxDeliveryAttempts = 1,
+                    ShutdownGracePeriod = TimeSpan.FromSeconds(1),
+                }),
+            services => services.AddSingleton(service).AddSingleton(recorder));
+
+        var answer = await host.Services.GetRequiredService<IMessageRequester>()
+            .RequestAsync<PriceQuery, Price>(new PriceQuery("sku"), new RequestOptions { Timeout = TimeSpan.FromSeconds(5) });
+        var original = host.Transport.DeadLetters("prices").Single().Delivery.ReplyTo;
+
+        service.Answer = query => Result.Success<Price, Error>(new Price(query.Sku, 1m));
+        var report = await host.Services.GetRequiredService<IDeadLetterReplayer>().ReplayAsync("prices", new ReplayOptions());
+        await recorder.WaitForAsync(2);
+        await recorder.SettleAsync();
+
+        // The request is handled again and its answer is addressed to the requester: it was not dead-lettered as a request nobody can answer.
+        await Assert.That(answer).IsTypeOf<Failure<Price, Error>>();
+        await Assert.That(original).IsNotNull();
+        await Assert.That(report.GetValueOrThrow()).IsEqualTo(new ReplayReport(1, 1, 0, 0, 0));
+        await Assert.That(host.Transport.DeadLetterCount("prices")).IsEqualTo(0);
+    }
+
+    [Test]
+    public async Task Report_a_dead_letter_it_could_not_put_back()
+    {
+        var recorder = new Recorder();
+        await using var host = await MessagingTestHost.StartAsync(
+            builder =>
+            {
+                builder.Services.AddSingleton<IDeadLetterTransport>(sp => new ReleaseRefusingTransport(sp.GetRequiredService<InMemoryTransport>()));
+                builder
+                    .MapPublisher<OrderPlaced>("orders")
+                    .AddDeadLetterReplay()
+                    .AddConsumer<OrderPlaced, ScriptedHandler<OrderPlaced>>(o => o with { Queue = "orders", ShutdownGracePeriod = TimeSpan.FromSeconds(1) });
+            },
+            services => services.AddSingleton(Rejecting("a")).AddSingleton(recorder));
+        await host.Publisher.PublishAsync(new OrderPlaced("a"));
+        await WaitForDeadLettersAsync(host, 1);
+
+        var report = await host.Services.GetRequiredService<IDeadLetterReplayer>().ReplayAsync("orders", new ReplayOptions { Filter = _ => false });
+
+        await Assert.That(report.GetValueOrThrow()).IsEqualTo(new ReplayReport(1, 0, 1, 0, 0));
+        await Assert.That(host.Logs.Entries.Count(entry => entry.EventId == 229)).IsEqualTo(1);
+    }
+
+    private static async Task<Exception?> CaughtAsync(Func<Task> action)
+    {
+        try
+        {
+            await action();
+            return null;
+        }
+        catch (Exception exception)
+        {
+            return exception;
+        }
+    }
+
+    /// <summary>Hands out the dead letters of the in-memory transport, but its leases cannot be released.</summary>
+    private sealed class ReleaseRefusingTransport(InMemoryTransport inner) : IDeadLetterTransport
+    {
+        public Task<Result<IReadOnlyList<DeadLetteredMessage>, Error>> PeekDeadLettersAsync(string queue, int max, CancellationToken cancellationToken) =>
+            inner.PeekDeadLettersAsync(queue, max, cancellationToken);
+
+        public async Task<Result<IReadOnlyList<IDeadLetterLease>, Error>> ReceiveDeadLettersAsync(string queue, int max, CancellationToken cancellationToken) =>
+            (await inner.ReceiveDeadLettersAsync(queue, max, cancellationToken)).Map<IReadOnlyList<IDeadLetterLease>>(
+                leases => [.. leases.Select(lease => (IDeadLetterLease)new RefusingLease(lease))]);
+    }
+
+    private sealed class RefusingLease(IDeadLetterLease inner) : IDeadLetterLease
+    {
+        public DeadLetteredMessage Message => inner.Message;
+
+        public Task<Result<Unit, Error>> RemoveAsync(CancellationToken cancellationToken) => inner.RemoveAsync(cancellationToken);
+
+        public Task<Result<Unit, Error>> ReleaseAsync(CancellationToken cancellationToken) =>
+            Task.FromResult(Result.Failure<Unit, Error>(new ExternalServiceError { Message = "the lock was lost" }));
     }
 }

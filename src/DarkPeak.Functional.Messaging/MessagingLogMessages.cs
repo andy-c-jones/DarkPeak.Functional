@@ -105,4 +105,12 @@ internal static partial class MessagingLogMessages
     [LoggerMessage(EventId = 227, EventName = "OutboxDispatchFailed", Level = LogLevel.Error,
         Message = "The outbox dispatcher failed and will try again: {ErrorType}")]
     internal static partial void OutboxDispatchFailed(ILogger logger, Exception exception, string errorType);
+
+    [LoggerMessage(EventId = 228, EventName = "DeadLetterNotificationFailed", Level = LogLevel.Warning,
+        Message = "{MessageId} from {Queue} is dead-lettered, but the failure could not be sent to whoever waits for it ({ErrorType})")]
+    internal static partial void DeadLetterNotificationFailed(ILogger logger, string messageId, string queue, string errorType);
+
+    [LoggerMessage(EventId = 229, EventName = "DeadLetterReleaseFailed", Level = LogLevel.Warning,
+        Message = "Could not put back the dead letter {MessageId} of {Queue} ({ErrorType}); it stays hidden until the broker's lock on it runs out")]
+    internal static partial void DeadLetterReleaseFailed(ILogger logger, string messageId, string queue, string errorType);
 }
