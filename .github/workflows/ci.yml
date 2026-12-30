@@ -104,3 +104,96 @@ jobs:
         with:
           name: nupkg
           path: ./nupkg/*.nupkg
+
+  # The Azure Service Bus transport contract against the Service Bus emulator. The emulator is a Microsoft container that needs a SQL Server
+  # container beside it; the suite drains the queues it uses, so it only ever runs against this throwaway pair (EmulatorGuard refuses any other
+  # connection string). DARKPEAK_SERVICEBUS_CONNECTION_STRING is set in this job only: in the build job above the same suite is skipped.
+  servicebus-emulator:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      HUSKY: 0
+      SERVICEBUS_PROJECT: tests/DarkPeak.Functional.Messaging.AzureServiceBus.Tests
+      DARKPEAK_SERVICEBUS_CONNECTION_STRING: Endpoint=sb://localhost;SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 11.0.x
+
+      - name: Start the Service Bus emulator and its SQL Server
+        shell: bash
+        run: |
+          set -euo pipefail
+          sql_password="Aa1!$(openssl rand -hex 16)"
+          echo "::add-mask::$sql_password"
+
+          docker network create servicebus-net
+          docker run -d --name servicebus-sql --network servicebus-net --network-alias mssql \
+            -e ACCEPT_EULA=Y -e MSSQL_SA_PASSWORD="$sql_password" \
+            mcr.microsoft.com/mssql/server:2022-latest
+          docker run -d --name servicebus-emulator --network servicebus-net \
+            -p 127.0.0.1:5672:5672 -p 127.0.0.1:5300:5300 \
+            -v "$GITHUB_WORKSPACE/$SERVICEBUS_PROJECT/emulator/Config.json:/ServiceBus_Emulator/ConfigFiles/Config.json" \
+            -e ACCEPT_EULA=Y -e MSSQL_SA_PASSWORD="$sql_password" -e SQL_SERVER=mssql -e EMULATOR_HTTP_PORT=5300 \
+            mcr.microsoft.com/azure-messaging/servicebus-emulator:latest
+
+          for attempt in $(seq 1 120); do
+            if curl --silent --fail http://127.0.0.1:5300/health > /dev/null; then
+              echo "The emulator is healthy after $attempt attempts."
+              exit 0
+            fi
+            sleep 2
+          done
+
+          echo "The emulator did not become healthy."
+          docker logs servicebus-emulator || true
+          exit 1
+
+      - name: Run the transport contract against the emulator
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$GITHUB_WORKSPACE/TestResults/servicebus"
+          dotnet test --project "$SERVICEBUS_PROJECT" --configuration Release \
+            --report-trx --results-directory "$GITHUB_WORKSPACE/TestResults/servicebus" \
+            -- --no-ansi --treenode-filter "/*/*/ServiceBusTransportShould/*" 2>&1 | tee "$GITHUB_WORKSPACE/TestResults/servicebus/run.log"
+
+      # A skipped contract would look like a pass, so fail unless the emulator-backed cases really ran.
+      - name: Check that the contract ran and was not skipped
+        shell: bash
+        run: |
+          set -euo pipefail
+          log="$GITHUB_WORKSPACE/TestResults/servicebus/run.log"
+          total=$(grep -oP '^\s*total:\s*\K\d+' "$log" | tail -n 1 || true)
+          skipped=$(grep -oP '^\s*skipped:\s*\K\d+' "$log" | tail -n 1 || true)
+          failed=$(grep -oP '^\s*failed:\s*\K\d+' "$log" | tail -n 1 || true)
+          echo "total=$total skipped=$skipped failed=$failed"
+          test "${total:-0}" -gt 0
+          test "${skipped:-1}" -eq 0
+          test "${failed:-1}" -eq 0
+
+      - name: Show the emulator logs
+        if: failure()
+        shell: bash
+        run: |
+          docker logs servicebus-emulator || true
+          docker logs servicebus-sql | tail -n 50 || true
+
+      - name: Upload the emulator run
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: servicebus-emulator-run
+          path: TestResults/servicebus/
+
+      - name: Remove the containers
+        if: always()
+        shell: bash
+        run: |
+          docker rm -f servicebus-emulator servicebus-sql || true
+          docker network rm servicebus-net || true

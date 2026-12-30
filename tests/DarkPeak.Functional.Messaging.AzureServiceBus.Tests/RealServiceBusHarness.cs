@@ -4,7 +4,7 @@ using DarkPeak.Functional.Messaging.Contracts;
 namespace DarkPeak.Functional.Messaging.AzureServiceBus.Tests;
 
 /// <summary>
-/// The contract harness over a real namespace. Entities are pre-provisioned (the transport never creates one): <c>dpf-q-01</c> to <c>dpf-q-16</c>
+/// The contract harness over the Service Bus emulator (see <see cref="EmulatorGuard"/>: it refuses anything else). Entities are pre-provisioned (the transport never creates one): <c>dpf-q-01</c> to <c>dpf-q-16</c>
 /// are plain queues, <c>dpf-s-01</c> to <c>dpf-s-04</c> have sessions enabled, and <c>dpf-replies</c> is the session-enabled reply queue with a
 /// short default time to live. A test takes the next queue of its kind round-robin and the harness drains it (and its dead-letter queue) when the
 /// test ends, so a queue is clean when it comes round again. A message that is scheduled but not yet due when a test ends is the one thing a drain
@@ -27,6 +27,7 @@ internal sealed class RealServiceBusHarness : ITransportHarness
 
     public RealServiceBusHarness(string connectionString)
     {
+        EmulatorGuard.ThrowUnlessEmulator(connectionString);
         _client = new ServiceBusClient(connectionString);
         _transport = new ServiceBusTransport(
             _client,
