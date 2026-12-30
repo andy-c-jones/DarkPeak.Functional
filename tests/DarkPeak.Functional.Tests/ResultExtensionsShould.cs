@@ -35,6 +35,24 @@ public class ResultExtensionsShould
         await Assert.That(((InternalError)error).ExceptionType).IsEqualTo("InvalidOperationException");
     }
 
+    [Test]
+    public async Task Keep_the_stack_trace_of_a_caught_exception_in_the_metadata()
+    {
+        var sync = ResultExtensions.ToResult<int>(() => throw new InvalidOperationException("boom"));
+        var async = await ResultExtensions.ToResultAsync<int>(async () =>
+        {
+            await Task.Yield();
+            throw new InvalidOperationException("boom");
+        });
+
+        foreach (var result in new[] { sync, async })
+        {
+            var metadata = result.Match(_ => null, error => error.Metadata);
+            await Assert.That(metadata).IsNotNull();
+            await Assert.That((string)metadata!["StackTrace"]).Contains(nameof(Keep_the_stack_trace_of_a_caught_exception_in_the_metadata));
+        }
+    }
+
     // ToResultAsync
 
     [Test]

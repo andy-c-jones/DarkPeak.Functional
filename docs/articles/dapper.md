@@ -129,9 +129,44 @@ var result = await connection.ExecuteInTransactionAsync(
     isolationLevel: IsolationLevel.Serializable);
 ```
 
+## Cancellation
+
+Every query and execute method takes an optional `CancellationToken` as its last parameter and passes it to Dapper in a `CommandDefinition`, so the provider can stop a running command:
+
+```csharp
+var orders = await connection.QueryResultAsync<Order>(
+    "SELECT * FROM orders WHERE status = @Status",
+    new { Status = "pending" },
+    cancellationToken: cancellationToken);
+```
+
+Cancelling is not a database failure, so it does not become a `DatabaseError`: an `OperationCanceledException` thrown while the token is cancelled propagates to the caller, as it does for the resilience policies and the Mediator behaviors. Every other exception is still returned as a `DatabaseError`. That includes an `OperationCanceledException` thrown while the token is not cancelled, and an exception that a provider raises in its own type when a command is cancelled.
+
+`ExecuteInTransactionAsync` takes the token after the isolation level. The delegate does not receive it, so pass the same token to the calls inside:
+
+```csharp
+var result = await connection.ExecuteInTransactionAsync(async (conn, tx) =>
+{
+    var debit = await conn.ExecuteResultAsync(
+        "UPDATE accounts SET balance = balance - @Amount WHERE id = @Id",
+        new { Amount = 100m, Id = fromAccount }, transaction: tx, cancellationToken: cancellationToken);
+
+    return await debit.BindAsync(_ =>
+        conn.ExecuteResultAsync(
+            "UPDATE accounts SET balance = balance + @Amount WHERE id = @Id",
+            new { Amount = 100m, Id = toAccount }, transaction: tx, cancellationToken: cancellationToken));
+}, cancellationToken: cancellationToken);
+```
+
+- Cancelled before the transaction begins: the connection is not opened (if it was closed), the delegate does not run, and `OperationCanceledException` is thrown.
+- The delegate throws `OperationCanceledException` while the token is cancelled, or succeeds after the token is cancelled: the transaction is rolled back and `OperationCanceledException` is thrown.
+- The delegate returns a `Failure`: the transaction is rolled back and the failure is returned, whether or not the token is cancelled.
+
+The token is checked just before the commit and is not passed to the commit itself, so a commit that has started is never abandoned half way. The rollback is never cancelled.
+
 ## Error Handling
 
-All exceptions are wrapped into a single `DatabaseError` type that preserves provider-agnostic information from `DbException`:
+All exceptions except the caller's cancellation (see [Cancellation](#cancellation)) are wrapped into a single `DatabaseError` type that preserves provider-agnostic information from `DbException`:
 
 ```csharp
 var result = await connection.QueryResultAsync<Order>("SELECT * FROM orders");
@@ -198,6 +233,8 @@ var result = await Retry
 ```
 
 ## API Reference
+
+Every method takes an optional `CancellationToken cancellationToken = default` as its last parameter.
 
 | Method | Return Type | Description |
 |--------|-------------|-------------|

@@ -27,7 +27,8 @@ Error to response (`ToIResult`, and the status inside `ToProblemDetails`):
 | `ConflictError` | 409 |
 | `RateLimitError` | 429; the executing `IResult` sends a nonnegative `RetryAfter` hint rounded up to seconds as `Retry-After`. `ToProblemDetails` alone cannot set headers |
 | `ExternalServiceError` | 502 |
-| `InternalError` and any other `Error` (including `TimeoutError`, `BulkheadRejectedError`) | 500 |
+| `TimeoutError` | 504 |
+| `InternalError` and any other `Error` (including `BulkheadRejectedError`, `CircuitBreakerOpenError`) | 500 |
 
 ```csharp
 public static IEndpointRouteBuilder MapOrders(this IEndpointRouteBuilder routes)
@@ -80,7 +81,7 @@ public static IResult ToProblem(Error error) => error switch
 
 ## Gotchas
 
-- `ToIResult` maps `ExternalServiceError` to 502 (not 500), and `TimeoutError` / `BulkheadRejectedError` to 500. Map them yourself with a switch if you want 503 or 504.
+- `ToIResult` maps `ExternalServiceError` to 502 and `TimeoutError` to 504, but `BulkheadRejectedError` and `CircuitBreakerOpenError` to 500. Map them yourself with a switch if you want 503.
 - A plain `ToProblemDetails()` on a `ValidationError` does not carry the per-field `Errors`; use `ToValidationProblemDetails()` (or `ToIResult()`, which does).
 - `UnauthorizedError` returns a bare 401 with no problem body.
 - `Validation<T, ValidationError>.ToResult()` keeps only the first error. To report every field, fold the errors into one `ValidationError.Errors` dictionary as shown above.

@@ -17,6 +17,19 @@ namespace DarkPeak.Functional.Dapper;
 internal static class DatabaseExceptionMapper
 {
     /// <summary>
+    /// Whether <paramref name="ex"/> is the caller's own cancellation, which propagates instead of
+    /// becoming a <see cref="DatabaseError"/>.
+    /// </summary>
+    /// <param name="ex">The exception that was caught.</param>
+    /// <param name="cancellationToken">The caller's token.</param>
+    /// <returns>
+    /// <see langword="true"/> for an <see cref="OperationCanceledException"/> thrown while
+    /// <paramref name="cancellationToken"/> is cancelled.
+    /// </returns>
+    internal static bool IsCallerCancellation(Exception ex, CancellationToken cancellationToken) =>
+        ex is OperationCanceledException && cancellationToken.IsCancellationRequested;
+
+    /// <summary>
     /// Maps an exception to a <see cref="DatabaseError"/>.
     /// </summary>
     /// <param name="ex">The exception to wrap.</param>

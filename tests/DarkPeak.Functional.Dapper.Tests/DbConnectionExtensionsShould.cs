@@ -440,5 +440,18 @@ public class DbConnectionExtensionsShould(PostgresFixture fixture)
         await Assert.That(priceResult.GetValueOrThrow()).IsEqualTo(9.99m);
     }
 
+    // --- Cancellation ---
+
+    [Test]
+    public async Task Cancel_a_running_command_and_throw()
+    {
+        await using var conn = await fixture.OpenConnectionAsync();
+        using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(200));
+
+        // The outcome does not depend on timing: cancelled before or during pg_sleep, it throws.
+        await Assert.That(() => conn.ExecuteResultAsync("SELECT pg_sleep(30)", cancellationToken: cts.Token))
+            .Throws<OperationCanceledException>();
+    }
+
     private record ProductRow(int Id, string Name, decimal Price);
 }

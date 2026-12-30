@@ -95,6 +95,18 @@ public class ProblemDetailsExtensionsShould
     }
 
     [Test]
+    public async Task ToProblemDetails_maps_TimeoutError_to_504()
+    {
+        var error = new TimeoutError { Message = "Inventory call timed out", Timeout = TimeSpan.FromSeconds(5) };
+
+        var problemDetails = error.ToProblemDetails();
+
+        await Assert.That(problemDetails.Status).IsEqualTo(StatusCodes.Status504GatewayTimeout);
+        await Assert.That(problemDetails.Title).IsEqualTo("Gateway Timeout");
+        await Assert.That(problemDetails.Detail).IsEqualTo("Inventory call timed out");
+    }
+
+    [Test]
     public async Task ToProblemDetails_maps_InternalError_to_500()
     {
         var error = new InternalError { Message = "Unexpected failure", ExceptionType = "NullReferenceException" };
@@ -216,6 +228,21 @@ public class ProblemDetailsExtensionsShould
         await Assert.That(problemDetails.Errors.ContainsKey("Name")).IsTrue();
         await Assert.That(problemDetails.Errors["Name"].Length).IsEqualTo(2);
         await Assert.That(problemDetails.Errors.ContainsKey("Email")).IsTrue();
+    }
+
+    [Test]
+    public async Task ToValidationProblemDetails_does_not_let_the_problem_details_change_the_error()
+    {
+        var error = new ValidationError
+        {
+            Message = "Validation failed",
+            Errors = new Dictionary<string, string[]> { ["Name"] = ["Name is required"] }
+        };
+
+        var problemDetails = error.ToValidationProblemDetails();
+        problemDetails.Errors["Name"][0] = "changed";
+
+        await Assert.That(error.Errors!["Name"]).IsEquivalentTo(["Name is required"]);
     }
 
     [Test]

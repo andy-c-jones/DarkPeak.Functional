@@ -176,4 +176,4 @@ The built-in converters read nested values through the context, so they do not n
 
 ## Equality After a Round Trip
 
-Values made only of scalars, strings and nested functional types compare equal after a round trip. Records compare list and dictionary members by reference, so `Invalid.Errors`, `ValidationError.Errors`, `Error.Metadata` and EF `ConflictingEntries` hold equal contents but are not `==` to the originals. `Metadata` values read back as `JsonElement`.
+Values made only of scalars, strings and nested functional types compare equal after a round trip. Records compare list and dictionary members by reference, so `Invalid.Errors`, `ValidationError.Errors`, `Error.Metadata` and EF `ConflictingEntries` hold equal contents but are not `==` to the originals. `Metadata` and `Errors` are copied when an error is created, so this is true even of two errors created from the same dictionary. `Metadata` values read back as `JsonElement`.

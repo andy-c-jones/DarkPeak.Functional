@@ -1,6 +1,6 @@
 # Bulkhead
 
-The `Bulkhead` module provides concurrency limiting to prevent resource exhaustion. It integrates with `Result<T, TError>` — requests are queued when the limit is reached and rejected with `BulkheadRejectedError` when the queue is full.
+The `Bulkhead` module provides concurrency limiting to prevent resource exhaustion. It runs operations that return `Result<T, Error>` — requests are queued when the limit is reached and rejected with `BulkheadRejectedError` when the queue is full.
 
 ## Basic Usage
 
@@ -8,8 +8,8 @@ The `Bulkhead` module provides concurrency limiting to prevent resource exhausti
 var bulkhead = Bulkhead.WithMaxConcurrency(10)
     .WithMaxQueueSize(20);
 
-var result = await bulkhead.ExecuteAsync<Data, Error>(
-    async ct => await httpClient.GetResultAsync<Data>("/api/data", ct));
+var result = await bulkhead.ExecuteAsync(
+    ct => httpClient.GetResultAsync<Data>("/api/data", cancellationToken: ct));
 // Limits to 10 concurrent operations, queues up to 20 more
 ```
 
@@ -24,8 +24,8 @@ var bulkhead = Bulkhead
     .OnRejected(() =>
         logger.LogWarning("Request rejected - bulkhead capacity reached"));
 
-var result = await bulkhead.ExecuteAsync<Response, Error>(
-    async ct => await CallDownstreamServiceAsync(ct));
+var result = await bulkhead.ExecuteAsync(
+    ct => CallDownstreamServiceAsync(ct));
 ```
 
 ### Policy Options
@@ -57,7 +57,7 @@ When a request arrives:
 When capacity is exceeded, a `BulkheadRejectedError` is returned:
 
 ```csharp
-var result = await bulkhead.ExecuteAsync<Data, Error>(operation);
+var result = await bulkhead.ExecuteAsync(operation);
 
 result.TapError(error =>
 {
@@ -88,31 +88,36 @@ var bulkhead = Bulkhead.WithMaxConcurrency(5)
 
 var cts = new CancellationTokenSource();
 
-var result = await bulkhead.ExecuteAsync<Data, Error>(
+var result = await bulkhead.ExecuteAsync(
     async ct =>
     {
         await Task.Delay(1000, ct); // Will be cancelled if cts is cancelled
         return Result.Success<Data, Error>(data);
     },
     cts.Token);
-
-// If cancelled while queued, returns false without executing
 ```
+
+Caller cancellation is not a rejection. If the token is already cancelled, or is cancelled while the call waits in the queue, `ExecuteAsync` throws `OperationCanceledException` without running the operation. The queued call gives up its place, and no `OnRejected` callback, rejection log or `darkpeak.functional.bulkhead.rejections` measurement is produced. `BulkheadRejectedError` means only that the concurrency limit and the queue were full.
 
 ## Plain Value Overload
 
-For operations that don't already return `Result<T, TError>`:
+For operations that don't already return `Result<T, Error>`:
 
 ```csharp
 var bulkhead = Bulkhead.WithMaxConcurrency(3);
 
-var result = await bulkhead.ExecuteAsync<string, Error>(
-    async ct =>
-    {
-        // Returns plain value, wrapped in Result automatically
-        return await File.ReadAllTextAsync("data.json", ct);
-    });
+// The plain value is wrapped in Success automatically
+var result = await bulkhead.ExecuteAsync(ct => File.ReadAllTextAsync("data.json", ct));
 // Returns Success<string> or Failure with BulkheadRejectedError
+```
+
+## Error Type
+
+Operations must return `Result<T, Error>`, because the bulkhead adds its own `BulkheadRejectedError`. Widen an operation that returns a narrower error first. Passing it unchanged is a compile error, not an `InvalidCastException` when the bulkhead is full:
+
+```csharp
+// FindOrderAsync returns Task<Result<Order, NotFoundError>>
+Result<Order, Error> order = await bulkhead.ExecuteAsync(ct => FindOrderAsync(id, ct).MapError(error => (Error)error));
 ```
 
 ## Real-World Example: Database Connection Pool
@@ -184,7 +189,7 @@ public class WeatherApiClient
         CancellationToken ct = default)
     {
         return await _bulkhead.ExecuteAsync(
-            ct => _httpClient.GetResultAsync<WeatherData>($"/api/weather?city={city}", ct),
+            ct => _httpClient.GetResultAsync<WeatherData>($"/api/weather?city={city}", cancellationToken: ct),
             ct);
     }
 }
@@ -204,7 +209,7 @@ var retry = Retry.WithMaxAttempts(3)
 
 var result = await retry.ExecuteAsync(ct =>
     bulkhead.ExecuteAsync(
-        ct => httpClient.GetResultAsync<Data>("/api/data", ct),
+        ct => httpClient.GetResultAsync<Data>("/api/data", cancellationToken: ct),
         ct));
 ```
 
@@ -279,19 +284,17 @@ var apiBulkhead = Bulkhead.WithMaxConcurrency(10)
 ### Handle Rejections Gracefully
 
 ```csharp
-var result = await bulkhead.ExecuteAsync<Data, Error>(operation);
+var result = await bulkhead.ExecuteAsync(operation);
 
-result.Match(
-    success: data => ProcessData(data),
+var data = result.Match(
+    success: data => data,
     failure: error =>
     {
         if (error is BulkheadRejectedError)
-        {
-            // Return cached data or default value
             logger.LogWarning("Using cached data due to bulkhead rejection");
-            return GetCachedData();
-        }
-        // Handle other errors...
+
+        // Return cached data for rejections and other errors
+        return GetCachedData();
     });
 ```
 

@@ -12,7 +12,7 @@ public class BulkheadPolicyShould
     {
         var bulkhead = Bulkhead.WithMaxConcurrency(3);
 
-        var result = await bulkhead.ExecuteAsync<int, Error>(
+        var result = await bulkhead.ExecuteAsync<int>(
             async ct =>
             {
                 await Task.Delay(10, ct);
@@ -35,7 +35,7 @@ public class BulkheadPolicyShould
 
         for (var i = 0; i < 5; i++)
         {
-            var task = bulkhead.ExecuteAsync<int, Error>(async ct =>
+            var task = bulkhead.ExecuteAsync<int>(async ct =>
             {
                 var current = Interlocked.Increment(ref executing);
                 maxConcurrent = Math.Max(maxConcurrent, current);
@@ -66,7 +66,7 @@ public class BulkheadPolicyShould
         // Fill the bulkhead
         for (var i = 0; i < 2; i++)
         {
-            tasks.Add(bulkhead.ExecuteAsync<int, Error>(async ct =>
+            tasks.Add(bulkhead.ExecuteAsync<int>(async ct =>
             {
                 Interlocked.Increment(ref executing);
                 started.Release(); // Signal that this task has started
@@ -81,7 +81,7 @@ public class BulkheadPolicyShould
         await started.WaitAsync();
 
         // This should be rejected
-        var result = await bulkhead.ExecuteAsync<int, Error>(
+        var result = await bulkhead.ExecuteAsync<int>(
             async ct =>
             {
                 await Task.CompletedTask;
@@ -107,7 +107,7 @@ public class BulkheadPolicyShould
         for (var i = 0; i < 5; i++)
         {
             var index = i;
-            tasks.Add(bulkhead.ExecuteAsync<int, Error>(async ct =>
+            tasks.Add(bulkhead.ExecuteAsync<int>(async ct =>
             {
                 await Task.Delay(50, ct);
                 return Result.Success<int, Error>(index);
@@ -129,7 +129,7 @@ public class BulkheadPolicyShould
     {
         var bulkhead = Bulkhead.WithMaxConcurrency(3);
 
-        var result = await bulkhead.ExecuteAsync<int, Error>(
+        var result = await bulkhead.ExecuteAsync<int>(
             async ct =>
             {
                 await Task.Delay(10, ct);
@@ -148,7 +148,7 @@ public class BulkheadPolicyShould
 
         var started = new SemaphoreSlim(0, 1);
 
-        var task1 = bulkhead.ExecuteAsync<int, Error>(async ct =>
+        var task1 = bulkhead.ExecuteAsync<int>(async ct =>
         {
             started.Release(); // Signal that this task has started
             await Task.Delay(500, ct);
@@ -158,7 +158,7 @@ public class BulkheadPolicyShould
         // Wait for task1 to actually start executing
         await started.WaitAsync();
 
-        var result2 = await bulkhead.ExecuteAsync<int, Error>(
+        var result2 = await bulkhead.ExecuteAsync<int>(
             async ct =>
             {
                 await Task.CompletedTask;
@@ -186,7 +186,7 @@ public class BulkheadPolicyShould
 
         var started = new SemaphoreSlim(0, 1);
 
-        var task1 = bulkhead.ExecuteAsync<int, Error>(async ct =>
+        var task1 = bulkhead.ExecuteAsync<int>(async ct =>
         {
             started.Release(); // Signal that this task has started
             await Task.Delay(100, ct);
@@ -196,7 +196,7 @@ public class BulkheadPolicyShould
         // Wait for task1 to actually start executing
         await started.WaitAsync();
 
-        var result2 = await bulkhead.ExecuteAsync<int, Error>(
+        var result2 = await bulkhead.ExecuteAsync<int>(
             async ct =>
             {
                 await Task.CompletedTask;
@@ -221,7 +221,7 @@ public class BulkheadPolicyShould
         var started = new SemaphoreSlim(0, 1);
         var release = new TaskCompletionSource();
 
-        var task1 = bulkhead.ExecuteAsync<int, Error>(async _ =>
+        var task1 = bulkhead.ExecuteAsync<int>(async _ =>
         {
             started.Release();
             await release.Task;
@@ -230,7 +230,7 @@ public class BulkheadPolicyShould
 
         await started.WaitAsync();
 
-        var result2 = await bulkhead.ExecuteAsync<int, Error>(
+        var result2 = await bulkhead.ExecuteAsync<int>(
             _ => Task.FromResult(Result.Success<int, Error>(2)));
 
         release.SetResult();
@@ -279,14 +279,14 @@ public class BulkheadPolicyShould
         var started = new SemaphoreSlim(0, 2);
 
         // Fill bulkhead and queue
-        var task1 = bulkhead.ExecuteAsync<int, Error>(async ct =>
+        var task1 = bulkhead.ExecuteAsync<int>(async ct =>
         {
             started.Release(); // Signal that this task has started
             await Task.Delay(500, ct);
             return Result.Success<int, Error>(1);
         });
 
-        var task2 = bulkhead.ExecuteAsync<int, Error>(async ct =>
+        var task2 = bulkhead.ExecuteAsync<int>(async ct =>
         {
             started.Release(); // Signal that this task has started
             await Task.Delay(500, ct);
@@ -298,7 +298,7 @@ public class BulkheadPolicyShould
         await started.WaitAsync();
 
         // Now start task3 which should be queued (won't execute until task1 or task2 completes)
-        var task3 = bulkhead.ExecuteAsync<int, Error>(async ct =>
+        var task3 = bulkhead.ExecuteAsync<int>(async ct =>
         {
             await Task.Delay(500, ct);
             return Result.Success<int, Error>(3);
@@ -307,7 +307,7 @@ public class BulkheadPolicyShould
         // Give task3 a moment to be queued
         await Task.Yield();
 
-        var result4 = await bulkhead.ExecuteAsync<int, Error>(
+        var result4 = await bulkhead.ExecuteAsync<int>(
             async ct =>
             {
                 await Task.CompletedTask;
@@ -338,7 +338,7 @@ public class BulkheadPolicyShould
 
         await Assert.That(async () =>
         {
-            await bulkhead.ExecuteAsync<int, Error>(
+            await bulkhead.ExecuteAsync<int>(
                 async ct =>
                 {
                     await Task.Delay(5000, ct);
@@ -346,6 +346,64 @@ public class BulkheadPolicyShould
                 },
                 cts.Token);
         }).Throws<OperationCanceledException>();
+    }
+
+    [Test]
+    public async Task Throw_when_the_caller_cancels_while_queued_without_rejecting()
+    {
+        var rejections = 0;
+        var bulkhead = Bulkhead.WithMaxConcurrency(1)
+            .WithMaxQueueSize(1)
+            .OnRejected(() => rejections++);
+
+        var started = new TaskCompletionSource();
+        var release = new TaskCompletionSource();
+        var first = bulkhead.ExecuteAsync<int>(async _ =>
+        {
+            started.SetResult();
+            await release.Task;
+            return 1;
+        });
+        await started.Task;
+
+        using var cts = new CancellationTokenSource();
+        var queuedRan = false;
+        var queued = bulkhead.ExecuteAsync<int>(_ =>
+        {
+            queuedRan = true;
+            return Task.FromResult(2);
+        }, cts.Token);
+
+        await cts.CancelAsync();
+
+        await Assert.That(async () => await queued).Throws<OperationCanceledException>();
+        await Assert.That(queuedRan).IsFalse();
+        await Assert.That(rejections).IsEqualTo(0);
+
+        release.SetResult();
+        await first;
+
+        var next = await bulkhead.ExecuteAsync<int>(_ => Task.FromResult(3));
+        await Assert.That(next.GetValueOrThrow()).IsEqualTo(3);
+    }
+
+    [Test]
+    public async Task Throw_without_running_or_rejecting_when_the_token_is_already_cancelled()
+    {
+        var rejections = 0;
+        var ran = false;
+        var bulkhead = Bulkhead.WithMaxConcurrency(1)
+            .WithMaxQueueSize(0)
+            .OnRejected(() => rejections++);
+
+        await Assert.That(async () => await bulkhead.ExecuteAsync<int>(_ =>
+        {
+            ran = true;
+            return Task.FromResult(1);
+        }, new CancellationToken(canceled: true))).Throws<OperationCanceledException>();
+
+        await Assert.That(ran).IsFalse();
+        await Assert.That(rejections).IsEqualTo(0);
     }
 
     #endregion
@@ -371,7 +429,7 @@ public class BulkheadPolicyShould
             var index = i;
             tasks.Add(Task.Run(async () =>
             {
-                var result = await bulkhead.ExecuteAsync<int, Error>(async ct =>
+                var result = await bulkhead.ExecuteAsync<int>(async ct =>
                 {
                     await Task.Delay(50, ct);
                     Interlocked.Increment(ref successCount);

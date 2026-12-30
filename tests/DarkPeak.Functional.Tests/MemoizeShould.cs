@@ -1,3 +1,5 @@
+using TUnit.Assertions.Enums;
+
 namespace DarkPeak.Functional.Tests;
 
 public class MemoizeShould
@@ -627,6 +629,73 @@ public class MemoizeShould
         await memoized("test");
 
         await Assert.That(provider.LastSetAsyncExpiration).IsEqualTo(expiration);
+    }
+
+    [Test]
+    public async Task MemoizeAsync_WithProvider_RunsTheFunctionOnceForConcurrentMisses()
+    {
+        var provider = new FakeCacheProvider<string, int>();
+        var calls = 0;
+        var gate = new TaskCompletionSource<int>();
+        var events = new List<CacheEventKind>();
+        var memoized = Memoize.FuncAsync<string, int>(
+            key =>
+            {
+                calls++;
+                return key == "slow" ? gate.Task : Task.FromResult(key.Length);
+            },
+            opts => opts.WithCacheProvider(provider).OnCacheEvent(e => events.Add(e.Kind)));
+
+        var first = memoized("slow");
+        var second = memoized("slow");
+        var otherKey = await memoized("ab");
+        gate.SetResult(7);
+
+        await Assert.That(await first).IsEqualTo(7);
+        await Assert.That(await second).IsEqualTo(7);
+        await Assert.That(otherKey).IsEqualTo(2);
+        await Assert.That(calls).IsEqualTo(2);
+        await Assert.That(provider.AsyncGetCount).IsEqualTo(2);
+        await Assert.That(provider.AsyncSetCount).IsEqualTo(2);
+        await Assert.That(events).IsEquivalentTo(
+            [CacheEventKind.Miss, CacheEventKind.MemoryHit, CacheEventKind.Miss], CollectionOrdering.Matching);
+    }
+
+    [Test]
+    public async Task MemoizeAsync_WithProvider_SharesAnExceptionWithJoinedCallsWithoutCachingIt()
+    {
+        var provider = new FakeCacheProvider<string, int>();
+        var calls = 0;
+        var gate = new TaskCompletionSource<int>();
+        var memoized = Memoize.FuncAsync<string, int>(
+            _ => ++calls == 1 ? gate.Task : Task.FromResult(9),
+            opts => opts.WithMaxSize(10).WithCacheProvider(provider));
+
+        var first = memoized("k");
+        var second = memoized("k");
+        gate.SetException(new InvalidOperationException("boom"));
+
+        await Assert.That(async () => await first).Throws<InvalidOperationException>();
+        await Assert.That(async () => await second).Throws<InvalidOperationException>();
+        await Assert.That(await memoized("k")).IsEqualTo(9);
+        await Assert.That(calls).IsEqualTo(2);
+        await Assert.That(provider.AsyncSetCount).IsEqualTo(1);
+    }
+
+    [Test]
+    public async Task MemoizeResultAsync_WithProvider_UsesTheAsyncProviderMethods()
+    {
+        var provider = new FakeCacheProvider<string, int>();
+        var memoized = MemoizeResult.FuncAsync<string, int, Error>(
+            key => Task.FromResult(Result.Success<int, Error>(key.Length)),
+            opts => opts.WithCacheProvider(provider));
+
+        await memoized("hello");
+        await memoized("hello");
+
+        await Assert.That(provider.AsyncGetCount).IsEqualTo(2);
+        await Assert.That(provider.AsyncSetCount).IsEqualTo(1);
+        await Assert.That(provider.GetCount + provider.SetCount).IsEqualTo(0);
     }
 
     // --- Two-arg with provider ---

@@ -43,7 +43,19 @@ public abstract record Error
     /// <summary>
     /// Gets or sets optional metadata for additional error information.
     /// </summary>
-    public Dictionary<string, object>? Metadata { get; init; }
+    /// <remarks>
+    /// The error keeps its own read-only copy of the dictionary it is given, so changing that dictionary afterwards
+    /// does not change the error, and the dictionary a reader gets back cannot be changed. The copy is shallow:
+    /// the values are not cloned, so store values that do not change, such as strings, numbers and records.
+    /// Values read back from JSON are <see cref="JsonElement"/>.
+    /// </remarks>
+    public IReadOnlyDictionary<string, object>? Metadata
+    {
+        get => _metadata;
+        init => _metadata = ErrorDictionaries.Metadata(value);
+    }
+
+    private readonly IReadOnlyDictionary<string, object>? _metadata;
 }
 
 /// <summary>
@@ -52,9 +64,20 @@ public abstract record Error
 public sealed record ValidationError : Error
 {
     /// <summary>
-    /// Gets or sets field-specific validation errors.
+    /// Gets or sets field-specific validation errors, keyed by field name.
     /// </summary>
-    public Dictionary<string, string[]>? Errors { get; init; }
+    /// <remarks>
+    /// The error keeps its own read-only copy of the dictionary and of each field's messages, so changing the
+    /// dictionary or arrays it was given does not change the error. Every read of a field returns a new copy of
+    /// its messages, so changing an array that was read does not change the error either.
+    /// </remarks>
+    public IReadOnlyDictionary<string, string[]>? Errors
+    {
+        get => _errors;
+        init => _errors = ErrorDictionaries.FieldErrors(value);
+    }
+
+    private readonly IReadOnlyDictionary<string, string[]>? _errors;
 }
 
 /// <summary>

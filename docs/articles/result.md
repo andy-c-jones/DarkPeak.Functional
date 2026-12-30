@@ -24,11 +24,11 @@ public abstract record Error
 {
     public required string Message { get; init; }
     public string? Code { get; init; }
-    public Dictionary<string, object>? Metadata { get; init; }
+    public IReadOnlyDictionary<string, object>? Metadata { get; init; }
 }
 
 // Built-in subtypes
-public sealed record ValidationError : Error { ... }
+public sealed record ValidationError : Error { ... } // Errors: IReadOnlyDictionary<string, string[]>?
 public sealed record NotFoundError : Error { ... }
 public sealed record UnauthorizedError : Error { ... }
 public sealed record ForbiddenError : Error { ... }

@@ -73,6 +73,7 @@ Errors are automatically mapped to HTTP status codes based on their type:
 | `ConflictError` | 409 Conflict | Conflict |
 | `RateLimitError` | 429 Too Many Requests | Too Many Requests |
 | `ExternalServiceError` | 502 Bad Gateway | Bad Gateway |
+| `TimeoutError` | 504 Gateway Timeout | Gateway Timeout |
 | `InternalError` | 500 Internal Server Error | Internal Server Error |
 | Any other `Error` | 500 Internal Server Error | Internal Server Error |
 

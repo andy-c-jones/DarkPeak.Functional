@@ -143,7 +143,7 @@ When you have **independent** operations that can run at the same time, prefer t
 
 | Need | Use | Runs |
 |---|---|---|
-| Combine 2-8 independent `Task<Result>` | `Join` | Concurrent (`Task.WhenAll`) |
+| Combine 2-8 independent `Task<Result>` | `Join` | Concurrent; returns the first failure without waiting for the rest |
 | Combine 2-8 independent `Task<Option>` | `Join` | Concurrent (`Task.WhenAll`) |
 | Combine 2-8 independent `Task<Validation>` | `Join` / `ZipWithAsync` | Concurrent (`Task.WhenAll`) |
 | Await a collection of `Task<Result>` | `SequenceParallel` / `TraverseParallel` | Concurrent (`Task.WhenAll`) |
