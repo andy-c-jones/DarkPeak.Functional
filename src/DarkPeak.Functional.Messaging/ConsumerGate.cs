@@ -18,8 +18,10 @@ internal sealed class ConsumerGate(string name, string queue, TimeProvider time,
     private IConsumerHandle? _handle;
     private bool _manual;
     private bool _lineStopped;
+    private bool _detached;
 
     // What the handle was last told, once the handle accepted it; null when that is not known (nothing was sent yet, or a cancelled call may or may not have arrived).
+    // Read and written under the state lock, because the delivery gate depends on it.
     private bool? _paused = false;
     private DateTimeOffset _circuitUntil;
     private ITimer? _timer;
@@ -27,8 +29,27 @@ internal sealed class ConsumerGate(string name, string queue, TimeProvider time,
 
     internal void Attach(IConsumerHandle handle)
     {
-        _handle = handle;
+        lock (_state)
+        {
+            _handle = handle;
+            _detached = false;
+        }
+
         _ = ApplyAsync(CancellationToken.None);
+    }
+
+    /// <summary>
+    /// Called when the consumer starts to stop: no timer or wish acts on the handle any more, because the handle is about to be stopped and
+    /// disposed. A pause or resume asked for afterwards fails.
+    /// </summary>
+    internal void Detach()
+    {
+        lock (_state)
+        {
+            _detached = true;
+            _timer?.Dispose();
+            _timer = null;
+        }
     }
 
     /// <summary>
@@ -63,9 +84,11 @@ internal sealed class ConsumerGate(string name, string queue, TimeProvider time,
                     // The operator is told it failed, so the wish does not stay behind to be carried out later by itself.
                     var now = time.GetUtcNow();
                     lock (_state)
+                    {
                         (_manual, _lineStopped) = (wasManual, wasLineStopped);
+                        UpdateGate(now);
+                    }
 
-                    Sync(now);
                     Rearm(now);
                 }
             }
@@ -78,11 +101,13 @@ internal sealed class ConsumerGate(string name, string queue, TimeProvider time,
 
     internal void PauseForCircuit(TimeSpan duration)
     {
-        var until = time.GetUtcNow() + duration;
+        var now = time.GetUtcNow();
         lock (_state)
         {
-            if (until > _circuitUntil)
-                _circuitUntil = until;
+            if (now + duration > _circuitUntil)
+                _circuitUntil = now + duration;
+
+            UpdateGate(now);
         }
 
         _ = Task.Run(() => ApplyAsync(CancellationToken.None));
@@ -93,7 +118,7 @@ internal sealed class ConsumerGate(string name, string queue, TimeProvider time,
         lock (_state)
         {
             _lineStopped = true;
-            _reopened = Closed(_reopened);
+            UpdateGate(time.GetUtcNow());
         }
 
         _ = Task.Run(() => ApplyAsync(CancellationToken.None));
@@ -134,12 +159,26 @@ internal sealed class ConsumerGate(string name, string queue, TimeProvider time,
 
     // Called with the mutex held. The handle is told only what it does not already know, and what it was told is remembered only once it
     // accepted it, so a failed call leaves the gate wanting a state it is not in, and the next call (or the retry timer) sends it again.
+    // The deliveries waiting at the runtime are let go only once the handle is known to be running, never while a resume is still in
+    // progress or after it failed.
     private async Task<Result<Unit, Error>> ApplyLockedAsync(CancellationToken cancellationToken)
     {
-        var (wanted, reason) = Sync(time.GetUtcNow());
+        bool wanted;
+        string reason;
+        IConsumerHandle? handle;
+        bool detached;
+        lock (_state)
+        {
+            (wanted, reason) = UpdateGate(time.GetUtcNow());
+            (handle, detached) = (_handle, _detached);
+        }
+
         try
         {
-            if (_handle is not { } handle || _paused == wanted)
+            if (detached)
+                return Result.Failure<Unit, Error>(new ExternalServiceError { Message = $"Consumer {name} is stopping.", Code = "CONSUMER_STOPPED" });
+
+            if (handle is null || Paused() == wanted)
                 return Result.Success<Unit, Error>(Unit.Value);
 
             try
@@ -152,11 +191,14 @@ internal sealed class ConsumerGate(string name, string queue, TimeProvider time,
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
                 // The call may or may not have arrived, so what the handle does is unknown: the next call is sent whatever it wants.
-                _paused = null;
+                SetPaused(null);
                 throw;
             }
             catch (Exception exception)
             {
+                if (IsDetached())
+                    return Result.Failure<Unit, Error>(new ExternalServiceError { Message = $"Consumer {name} is stopping.", Code = "CONSUMER_STOPPED" });
+
                 MessagingLogMessages.ControlFailed(logger, exception, name);
                 return Result.Failure<Unit, Error>(new ExternalServiceError
                 {
@@ -165,7 +207,10 @@ internal sealed class ConsumerGate(string name, string queue, TimeProvider time,
                 });
             }
 
-            _paused = wanted;
+            SetPaused(wanted);
+            lock (_state)
+                UpdateGate(time.GetUtcNow());
+
             if (wanted)
             {
                 MessagingTelemetry.ConsumerPauses.Add(1, new KeyValuePair<string, object?>(MessagingTelemetry.PauseReasonTag, reason));
@@ -184,36 +229,54 @@ internal sealed class ConsumerGate(string name, string queue, TimeProvider time,
         }
     }
 
-    // Decides what the gate wants now and opens or closes it for the deliveries waiting at the runtime.
-    private (bool Paused, string Reason) Sync(DateTimeOffset now)
+    private bool? Paused()
     {
         lock (_state)
-        {
-            var wanted = Wanted(now);
-            _reopened = wanted.Paused ? Closed(_reopened) : Reopen(_reopened);
-            return wanted;
-        }
+            return _paused;
+    }
+
+    private void SetPaused(bool? paused)
+    {
+        lock (_state)
+            _paused = paused;
+    }
+
+    private bool IsDetached()
+    {
+        lock (_state)
+            return _detached;
+    }
+
+    // Decides what the gate wants now and opens or closes it for the deliveries waiting at the runtime. It is open when nothing wants a
+    // pause and the handle is known to be running (or there is no handle to run). Called with the state lock held.
+    private (bool Paused, string Reason) UpdateGate(DateTimeOffset now)
+    {
+        var wanted = Wanted(now);
+        var open = !wanted.Paused && (_handle is null || _paused == false);
+        _reopened = open ? Reopen(_reopened) : Closed(_reopened);
+        return wanted;
     }
 
     // Called with the state lock held.
     private (bool Paused, string Reason) Wanted(DateTimeOffset now) =>
         (_manual || _lineStopped || _circuitUntil > now, _manual ? "manual" : _lineStopped ? "dead_letter" : "circuit");
 
-    // Called with the mutex held: one timer, for whichever comes first, the end of the circuit's pause or the retry of a call that failed.
+    // One timer, for whichever comes first, the end of the circuit's pause or the retry of a call that failed. A consumer that is stopping has none.
     private void Rearm(DateTimeOffset now)
     {
-        TimeSpan? due;
         lock (_state)
         {
-            due = _handle is not null && _paused != Wanted(now).Paused
+            _timer?.Dispose();
+            _timer = null;
+            if (_detached)
+                return;
+
+            TimeSpan? due = _handle is not null && _paused != Wanted(now).Paused
                 ? RetryAfterFailure
                 : _circuitUntil > now ? _circuitUntil - now : null;
+            if (due is { } wait)
+                _timer = time.CreateTimer(_ => _ = ApplyAsync(CancellationToken.None), null, wait, System.Threading.Timeout.InfiniteTimeSpan);
         }
-
-        _timer?.Dispose();
-        _timer = due is { } wait
-            ? time.CreateTimer(_ => _ = ApplyAsync(CancellationToken.None), null, wait, System.Threading.Timeout.InfiniteTimeSpan)
-            : null;
     }
 
     private static TaskCompletionSource Open()

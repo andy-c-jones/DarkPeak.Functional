@@ -229,6 +229,66 @@ public sealed class ConsumerGateShould
     }
 
     [Test]
+    public async Task Keep_deliveries_waiting_when_a_resume_is_refused_and_release_them_once_it_succeeds()
+    {
+        var (registry, gate, handle, _) = Setup();
+        await registry.PauseAsync("c");
+        var waiting = gate.WaitUntilOpenAsync(CancellationToken.None);
+        handle.FailNext(1);
+
+        var refused = await registry.ResumeAsync("c");
+
+        await Assert.That(refused.IsFailure).IsTrue();
+        await Assert.That(waiting.IsCompleted).IsFalse();
+        var resumed = await registry.ResumeAsync("c");
+        await waiting.WaitAsync(TimeSpan.FromSeconds(5));
+
+        await Assert.That(resumed.IsSuccess).IsTrue();
+    }
+
+    [Test]
+    public async Task Keep_deliveries_waiting_while_a_resume_is_in_progress_and_after_it_was_cancelled()
+    {
+        var (registry, gate, handle, _) = Setup();
+        await registry.PauseAsync("c");
+        var waiting = gate.WaitUntilOpenAsync(CancellationToken.None);
+        handle.Hang = true;
+        using var cancel = new CancellationTokenSource();
+
+        var resuming = registry.ResumeAsync("c", cancel.Token);
+        await EventuallyAsync(() => handle.Calls.Count(call => call == "resume") == 1);
+        var whileResuming = waiting.IsCompleted;
+        await cancel.CancelAsync();
+        await Assert.ThrowsAsync<OperationCanceledException>(async () => await resuming);
+
+        await Assert.That(whileResuming).IsFalse();
+        await Assert.That(waiting.IsCompleted).IsFalse();
+        handle.Hang = false;
+        await registry.ResumeAsync("c");
+        await waiting.WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    [Test]
+    public async Task Leave_no_timer_and_no_call_on_the_handle_once_the_consumer_is_stopping()
+    {
+        var (registry, gate, handle, time) = Setup();
+        gate.PauseForCircuit(TimeSpan.FromSeconds(30));
+        await EventuallyAsync(() => handle.Calls.Contains("pause"));
+        handle.FailNext(1);
+        time.Advance(TimeSpan.FromSeconds(30));
+        await EventuallyAsync(() => handle.Calls.Count(call => call == "resume") == 1);
+        await Assert.That(time.ActiveTimers).IsEqualTo(1);
+
+        gate.Detach();
+        time.Advance(TimeSpan.FromMinutes(5));
+        var late = await registry.PauseAsync("c");
+
+        await Assert.That(time.ActiveTimers).IsEqualTo(0);
+        await Assert.That(late is Failure<Unit, Error>(var error) && error.Code == "CONSUMER_STOPPED").IsTrue();
+        await Assert.That(handle.Calls).IsEquivalentTo(["pause", "resume"]);
+    }
+
+    [Test]
     public async Task Try_the_pause_for_a_circuit_again_when_the_transport_refuses_it()
     {
         var (_, gate, handle, time) = Setup();

@@ -266,6 +266,19 @@ public sealed class RabbitMqAdapterShould
     }
 
     [Test]
+    public async Task Report_a_broker_failure_to_the_pause_caller_and_not_show_the_consumer_as_paused()
+    {
+        await using var broker = new Broker();
+        await using var handle = await broker.StartAsync(Endpoint, (_, _) => Task.FromResult<Disposition>(new Acknowledge()));
+        broker.Receiver.BasicCancelAsync(Arg.Any<string>(), false, Arg.Any<CancellationToken>())
+            .Returns(Task.FromException(new IOException("channel gone")));
+
+        await Assert.That(async () => await handle.PauseAsync(CancellationToken.None).WaitAsync(Patience)).Throws<IOException>();
+
+        await Assert.That(handle.Status.State).IsNotEqualTo(ConsumerState.Paused);
+    }
+
+    [Test]
     public async Task Refuse_an_old_dead_letter_tag_after_channel_recovery()
     {
         await using var broker = new Broker();

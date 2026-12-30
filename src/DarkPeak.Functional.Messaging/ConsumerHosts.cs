@@ -116,6 +116,8 @@ internal abstract class ConsumerHost : BackgroundService
         {
         }
 
+        // From here on nothing may act on the handle: it is about to be stopped and disposed.
+        _gate.Detach();
         await handle.StopAsync(CancellationToken.None);
         if (abortInFlight.IsCancellationRequested)
             MessagingLogMessages.ShutdownGraceExceeded(Logger, Options.ConsumerName, Options.ShutdownGracePeriod.TotalMilliseconds);

@@ -117,10 +117,19 @@ internal sealed partial class RabbitMqConsumer(
                         _draining = false;
                     break;
                 case Control(var pause, var applied):
+                    var was = _paused;
                     _paused = pause;
-                    await ApplySubscriptionAsync();
+                    var failure = await ApplySubscriptionAsync();
+                    if (failure is not null)
+                        _paused = was;
+
                     UpdateStatus();
-                    applied.TrySetResult();
+                    // The caller is told when the broker refused, so a pause or resume that did not happen is not reported as done.
+                    if (failure is null)
+                        applied.TrySetResult();
+                    else
+                        applied.TrySetException(failure);
+
                     break;
                 case Lost(var fatal):
                     _faulted |= fatal;
@@ -157,12 +166,13 @@ internal sealed partial class RabbitMqConsumer(
         }
     }
 
-    private async Task ApplySubscriptionAsync()
+    // Null when the subscription is as wanted (or there is nothing to change); the exception when the broker refused or the channel is gone.
+    private async Task<Exception?> ApplySubscriptionAsync()
     {
         // Retain an ordered subscription: cancelling the single-active consumer while holding
         // deliveries promotes its standby, which could process later messages first.
         if (endpoint.Ordered || _disconnected || _stop.IsCancellationRequested)
-            return;
+            return null;
 
         try
         {
@@ -175,12 +185,15 @@ internal sealed partial class RabbitMqConsumer(
             {
                 await SubscribeAsync(_generation.Token);
             }
+
+            return null;
         }
         catch (Exception ex) when (RabbitMqTransport.BrokerFailure(ex, _generation.Token))
         {
             _disconnected = true;
             _faulted = connection.IsOpen;
             SubscriptionFailed(logger, ex.GetType().Name);
+            return ex;
         }
     }
 
