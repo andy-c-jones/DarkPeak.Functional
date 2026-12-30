@@ -92,7 +92,7 @@ var joined = name.Join(age, email);
 
 ## Async Join
 
-For `Task<Result<T, TError>>`, `Task<Option<T>>`, and `Task<Validation<T, TError>>`, async `Join` runs all tasks concurrently using `Task.WhenAll`. Arities 2 through 8 are supported:
+For `Task<Result<T, TError>>`, `Task<Option<T>>`, and `Task<Validation<T, TError>>`, async `Join` runs all tasks concurrently. Arities 2 through 8 are supported:
 
 ```csharp
 using DarkPeak.Functional.Extensions;
@@ -117,8 +117,29 @@ Higher-arity async join works the same way:
 
 ```csharp
 var result = await task1.Join(task2, task3, task4, task5);
-// All five tasks run concurrently via Task.WhenAll
+// All five tasks run concurrently
 ```
+
+### When a Result task fails
+
+The `Task<Result<T, TError>>` overloads fail fast in time as well as in value. As soon as one task completes with a `Failure`, `Join` returns that failure without waiting for the other tasks; if a task throws or is canceled first, `Join` throws its exception at once. Tasks that have already finished when you call `Join` are checked in argument order, so the first of them wins. After that, the first task to complete wins; if others complete before `Join` resumes, they follow it in argument order:
+
+```csharp
+var result = await FetchUserAsync(userId)            // still running
+    .Join(FetchOrdersAsync(userId));                 // fails after 10 ms
+// Failure(orders error) after 10 ms, while FetchUserAsync is still running
+```
+
+`Join` takes tasks that are already running and has no cancellation token, so it cannot stop the others: they keep running. If one of them throws later, `Join` observes the exception, so it does not raise `TaskScheduler.UnobservedTaskException`, but it does not report it to you. If they should stop, pass a token to the operations and cancel it when the join fails:
+
+```csharp
+using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+var result = await FetchUserAsync(userId, cts.Token)
+    .Join(FetchOrdersAsync(userId, cts.Token))
+    .TapError(_ => cts.Cancel());
+```
+
+The `Option` and `Validation` overloads still wait for every task: `Validation` must, to accumulate every error.
 
 ## Join vs ZipWith
 

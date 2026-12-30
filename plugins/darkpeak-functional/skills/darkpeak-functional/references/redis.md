@@ -72,7 +72,7 @@ public static class ProfileLookups
 - A missing, null or empty Redis value (and a JSON value that deserializes to null) is `None`.
 - `TKey` is turned into a string with `ToString()`; for custom key types override `ToString()` to produce a stable, unique string.
 - Values must round-trip through System.Text.Json; use `JsonSerializerDefaults.Web` or a custom `JsonSerializerOptions` through the constructor when needed.
-- `MemoizeResult.FuncAsync` reaches the provider through the synchronous `Get`/`Set`, so its Redis calls block the calling thread; `Memoize.FuncAsync` uses `GetAsync`/`SetAsync`.
+- The async memoized functions use `GetAsync`/`SetAsync` and run one computation per key at a time, so a cold key is loaded once per process, not once per concurrent request. The synchronous `Get`/`Set` serve only the synchronous `Func` overloads.
 - `ICacheProvider` methods take no `CancellationToken`.
 
 API index: `RedisCacheProvider`, `Get`, `GetAsync`, `Set`, `SetAsync`, `Remove`, `RemoveAsync`

@@ -68,7 +68,7 @@ var cached = Memoize.Func<string, ApiResponse>(
 
 ## Async Memoization
 
-Async functions get thundering-herd protection — concurrent calls for the same key share a single in-flight computation:
+Async functions get thundering-herd protection — concurrent calls for the same key share a single in-flight computation, with or without a cache provider:
 
 ```csharp
 var cachedFetch = Memoize.FuncAsync<string, ApiResponse>(
@@ -87,6 +87,8 @@ var cachedFetch = Memoize.FuncAsync<string, ApiResponse>(
     FetchFromApiAsync,
     opts => opts.WithExpiration(TimeSpan.FromSeconds(30)));
 ```
+
+Without a provider, the in-memory cache stores the in-flight `Task` itself, so a `Task` that faults stays cached and every later call for that key rethrows its exception (until the entry expires or is evicted). With a provider, the first call that misses reads the provider, runs the function and stores the value; calls for the same key that arrive meanwhile wait for it and receive its value, its exception or its cancellation. An exception or cancellation is not cached, so the next call runs the function again. No lock is held while the provider or the function is awaited, so calls for other keys are never delayed. `MemoizeResult.FuncAsync` shares in-flight calls the same way and never caches a failure.
 
 ## Distributed Cache Support
 
@@ -161,7 +163,7 @@ The handler receives a `CacheEvent` with the cache name and one of these kinds:
 
 | `CacheEventKind` | When it is raised |
 |------------------|-------------------|
-| `MemoryHit` | The in-memory cache answered the lookup |
+| `MemoryHit` | The in-memory cache answered the lookup, or the call waited for a computation of the same key that was already in flight |
 | `ProviderHit` | The in-memory cache missed and the external `ICacheProvider` answered, so the value was copied into memory |
 | `Miss` | Nothing had the value, so the function ran |
 | `Expiration` | An entry was dropped because it outlived `WithExpiration` (entries expire when they are next looked up) |
@@ -171,7 +173,7 @@ The handler receives a `CacheEvent` with the cache name and one of these kinds:
 - Handlers run on the calling thread **after** the cache has released its internal lock, so a handler can call back into the memoized function. An exception from a handler propagates to the caller, so keep handlers fast and safe.
 - Events carry the cache name and the kind only. Cache keys and values are never included, so they are safe to log and to use as metric tags.
 - A single lookup can raise more than one event: for example an expired entry raises `Expiration` followed by `Miss`, and a miss that fills a full cache raises `Miss` followed by `Eviction`.
-- `MemoizeResult` caches only successes, so a call whose function returns a failure raises `Miss` and is not stored; the next call raises `Miss` again and runs the function again.
+- `MemoizeResult` caches only successes, so a call whose function returns a failure raises `Miss` and is not stored; the next call raises `Miss` again and runs the function again. Calls that waited for that failed computation raise `MemoryHit` and receive the same failure.
 
 Memoized functions also feed the OpenTelemetry-compatible `darkpeak.functional.cache.requests` and `darkpeak.functional.cache.evictions` counters, tagged with the cache name when you set one. The overloads without a `configure` callback emit the same counters without a name, but have no options to attach a handler to. See [OpenTelemetry](telemetry.md#caches). To log the events, add `WithLogging(logger)` from the [Logging package](logging.md#logging-caches).
 
@@ -180,4 +182,4 @@ Memoized functions also feed the OpenTelemetry-compatible `darkpeak.functional.c
 All memoization is thread-safe:
 - Simple (no-options) variants use `ConcurrentDictionary`
 - Options-based variants use a `lock`-protected LRU cache
-- Async variants prevent thundering-herd via `Lazy<Task<T>>`
+- Async variants prevent thundering-herd: without a provider the cache stores a `Lazy<Task<T>>`; with a provider, and in `MemoizeResult.FuncAsync`, concurrent misses for one key wait for a single computation, with no lock held while it runs

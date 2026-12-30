@@ -10,9 +10,17 @@ DarkPeak.Functional 2.0 is a breaking release for .NET 11 and C# 15. C# 15 can n
 | Packages | Eight packages at 1.x | The same eight packages, versioned together on the 2.x line, plus the new `DarkPeak.Functional.Logging` and `DarkPeak.Functional.OpenTelemetry` |
 | `Option`, `Result`, `Validation`, `Either` | `abstract record` | `closed record`: switches over the cases are exhaustive, and other assemblies cannot add cases |
 | `Error` | Open base record | Unchanged: still open, so your own error types keep working |
+| `Error.Metadata`, `ValidationError.Errors` | Mutable `Dictionary<,>`, shared with the caller | `IReadOnlyDictionary<,>` holding the error's own copy (field messages are copied on every read); assign any dictionary when you create the error; use `with` to change it |
 | `OneOf<T1, ..., T8>` and `OneOf.First(...)` etc. | Shipped | Removed: declare a C# `union` in your own assembly |
 | `either.ToOneOf()` / `oneOf.ToEither()` | Shipped | Removed: every other Option, Result and Either conversion is unchanged |
 | `Map`, `Filter`, `Bind` on `IAsyncEnumerable<T>` with synchronous delegates | Aliases for `Select`, `Where`, `SelectMany` | Removed: call `Select`, `Where`, `SelectMany` |
+| `Timeout.Create()` | Entry point for timeout policies | Removed: call `TimeoutPolicy.Create()` |
+| `TimeoutPolicy`, `CircuitBreakerPolicy`, `BulkheadPolicy`, `ResiliencePolicy` builder methods | Generic over `TError`, cast their own errors at run time | `Result<T, Error>` only: a narrower error is a compile error, so widen it with `MapError` |
+| `TimeoutError` in `ToIResult` and `ToProblemDetails` | 500 Internal Server Error | 504 Gateway Timeout |
+| `HttpClientExtensions` without `JsonSerializerOptions` | `JsonSerializerOptions.Default` for reads and for `PostResultAsync` / `PutResultAsync` bodies (case-sensitive, PascalCase) | `JsonSerializerOptions.Web` everywhere (case-insensitive reads, camelCase bodies) |
+| Dapper query, execute and transaction methods | No `CancellationToken` | Optional `cancellationToken` last parameter; caller cancellation throws `OperationCanceledException` instead of returning a `DatabaseError` |
+| `Memoize.FuncAsync` with a cache provider, `MemoizeResult.FuncAsync` | Concurrent misses could each run the function; `MemoizeResult` called the provider's synchronous `Get` and `Set` | One computation per key at a time, shared by concurrent callers; `GetAsync` and `SetAsync` |
+| `Join` on `Task<Result<T, TError>>` | Waited for every task, then returned the first failure in argument order | Returns the first failure, or throws the first exception, as soon as it happens; the other tasks keep running |
 
 Everything else stays: `Match`, `MatchAsync`, LINQ support, `Unit`, pipelines, validation, resilience policies, caching and all integration packages.
 
@@ -255,6 +263,50 @@ Either<string, int> roundTrip = choice switch
 
 Compare real JSON fixtures before you replace a `OneOf` in a contract. In .NET 11, `System.Text.Json` serializes the active union value: `Label` holding `"hello"` becomes `"hello"`, and holding `42` becomes `42`, and those values deserialize back. Two object-shaped cases are ambiguous: deserializing `{"Address":"a@b.c"}` into `ContactPoint` throws `JsonException: JSON value type 'Object' is ambiguous for union type 'ContactPoint' because multiple case types can use this value type`. Classify such unions explicitly with `[JsonUnion(TypeClassifier = ...)]` and a `JsonTypeClassifier`, or keep a stable DTO at the boundary.
 
+## Error Metadata and Field Errors
+
+`Error.Metadata` is now `IReadOnlyDictionary<string, object>?` and `ValidationError.Errors` is now `IReadOnlyDictionary<string, string[]>?`. In 1.x both were `Dictionary` properties on otherwise immutable records. An error is a value that is shared freely (kept in a static field, logged, passed through a pipeline or to several handlers), so any holder could add, replace or remove entries and every other holder saw the change. Now that cannot compile.
+
+A read-only interface alone would still share the caller's dictionary, so each error also keeps its own copy, taken when the error is created:
+
+- Changing the dictionary you assigned, or one of its arrays, no longer changes the error.
+- The dictionaries you read back cannot be changed, even by casting them to `IDictionary<,>`.
+- Every read of a field's messages in `ValidationError.Errors` returns a new array, so writing into it does not change the error. That includes arrays reached through the indexer, `TryGetValue`, `Values` or enumeration, and the arrays that `ToValidationProblemDetails()` passes to ASP.NET Core.
+- The copy keeps the key comparer of a source `Dictionary`, such as `StringComparer.OrdinalIgnoreCase`.
+- The `Metadata` copy is shallow. Its values are not cloned, so store values that do not change, such as strings, numbers and records.
+
+Errors derived with `with` share the copy. Records still compare these properties by reference, so two errors created separately from the same dictionary instance, which were `==` in 1.x, are no longer equal.
+
+Creating an error does not change. A `Dictionary` initializer, `ToDictionary` and frozen or immutable dictionaries all assign:
+
+```csharp
+var error = new ValidationError
+{
+    Message = "Invalid order",
+    Errors = new Dictionary<string, string[]> { ["Quantity"] = ["must be positive"] },
+    Metadata = new Dictionary<string, object> { ["orderId"] = "o-1" },
+};
+```
+
+Code that changed an existing error no longer compiles (`CS0200` for the indexer, `CS1061` for `Add` or `Remove`). Create a new error with `with` instead:
+
+Before:
+
+```csharp
+error.Metadata!["attempt"] = 2;
+```
+
+After:
+
+```csharp
+var retried = error with
+{
+    Metadata = new Dictionary<string, object>(error.Metadata ?? new Dictionary<string, object>()) { ["attempt"] = 2 },
+};
+```
+
+Code that passed the property to an API taking `Dictionary<,>` or `IDictionary<,>` needs a copy, for example `error.Errors?.ToDictionary()`. ASP.NET Core's `Results.ValidationProblem` and `HttpValidationProblemDetails` accept the read-only dictionary as it is. JSON is unchanged: both properties serialize and deserialize as before, and `Metadata` values still read back as `JsonElement`. `UnrecognizedError.AdditionalProperties` stays a `Dictionary`, because `System.Text.Json` requires extension data to be mutable.
+
 ## Async Streams
 
 `Map`, `Filter` and `Bind` on `IAsyncEnumerable<T>` only forwarded to the .NET async LINQ operators. Call those operators directly:
@@ -278,6 +330,174 @@ var values = source
 ```
 
 These stay: `MapAsync`, `FilterAsync` and `BindAsync` (they take `Task`-returning delegates and a cancellation token), `Buffer` (it yields `IReadOnlyList<T>` batches, not arrays like `Chunk`), `Tap`, `Scan`, `Unfold`, `ForEachAsync`, `Choose`, `FirstOrNoneAsync` and the Option, Result and Validation stream operations.
+
+## Resilience Policies
+
+### `Timeout.Create()` becomes `TimeoutPolicy.Create()`
+
+The static `Timeout` class is removed. With implicit usings, which every SDK-style project enables by default, `Timeout` also names `System.Threading.Timeout`, so `Timeout.Create()` failed with `CS0104: 'Timeout' is an ambiguous reference` unless you added a `using` alias. The factory now lives on the policy type itself:
+
+Before:
+
+```csharp
+var deadline = Timeout.Create().WithTimeout(TimeSpan.FromSeconds(5));
+```
+
+After:
+
+```csharp
+var deadline = TimeoutPolicy.Create().WithTimeout(TimeSpan.FromSeconds(5));
+```
+
+Remove any `using Timeout = DarkPeak.Functional.Timeout;` alias you added to work around the clash.
+
+### Policies that add their own errors take `Result<T, Error>`
+
+`TimeoutPolicy`, `CircuitBreakerPolicy` and `BulkheadPolicy` now run operations that return `Result<T, Error>`, and return `Result<T, Error>`, like the new `RateLimitPolicy`. The `ResiliencePolicy` builder methods (`WithTimeout`, `WithRetry`, `WithRateLimit`, `WithCircuitBreaker` and `WithBulkhead`) are now extension methods on `ResiliencePolicyBuilder<Error>`, so `ResiliencePolicy.Create<Error>()` is the builder to use.
+
+In 1.x these policies accepted any `TError` and cast their own error (`TimeoutError`, `CircuitBreakerOpenError` or `BulkheadRejectedError`) to it. With a narrower error type, such as `Result<Order, NotFoundError>`, the code compiled and then threw `InvalidCastException` the first time the policy timed out, opened or rejected a call. In 2.0 the same code does not compile. `RetryPolicy` never creates an error, so it still accepts any `TError`.
+
+The composite had a second problem: `ResiliencePolicy<Error>.ExecuteAsync` accepted an operation returning `Result<Order, NotFoundError>` through its plain-value overload and returned it as a successful value, `Success(Failure(...))`, so the failure was lost. That call is now a compile error (`CS0619`) that tells you to widen the error.
+
+Widen a narrower error with `MapError`:
+
+Before:
+
+```csharp
+// FindOrderAsync returns Task<Result<Order, NotFoundError>>
+var order = await timeout.ExecuteAsync(ct => FindOrderAsync(id, ct));
+// 1.x: InvalidCastException when the timeout expires
+```
+
+After:
+
+```csharp
+Result<Order, Error> order = await timeout.ExecuteAsync(ct => FindOrderAsync(id, ct).MapError(error => (Error)error));
+```
+
+Drop the error type from explicit type arguments. The plain-value overloads now infer their type arguments, so you rarely need any:
+
+Before:
+
+```csharp
+var text = await timeout.ExecuteAsync<string, Error>(ct => File.ReadAllTextAsync("data.json", ct));
+```
+
+After:
+
+```csharp
+var text = await timeout.ExecuteAsync(ct => File.ReadAllTextAsync("data.json", ct));
+```
+
+The alternative, an overload taking a `Func<Error, TError>` to map the policy's own error into your error type, was rejected: it would double every `ExecuteAsync` overload and make you squeeze `TimeoutError` or `CircuitBreakerOpenError` (with its `RetryAfter`) into a domain error that cannot hold them. Widening keeps every error intact and matches `RateLimitPolicy`.
+
+### Cancelling a queued bulkhead call throws instead of rejecting
+
+In 1.x, cancelling the token of a call waiting in a bulkhead queue returned a `BulkheadRejectedError` failure, and it counted as a rejection: `OnRejected` ran, `WithLogging` logged `BulkheadRejected` and the `darkpeak.functional.bulkhead.rejections` counter went up, even though the queue was not full. A dashboard or alert on rejections therefore also counted clients that went away. In 2.0 caller cancellation propagates as `OperationCanceledException`, as it does from `TimeoutPolicy`, `RetryPolicy`, `RateLimitPolicy` and the Mediator exception handler, with no rejection callback, log or measurement. A token that is already cancelled when `ExecuteAsync` is called also throws, without running the operation, even if a slot is free.
+
+Before:
+
+```csharp
+var result = await bulkhead.ExecuteAsync(ct => LoadAsync(ct), cancelledWhileQueued);
+// 1.x: Failure(BulkheadRejectedError), OnRejected ran
+```
+
+After:
+
+```csharp
+var result = await bulkhead.ExecuteAsync(ct => LoadAsync(ct), cancelledWhileQueued);
+// 2.0: throws OperationCanceledException, OnRejected does not run
+```
+
+If you matched on `BulkheadRejectedError` to detect a client that went away, catch `OperationCanceledException` instead.
+
+### A half-open circuit breaker admits one probe at a time
+
+In 1.x, `HalfOpen` let every call through until one of them completed, so a burst of traffic arriving after the reset timeout hit a dependency that was still recovering, which is what the breaker exists to prevent. In 2.0 the first call after the reset timeout is the only one that runs. Calls that arrive while it is in progress are rejected at once with `CircuitBreakerOpenError`, with `RetryAfter` set to `null` because the probe's duration is unknown. The probe's success closes the circuit and its failure reopens it, as before. A probe that throws, that fails with an error `WithBreakWhen` ignores, or whose `WithBreakWhen` predicate throws, leaves the circuit half-open, and the next call becomes the probe.
+
+Only the probe decides the half-open outcome. In 1.x, a slow call admitted while the circuit was still closed could finish after it opened: a late success closed the circuit at once, and a late failure reopened it or counted towards the next threshold. In 2.0 the breaker records the period each call was admitted in, and a call that completes after the circuit has changed state is ignored. Its caller still receives its result, but it cannot close, reopen or count against the circuit.
+
+Callers that retry `CircuitBreakerOpenError` keep working. Give the operation a deadline and honour its token, because a probe that never completes keeps the circuit half-open and rejecting.
+
+## ASP.NET Integration
+
+### `TimeoutError` maps to 504 Gateway Timeout
+
+`ToIResult`, `ToCreatedResult`, `ToNoContentResult` and `ToProblemDetails` now map `TimeoutError` to `504 Gateway Timeout` with the title `Gateway Timeout`. In 1.x it fell through to `500 Internal Server Error`, so a downstream call that ran out of time looked like a bug in your service, and clients, proxies and dashboards that treat 504 as a retryable upstream condition could not tell the difference. A 504 says what happened: the server, acting as a gateway to a dependency, did not get a response in time. It sits next to the existing `ExternalServiceError` → 502 mapping.
+
+If a client or test asserted on 500 for a timeout, expect 504. If you want a different status, map `TimeoutError` yourself before calling `ToIResult`.
+
+## HTTP Client Extensions
+
+### JSON defaults to `JsonSerializerOptions.Web`
+
+When you pass no `JsonSerializerOptions`, every `HttpClientExtensions` method now reads response bodies and writes request bodies with `JsonSerializerOptions.Web`, the defaults that .NET's own `ReadFromJsonAsync`, `PostAsJsonAsync` and `JsonContent` use. In 1.x the helpers fell back to `JsonSerializerOptions.Default`, which matches property names case-sensitively. A camelCase response such as `{"id":7,"name":"Widget"}`, which ASP.NET Core and most JSON APIs produce, then deserialized into a record full of default values and still returned `Success`, so the data loss went unnoticed. Writing was inconsistent too: `PostResultAsync` and `PutResultAsync` wrote PascalCase, while their `configure` overloads and `PatchResultAsync` wrote camelCase.
+
+In 2.0 reads are case-insensitive and every request body is camelCase:
+
+Before:
+
+```csharp
+var item = await httpClient.GetResultAsync<Item>("/api/items/7");
+// 1.x with {"id":7,"name":"Widget"}: Success(Item { Id = 0, Name = null })
+
+await httpClient.PostResultAsync<Item>("/api/items", new Item(7, "Widget"));
+// 1.x request body: {"Id":7,"Name":"Widget"}
+```
+
+After:
+
+```csharp
+var item = await httpClient.GetResultAsync<Item>("/api/items/7");
+// 2.0 with {"id":7,"name":"Widget"}: Success(Item { Id = 7, Name = Widget })
+
+await httpClient.PostResultAsync<Item>("/api/items", new Item(7, "Widget"));
+// 2.0 request body: {"id":7,"name":"Widget"}
+```
+
+If you already pass options, nothing changes. If you call an API that requires PascalCase request bodies, pass `JsonSerializerOptions.Default` (or your own options) to the call.
+
+## Dapper
+
+### Every method takes a `CancellationToken`
+
+`QueryResultAsync`, `QuerySingleResultAsync`, `QuerySingleOrDefaultResultAsync`, `QueryFirstResultAsync`, `QueryFirstOrDefaultResultAsync`, `ExecuteResultAsync` and `ExecuteScalarResultAsync` take an optional `cancellationToken` as their last parameter and pass it to Dapper in a `CommandDefinition`. Both `ExecuteInTransactionAsync` overloads take one after `isolationLevel`, and use it to open the connection, begin the transaction and check before the commit. In 1.x a database call could not be cancelled: when a client went away, its query kept running until it finished or timed out.
+
+The parameter is optional and last, so existing calls compile and behave as before. Pass the token by name:
+
+```csharp
+var orders = await connection.QueryResultAsync<Order>(
+    "SELECT * FROM orders WHERE status = @Status",
+    new { Status = "pending" },
+    cancellationToken: cancellationToken);
+```
+
+Caller cancellation throws `OperationCanceledException` instead of returning a `DatabaseError`, as it does for the bulkhead, the rate limiter and the Mediator exception handler in 2.0. Cancelling is not a database failure, so code that retries, logs or maps `DatabaseError` should not see it. An `OperationCanceledException` thrown while the token is not cancelled is still returned as a `DatabaseError`, as in 1.x. In a transaction, cancellation rolls the transaction back before the exception propagates, including when the token is cancelled by the time the delegate succeeds. See [Dapper](dapper.md#cancellation).
+
+## Joining Tasks
+
+### `Join` on tasks of `Result` returns the first failure without waiting
+
+The `Join` overloads on `Task<Result<T, TError>>` (arities 2 to 8) were documented as failing fast, but they awaited `Task.WhenAll` and only then picked the first failure in argument order. A request that failed after 10 ms still waited for a slow sibling that took 30 seconds, and a failing call could not shorten a fan-out.
+
+In 2.0 `Join` returns as soon as a task completes with a `Failure`, and throws as soon as a task throws or is canceled. Tasks that had already finished when `Join` was called are checked in argument order, as before; after that the first failure to complete wins, so with several late failures you may get a different error than in 1.x. Tasks that complete together before `Join` resumes follow the first one in argument order.
+
+`Join` has no cancellation token, so the other tasks keep running. An exception they throw later is observed by `Join`, so it does not raise `TaskScheduler.UnobservedTaskException`, but it is not reported to you. Pass a token to the operations and cancel it when the join fails if they should stop; see [Join](join.md#when-a-result-task-fails). The `Option` and `Validation` overloads are unchanged and still wait for every task.
+
+## Caching
+
+### Concurrent misses share one computation with a cache provider
+
+`Memoize.FuncAsync` with `WithCacheProvider` now runs the function once for concurrent calls that miss the same key, as it already did without a provider. In 1.x each concurrent miss read the provider, ran the function and wrote the provider, so a burst of requests for a cold key reached the expensive call, for example a database or an HTTP API, once per request.
+
+`MemoizeResult.FuncAsync` already shared an in-flight call, but a caller that finished could remove a newer in-flight entry for the same key, and two callers could start the function together, so the function sometimes ran more than once per key.
+
+In 2.0 both use one mechanism:
+
+- The first call that misses runs the provider read, the function and the store. Calls for the same key that arrive meanwhile wait for it and receive its result, its exception or its cancellation (a canceled computation cancels every waiting call, with the same token). No lock is held while the provider or the function is awaited, so other keys are not delayed.
+- Nothing that fails is cached, as before. A `Memoize.FuncAsync` exception (with a provider) and a `MemoizeResult` `Failure` reach every waiting caller, and the next call runs the function again.
+- A call that waits for a computation already in flight raises `CacheEventKind.MemoryHit` and counts as a memory hit in `darkpeak.functional.cache.requests`, as a call that finds the in-flight task without a provider always did. In 1.x every concurrent miss counted as a miss.
+- `MemoizeResult.FuncAsync` now reads and writes a provider with `GetAsync` and `SetAsync`. In 1.x it called the synchronous `Get` and `Set`, which blocked a thread on every Redis round trip.
 
 ## Behavior Notes
 

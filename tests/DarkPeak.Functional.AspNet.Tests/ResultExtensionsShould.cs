@@ -176,6 +176,33 @@ public class ResultExtensionsShould
     }
 
     [Test]
+    public async Task ToIResult_returns_GatewayTimeout_on_TimeoutError()
+    {
+        Result<TestItem, Error> result = new Failure<TestItem, Error>(
+            new TimeoutError { Message = "Inventory call timed out", Timeout = TimeSpan.FromSeconds(5) });
+
+        var httpResult = result.ToIResult();
+
+        await Assert.That(httpResult).IsAssignableTo<ProblemHttpResult>();
+        var problem = (ProblemHttpResult)httpResult;
+        await Assert.That(problem.StatusCode).IsEqualTo(StatusCodes.Status504GatewayTimeout);
+        await Assert.That(problem.ProblemDetails.Title).IsEqualTo("Gateway Timeout");
+        await Assert.That(problem.ProblemDetails.Detail).IsEqualTo("Inventory call timed out");
+    }
+
+    [Test]
+    public async Task ToCreatedResult_and_ToNoContentResult_return_GatewayTimeout_on_TimeoutError()
+    {
+        Result<TestItem, Error> result = new Failure<TestItem, Error>(new TimeoutError { Message = "timed out" });
+
+        var created = (ProblemHttpResult)result.ToCreatedResult(item => $"/items/{item.Id}");
+        var noContent = (ProblemHttpResult)result.ToNoContentResult();
+
+        await Assert.That(created.StatusCode).IsEqualTo(StatusCodes.Status504GatewayTimeout);
+        await Assert.That(noContent.StatusCode).IsEqualTo(StatusCodes.Status504GatewayTimeout);
+    }
+
+    [Test]
     public async Task ToIResult_returns_InternalServerError_on_InternalError()
     {
         Result<TestItem, Error> result = new Failure<TestItem, Error>(

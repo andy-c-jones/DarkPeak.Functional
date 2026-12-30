@@ -28,6 +28,7 @@ namespace DarkPeak.Functional.AspNet;
 ///   <item><term><see cref="ConflictError"/></term><description>409 Conflict with problem details</description></item>
 ///   <item><term><see cref="RateLimitError"/></term><description>429 Too Many Requests with an optional Retry-After header</description></item>
 ///   <item><term><see cref="ExternalServiceError"/></term><description>502 Bad Gateway with problem details</description></item>
+///   <item><term><see cref="TimeoutError"/></term><description>504 Gateway Timeout with problem details</description></item>
 ///   <item><term><see cref="InternalError"/></term><description>500 Internal Server Error with problem details</description></item>
 ///   <item><term>Other <see cref="Error"/></term><description>500 Internal Server Error with problem details</description></item>
 /// </list>
@@ -223,6 +224,11 @@ public static class ResultExtensions
             detail: external.Message,
             title: "Bad Gateway",
             statusCode: StatusCodes.Status502BadGateway),
+
+        TimeoutError timeout => Results.Problem(
+            detail: timeout.Message,
+            title: "Gateway Timeout",
+            statusCode: StatusCodes.Status504GatewayTimeout),
 
         InternalError internal_ => Results.Problem(
             detail: internal_.Message,

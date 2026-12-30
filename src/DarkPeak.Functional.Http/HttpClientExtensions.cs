@@ -35,6 +35,12 @@ namespace DarkPeak.Functional.Http;
 /// <strong>Transport errors:</strong> Network failures, DNS errors, and timeouts are captured
 /// as <see cref="HttpRequestError"/> with the original exception details preserved.
 /// </para>
+/// <para>
+/// <strong>JSON:</strong> When no <see cref="JsonSerializerOptions"/> are passed, request bodies are written and
+/// response bodies are read with <see cref="JsonSerializerOptions.Web"/>, the defaults of
+/// <c>ReadFromJsonAsync</c> and <c>JsonContent</c>: camelCase property names and case-insensitive reads.
+/// Pass options to override them for both directions.
+/// </para>
 /// </remarks>
 /// <example>
 /// <code>
@@ -65,7 +71,7 @@ public static class HttpClientExtensions
     /// <typeparam name="T">The type to deserialize the response body to.</typeparam>
     /// <param name="client">The <see cref="HttpClient"/> to send the request with.</param>
     /// <param name="requestUri">The URI the request is sent to.</param>
-    /// <param name="options">Optional <see cref="JsonSerializerOptions"/> for deserialization.</param>
+    /// <param name="options">Optional <see cref="JsonSerializerOptions"/> for deserialization. Defaults to <see cref="JsonSerializerOptions.Web"/>.</param>
     /// <param name="cancellationToken">A cancellation token to cancel the operation.</param>
     /// <returns>
     /// A <see cref="Result{T, TError}"/> containing either the deserialized response body on success,
@@ -105,7 +111,7 @@ public static class HttpClientExtensions
     /// <param name="client">The <see cref="HttpClient"/> to send the request with.</param>
     /// <param name="requestUri">The URI the request is sent to.</param>
     /// <param name="configure">An action to configure the <see cref="HttpRequestMessage"/> before sending, such as adding headers or authentication.</param>
-    /// <param name="options">Optional <see cref="JsonSerializerOptions"/> for deserialization.</param>
+    /// <param name="options">Optional <see cref="JsonSerializerOptions"/> for deserialization. Defaults to <see cref="JsonSerializerOptions.Web"/>.</param>
     /// <param name="cancellationToken">A cancellation token to cancel the operation.</param>
     /// <returns>
     /// A <see cref="Result{T, TError}"/> containing either the deserialized response body on success,
@@ -148,7 +154,7 @@ public static class HttpClientExtensions
     /// <param name="client">The <see cref="HttpClient"/> to send the request with.</param>
     /// <param name="requestUri">The URI the request is sent to.</param>
     /// <param name="content">The object to serialize as JSON for the request body.</param>
-    /// <param name="options">Optional <see cref="JsonSerializerOptions"/> for serialization and deserialization.</param>
+    /// <param name="options">Optional <see cref="JsonSerializerOptions"/> for serialization and deserialization. Defaults to <see cref="JsonSerializerOptions.Web"/>.</param>
     /// <param name="cancellationToken">A cancellation token to cancel the operation.</param>
     /// <returns>
     /// A <see cref="Result{T, TError}"/> containing either the deserialized response body on success,
@@ -169,7 +175,7 @@ public static class HttpClientExtensions
     {
         try
         {
-            var response = await client.PostAsJsonAsync(requestUri, content, options ?? JsonSerializerOptions.Default, cancellationToken);
+            var response = await client.PostAsJsonAsync(requestUri, content, WithDefaults(options), cancellationToken);
             return await HandleResponse<T>(response, options, cancellationToken);
         }
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
@@ -187,7 +193,7 @@ public static class HttpClientExtensions
     /// <param name="requestUri">The URI the request is sent to.</param>
     /// <param name="content">The object to serialize as JSON for the request body.</param>
     /// <param name="configure">An action to configure the <see cref="HttpRequestMessage"/> before sending, such as adding headers or authentication.</param>
-    /// <param name="options">Optional <see cref="JsonSerializerOptions"/> for serialization and deserialization.</param>
+    /// <param name="options">Optional <see cref="JsonSerializerOptions"/> for serialization and deserialization. Defaults to <see cref="JsonSerializerOptions.Web"/>.</param>
     /// <param name="cancellationToken">A cancellation token to cancel the operation.</param>
     /// <returns>
     /// A <see cref="Result{T, TError}"/> containing either the deserialized response body on success,
@@ -213,7 +219,7 @@ public static class HttpClientExtensions
         {
             using var request = new HttpRequestMessage(HttpMethod.Post, requestUri)
             {
-                Content = JsonContent.Create(content, options: options)
+                Content = JsonContent.Create(content, options: WithDefaults(options))
             };
             configure(request);
             var response = await client.SendAsync(request, cancellationToken);
@@ -233,7 +239,7 @@ public static class HttpClientExtensions
     /// <param name="client">The <see cref="HttpClient"/> to send the request with.</param>
     /// <param name="requestUri">The URI the request is sent to.</param>
     /// <param name="content">The object to serialize as JSON for the request body.</param>
-    /// <param name="options">Optional <see cref="JsonSerializerOptions"/> for serialization and deserialization.</param>
+    /// <param name="options">Optional <see cref="JsonSerializerOptions"/> for serialization and deserialization. Defaults to <see cref="JsonSerializerOptions.Web"/>.</param>
     /// <param name="cancellationToken">A cancellation token to cancel the operation.</param>
     /// <returns>
     /// A <see cref="Result{T, TError}"/> containing either the deserialized response body on success,
@@ -254,7 +260,7 @@ public static class HttpClientExtensions
     {
         try
         {
-            var response = await client.PutAsJsonAsync(requestUri, content, options ?? JsonSerializerOptions.Default, cancellationToken);
+            var response = await client.PutAsJsonAsync(requestUri, content, WithDefaults(options), cancellationToken);
             return await HandleResponse<T>(response, options, cancellationToken);
         }
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
@@ -272,7 +278,7 @@ public static class HttpClientExtensions
     /// <param name="requestUri">The URI the request is sent to.</param>
     /// <param name="content">The object to serialize as JSON for the request body.</param>
     /// <param name="configure">An action to configure the <see cref="HttpRequestMessage"/> before sending, such as adding headers or authentication.</param>
-    /// <param name="options">Optional <see cref="JsonSerializerOptions"/> for serialization and deserialization.</param>
+    /// <param name="options">Optional <see cref="JsonSerializerOptions"/> for serialization and deserialization. Defaults to <see cref="JsonSerializerOptions.Web"/>.</param>
     /// <param name="cancellationToken">A cancellation token to cancel the operation.</param>
     /// <returns>
     /// A <see cref="Result{T, TError}"/> containing either the deserialized response body on success,
@@ -298,7 +304,7 @@ public static class HttpClientExtensions
         {
             using var request = new HttpRequestMessage(HttpMethod.Put, requestUri)
             {
-                Content = JsonContent.Create(content, options: options)
+                Content = JsonContent.Create(content, options: WithDefaults(options))
             };
             configure(request);
             var response = await client.SendAsync(request, cancellationToken);
@@ -318,7 +324,7 @@ public static class HttpClientExtensions
     /// <param name="client">The <see cref="HttpClient"/> to send the request with.</param>
     /// <param name="requestUri">The URI the request is sent to.</param>
     /// <param name="content">The object to serialize as JSON for the request body.</param>
-    /// <param name="options">Optional <see cref="JsonSerializerOptions"/> for serialization and deserialization.</param>
+    /// <param name="options">Optional <see cref="JsonSerializerOptions"/> for serialization and deserialization. Defaults to <see cref="JsonSerializerOptions.Web"/>.</param>
     /// <param name="cancellationToken">A cancellation token to cancel the operation.</param>
     /// <returns>
     /// A <see cref="Result{T, TError}"/> containing either the deserialized response body on success,
@@ -339,7 +345,7 @@ public static class HttpClientExtensions
     {
         try
         {
-            var jsonContent = JsonContent.Create(content, options: options);
+            var jsonContent = JsonContent.Create(content, options: WithDefaults(options));
             var response = await client.PatchAsync(requestUri, jsonContent, cancellationToken);
             return await HandleResponse<T>(response, options, cancellationToken);
         }
@@ -358,7 +364,7 @@ public static class HttpClientExtensions
     /// <param name="requestUri">The URI the request is sent to.</param>
     /// <param name="content">The object to serialize as JSON for the request body.</param>
     /// <param name="configure">An action to configure the <see cref="HttpRequestMessage"/> before sending, such as adding headers or authentication.</param>
-    /// <param name="options">Optional <see cref="JsonSerializerOptions"/> for serialization and deserialization.</param>
+    /// <param name="options">Optional <see cref="JsonSerializerOptions"/> for serialization and deserialization. Defaults to <see cref="JsonSerializerOptions.Web"/>.</param>
     /// <param name="cancellationToken">A cancellation token to cancel the operation.</param>
     /// <returns>
     /// A <see cref="Result{T, TError}"/> containing either the deserialized response body on success,
@@ -384,7 +390,7 @@ public static class HttpClientExtensions
         {
             using var request = new HttpRequestMessage(HttpMethod.Patch, requestUri)
             {
-                Content = JsonContent.Create(content, options: options)
+                Content = JsonContent.Create(content, options: WithDefaults(options))
             };
             configure(request);
             var response = await client.SendAsync(request, cancellationToken);
@@ -478,7 +484,7 @@ public static class HttpClientExtensions
     /// <typeparam name="T">The type to deserialize the response body to.</typeparam>
     /// <param name="client">The <see cref="HttpClient"/> to send the request with.</param>
     /// <param name="requestUri">The URI the request is sent to.</param>
-    /// <param name="options">Optional <see cref="JsonSerializerOptions"/> for deserialization.</param>
+    /// <param name="options">Optional <see cref="JsonSerializerOptions"/> for deserialization. Defaults to <see cref="JsonSerializerOptions.Web"/>.</param>
     /// <param name="cancellationToken">A cancellation token to cancel the operation.</param>
     /// <returns>
     /// A <see cref="Result{T, TError}"/> containing either the deserialized response body on success,
@@ -514,7 +520,7 @@ public static class HttpClientExtensions
     /// <param name="client">The <see cref="HttpClient"/> to send the request with.</param>
     /// <param name="requestUri">The URI the request is sent to.</param>
     /// <param name="configure">An action to configure the <see cref="HttpRequestMessage"/> before sending, such as adding headers or authentication.</param>
-    /// <param name="options">Optional <see cref="JsonSerializerOptions"/> for deserialization.</param>
+    /// <param name="options">Optional <see cref="JsonSerializerOptions"/> for deserialization. Defaults to <see cref="JsonSerializerOptions.Web"/>.</param>
     /// <param name="cancellationToken">A cancellation token to cancel the operation.</param>
     /// <returns>
     /// A <see cref="Result{T, TError}"/> containing either the deserialized response body on success,
@@ -557,7 +563,7 @@ public static class HttpClientExtensions
     /// <typeparam name="T">The type to deserialize the response body to.</typeparam>
     /// <param name="client">The <see cref="HttpClient"/> to send the request with.</param>
     /// <param name="request">The <see cref="HttpRequestMessage"/> to send.</param>
-    /// <param name="options">Optional <see cref="JsonSerializerOptions"/> for deserialization.</param>
+    /// <param name="options">Optional <see cref="JsonSerializerOptions"/> for deserialization. Defaults to <see cref="JsonSerializerOptions.Web"/>.</param>
     /// <param name="cancellationToken">A cancellation token to cancel the operation.</param>
     /// <returns>
     /// A <see cref="Result{T, TError}"/> containing either the deserialized response body on success,
@@ -902,6 +908,9 @@ public static class HttpClientExtensions
         return await CreateResponseError<string>(response, cancellationToken);
     }
 
+    // The same web defaults as ReadFromJsonAsync and JsonContent: camelCase names, case-insensitive reads.
+    private static JsonSerializerOptions WithDefaults(JsonSerializerOptions? options) => options ?? JsonSerializerOptions.Web;
+
     /// <summary>
     /// Processes an <see cref="HttpResponseMessage"/> and deserializes the body on success,
     /// or maps the status code to a typed error on failure.
@@ -913,7 +922,7 @@ public static class HttpClientExtensions
     {
         if (response.IsSuccessStatusCode)
         {
-            var value = await response.Content.ReadFromJsonAsync<T>(options ?? JsonSerializerOptions.Default, cancellationToken);
+            var value = await response.Content.ReadFromJsonAsync<T>(WithDefaults(options), cancellationToken);
             return value is not null
                 ? Result.Success<T, Error>(value)
                 : Result.Failure<T, Error>(new HttpError

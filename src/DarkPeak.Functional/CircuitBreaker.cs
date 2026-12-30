@@ -1,3 +1,5 @@
+using System.Diagnostics;
+
 namespace DarkPeak.Functional;
 
 /// <summary>
@@ -17,20 +19,24 @@ public enum CircuitBreakerState
     Open,
 
     /// <summary>
-    /// A single probe request is allowed through. Success transitions to <see cref="Closed"/>,
-    /// failure transitions back to <see cref="Open"/>.
+    /// A single probe request is allowed through; concurrent requests are rejected with
+    /// <see cref="CircuitBreakerOpenError"/> until it completes. Success transitions to <see cref="Closed"/>,
+    /// failure transitions back to <see cref="Open"/>. A probe that throws, or fails with an error that
+    /// <see cref="CircuitBreakerPolicy.WithBreakWhen"/> ignores, leaves the circuit half-open for the next probe.
     /// </summary>
     HalfOpen
 }
 
 /// <summary>
-/// Error returned when a circuit breaker is in the <see cref="CircuitBreakerState.Open"/> state
-/// and rejects a request without executing it.
+/// Error returned when a circuit breaker rejects a request without executing it: the circuit is
+/// <see cref="CircuitBreakerState.Open"/>, or it is <see cref="CircuitBreakerState.HalfOpen"/> and its single
+/// trial request is still in progress.
 /// </summary>
 public sealed record CircuitBreakerOpenError : Error
 {
     /// <summary>
-    /// Gets or sets the time remaining until the circuit breaker transitions to half-open.
+    /// Gets or sets the time remaining until the circuit breaker transitions to half-open,
+    /// or <see langword="null"/> when that time is unknown, for example while a half-open trial request is in progress.
     /// </summary>
     public TimeSpan? RetryAfter { get; init; }
 }
@@ -59,7 +65,7 @@ public sealed record CircuitBreakerSnapshot(
 /// <list type="bullet">
 ///   <item><term>Closed</term><description>Normal operation. Failures increment a counter. When the counter reaches the failure threshold, the circuit opens.</description></item>
 ///   <item><term>Open</term><description>All requests are immediately rejected with <see cref="CircuitBreakerOpenError"/>. After the reset timeout, the circuit transitions to half-open.</description></item>
-///   <item><term>HalfOpen</term><description>One probe request is allowed through. On success the circuit closes; on failure it reopens.</description></item>
+///   <item><term>HalfOpen</term><description>One probe request is allowed through, and concurrent requests are rejected until it completes. On success the circuit closes; on failure it reopens.</description></item>
 /// </list>
 /// <para>
 /// The policy configuration is immutable. Internal state (failure count, current state, timestamps)
@@ -81,13 +87,14 @@ public sealed record CircuitBreakerSnapshot(
 ///     () => httpClient.GetResultAsync&lt;Data&gt;("/api/data"));
 /// </code>
 /// </example>
-public sealed record CircuitBreakerPolicy
+public sealed record CircuitBreakerPolicy : IAttemptPolicy<Error>
 {
     internal int FailureThreshold { get; init; } = 5;
     internal TimeSpan ResetTimeout { get; init; } = TimeSpan.FromSeconds(30);
     internal Func<Error, bool>? BreakPredicate { get; init; }
     internal Action<CircuitBreakerState, CircuitBreakerState>? OnStateChangeCallback { get; init; }
     internal CircuitBreakerStateTracker StateTracker { get; init; } = new();
+    internal TimeProvider Clock { get; init; } = TimeProvider.System;
 
     /// <summary>
     /// Returns a point-in-time snapshot of the circuit breaker's current state.
@@ -101,7 +108,7 @@ public sealed record CircuitBreakerPolicy
             if (effectiveState == CircuitBreakerState.Open
                 && StateTracker.LastFailureTime.HasValue)
             {
-                var elapsed = DateTimeOffset.UtcNow - StateTracker.LastFailureTime.Value;
+                var elapsed = Clock.GetUtcNow() - StateTracker.LastFailureTime.Value;
                 if (elapsed >= ResetTimeout)
                     effectiveState = CircuitBreakerState.HalfOpen;
             }
@@ -151,144 +158,223 @@ public sealed record CircuitBreakerPolicy
 
     /// <summary>
     /// Executes a function through the circuit breaker.
-    /// Returns the function's result if the circuit is closed or half-open,
-    /// or a <see cref="CircuitBreakerOpenError"/> if the circuit is open.
+    /// Returns the function's result if the circuit admits the call,
+    /// or a <see cref="CircuitBreakerOpenError"/> if the circuit is open or its half-open trial call is in progress.
     /// </summary>
-    public Result<T, TError> Execute<T, TError>(Func<Result<T, TError>> func) where TError : Error
+    /// <remarks>
+    /// The operation must return <c>Result&lt;T, Error&gt;</c>, because the policy adds its own error.
+    /// Widen a narrower error with <c>MapError&lt;Error&gt;(error =&gt; error)</c>.
+    /// </remarks>
+    public Result<T, Error> Execute<T>(Func<Result<T, Error>> func)
     {
         using var activity = PolicyTelemetry.StartCircuitBreaker();
-        var (state, retryAfter) = GetEffectiveState();
-        PolicyTelemetry.RecordCircuitState(activity, state);
+        var admission = Admit(activity);
+        if (!admission.Admitted)
+            return PolicyTelemetry.Complete(activity, Rejected<T>(admission));
 
-        if (state == CircuitBreakerState.Open)
-            return PolicyTelemetry.Complete(activity, Rejected<T, TError>(retryAfter));
+        Result<T, Error> result;
+        try
+        {
+            result = func();
+        }
+        catch
+        {
+            Release(admission);
+            throw;
+        }
 
-        return PolicyTelemetry.Complete(activity, RecordOutcome(func()));
+        return PolicyTelemetry.Complete(activity, RecordOutcome(result, admission));
     }
 
     /// <summary>
     /// Executes an async function through the circuit breaker.
-    /// Returns the function's result if the circuit is closed or half-open,
-    /// or a <see cref="CircuitBreakerOpenError"/> if the circuit is open.
+    /// Returns the function's result if the circuit admits the call,
+    /// or a <see cref="CircuitBreakerOpenError"/> if the circuit is open or its half-open trial call is in progress.
     /// </summary>
-    public async Task<Result<T, TError>> ExecuteAsync<T, TError>(Func<Task<Result<T, TError>>> func)
-        where TError : Error
-    {
-        using var activity = PolicyTelemetry.StartCircuitBreaker();
-        var (state, retryAfter) = GetEffectiveState();
-        PolicyTelemetry.RecordCircuitState(activity, state);
-
-        if (state == CircuitBreakerState.Open)
-            return PolicyTelemetry.Complete(activity, Rejected<T, TError>(retryAfter));
-
-        return PolicyTelemetry.Complete(activity, RecordOutcome(await func()));
-    }
+    public Task<Result<T, Error>> ExecuteAsync<T>(Func<Task<Result<T, Error>>> func) =>
+        ExecuteAsync(_ => func());
 
     /// <summary>
     /// Executes an async function through the circuit breaker with cancellation support.
-    /// Returns the function's result if the circuit is closed or half-open,
-    /// or a <see cref="CircuitBreakerOpenError"/> if the circuit is open.
+    /// Returns the function's result if the circuit admits the call,
+    /// or a <see cref="CircuitBreakerOpenError"/> if the circuit is open or its half-open trial call is in progress.
     /// </summary>
     /// <param name="func">The async function to execute. Receives a <see cref="CancellationToken"/>.</param>
     /// <param name="cancellationToken">Cancellation token to cancel the operation.</param>
-    public async Task<Result<T, TError>> ExecuteAsync<T, TError>(
-        Func<CancellationToken, Task<Result<T, TError>>> func,
+    public async Task<Result<T, Error>> ExecuteAsync<T>(
+        Func<CancellationToken, Task<Result<T, Error>>> func,
         CancellationToken cancellationToken = default)
-        where TError : Error
     {
         using var activity = PolicyTelemetry.StartCircuitBreaker();
-        var (state, retryAfter) = GetEffectiveState();
-        PolicyTelemetry.RecordCircuitState(activity, state);
+        var admission = Admit(activity);
+        if (!admission.Admitted)
+            return PolicyTelemetry.Complete(activity, Rejected<T>(admission));
 
-        if (state == CircuitBreakerState.Open)
-            return PolicyTelemetry.Complete(activity, Rejected<T, TError>(retryAfter));
+        Result<T, Error> result;
+        try
+        {
+            result = await func(cancellationToken);
+        }
+        catch
+        {
+            Release(admission);
+            throw;
+        }
 
-        return PolicyTelemetry.Complete(activity, RecordOutcome(await func(cancellationToken)));
+        return PolicyTelemetry.Complete(activity, RecordOutcome(result, admission));
     }
 
-    private static Result<T, TError> Rejected<T, TError>(TimeSpan? retryAfter) where TError : Error =>
-        Result.Failure<T, TError>((TError)(Error)new CircuitBreakerOpenError
+    private static Result<T, Error> Rejected<T>(Admission admission) =>
+        Result.Failure<T, Error>(new CircuitBreakerOpenError
         {
-            Message = "Circuit breaker is open. Requests are being rejected.",
-            RetryAfter = retryAfter
+            Message = admission.State == CircuitBreakerState.HalfOpen
+                ? "Circuit breaker is half-open and its trial request is in progress. Requests are being rejected."
+                : "Circuit breaker is open. Requests are being rejected.",
+            RetryAfter = admission.RetryAfter
         });
 
-    private Result<T, TError> RecordOutcome<T, TError>(Result<T, TError> result) where TError : Error
+    private Result<T, Error> RecordOutcome<T>(Result<T, Error> result, Admission admission)
     {
         switch (result)
         {
-            case Success<T, TError>:
-                OnSuccess();
+            case Success<T, Error>:
+                OnSuccess(admission);
                 break;
-            case Failure<T, TError>(var error):
-                OnFailure(error);
+            case Failure<T, Error>(var error):
+                OnFailure(error, admission);
                 break;
             case null:
+                Release(admission);
                 throw new InvalidOperationException("The protected function returned null instead of a result.");
         }
 
         return result;
     }
 
-    private (CircuitBreakerState State, TimeSpan? RetryAfter) GetEffectiveState()
+    // Decides under the lock whether a call may run. While half-open, exactly one call (the probe) runs;
+    // the probe's outcome, or its exception, releases the slot for the next probe.
+    // Every admission records the period (Generation) it was admitted in. Only calls whose period is still
+    // current change the state, so a call admitted while closed that completes after the circuit opened
+    // cannot close, reopen or count against a later period.
+    private Admission Admit(Activity? activity)
     {
+        Admission admission;
         lock (StateTracker.Lock)
         {
-            if (StateTracker.State == CircuitBreakerState.Open)
-            {
-                var elapsed = DateTimeOffset.UtcNow - StateTracker.LastFailureTime;
-                if (elapsed >= ResetTimeout)
-                {
-                    TransitionTo(CircuitBreakerState.HalfOpen);
-                    return (CircuitBreakerState.HalfOpen, null);
-                }
+            admission = Decide();
+        }
 
+        PolicyTelemetry.RecordCircuitState(activity, admission.State);
+        return admission;
+    }
+
+    private Admission Decide()
+    {
+        if (StateTracker.State == CircuitBreakerState.Open)
+        {
+            var elapsed = Clock.GetUtcNow() - StateTracker.LastFailureTime;
+            if (!(elapsed >= ResetTimeout))
+            {
                 var retryAfter = ResetTimeout - elapsed;
-                return (CircuitBreakerState.Open, retryAfter > TimeSpan.Zero ? retryAfter : null);
+                return new(CircuitBreakerState.Open, Admitted: false, Probe: false,
+                    retryAfter > TimeSpan.Zero ? retryAfter : null, StateTracker.Generation);
             }
 
-            return (StateTracker.State, null);
+            TransitionTo(CircuitBreakerState.HalfOpen);
+        }
+
+        if (StateTracker.State == CircuitBreakerState.HalfOpen)
+        {
+            if (StateTracker.ProbeInFlight)
+                return new(CircuitBreakerState.HalfOpen, Admitted: false, Probe: false, RetryAfter: null, StateTracker.Generation);
+
+            StateTracker.ProbeInFlight = true;
+            return new(CircuitBreakerState.HalfOpen, Admitted: true, Probe: true, RetryAfter: null, StateTracker.Generation);
+        }
+
+        return new(CircuitBreakerState.Closed, Admitted: true, Probe: false, RetryAfter: null, StateTracker.Generation);
+    }
+
+    // Must be called under the lock.
+    private bool IsCurrent(Admission admission) => admission.Generation == StateTracker.Generation;
+
+    // Frees the half-open slot when the probe ends without an outcome that counts
+    // (an exception, a null result, an error WithBreakWhen ignores, or a throwing WithBreakWhen predicate).
+    private void Release(Admission admission)
+    {
+        if (!admission.Probe)
+            return;
+
+        lock (StateTracker.Lock)
+        {
+            if (IsCurrent(admission))
+                StateTracker.ProbeInFlight = false;
         }
     }
 
-    private void OnSuccess()
+    private void OnSuccess(Admission admission)
     {
         lock (StateTracker.Lock)
         {
+            if (!IsCurrent(admission))
+                return;
+
             StateTracker.ConsecutiveFailures = 0;
-            if (StateTracker.State != CircuitBreakerState.Closed)
+            if (admission.Probe)
             {
+                StateTracker.ProbeInFlight = false;
                 TransitionTo(CircuitBreakerState.Closed);
             }
         }
     }
 
-    private void OnFailure(Error error)
+    private void OnFailure(Error error, Admission admission)
     {
-        if (BreakPredicate is not null && !BreakPredicate(error))
+        bool counts;
+        try
+        {
+            counts = BreakPredicate is null || BreakPredicate(error);
+        }
+        catch
+        {
+            Release(admission);
+            throw;
+        }
+
+        if (!counts)
+        {
+            Release(admission);
             return;
+        }
 
         lock (StateTracker.Lock)
         {
-            StateTracker.ConsecutiveFailures++;
-            StateTracker.LastFailureTime = DateTimeOffset.UtcNow;
+            if (!IsCurrent(admission))
+                return;
 
-            if (StateTracker.State == CircuitBreakerState.HalfOpen)
+            StateTracker.ConsecutiveFailures++;
+            StateTracker.LastFailureTime = Clock.GetUtcNow();
+
+            if (admission.Probe)
             {
+                StateTracker.ProbeInFlight = false;
                 TransitionTo(CircuitBreakerState.Open);
             }
-            else if (StateTracker.State == CircuitBreakerState.Closed &&
-                     StateTracker.ConsecutiveFailures >= FailureThreshold)
+            else if (StateTracker.ConsecutiveFailures >= FailureThreshold)
             {
                 TransitionTo(CircuitBreakerState.Open);
             }
         }
     }
 
+    private readonly record struct Admission(
+        CircuitBreakerState State, bool Admitted, bool Probe, TimeSpan? RetryAfter, long Generation);
+
     private void TransitionTo(CircuitBreakerState newState)
     {
         var previousState = StateTracker.State;
         StateTracker.State = newState;
+        StateTracker.Generation++;
 
         if (newState == CircuitBreakerState.Closed)
             StateTracker.ConsecutiveFailures = 0;
@@ -308,6 +394,8 @@ internal sealed class CircuitBreakerStateTracker
     internal CircuitBreakerState State = CircuitBreakerState.Closed;
     internal int ConsecutiveFailures;
     internal DateTimeOffset? LastFailureTime;
+    internal bool ProbeInFlight;
+    internal long Generation;
 }
 
 /// <summary>

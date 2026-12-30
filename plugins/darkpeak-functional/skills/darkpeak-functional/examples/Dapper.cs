@@ -11,46 +11,62 @@ public sealed record NewCustomer(string Name, string Email);
 
 public sealed class CustomerRepository(DbConnection connection)
 {
-    public Task<Result<IEnumerable<Customer>, Error>> ListAsync() =>
-        connection.QueryResultAsync<Customer>("SELECT id, name, email FROM customers ORDER BY name");
+    public Task<Result<IEnumerable<Customer>, Error>> ListAsync(CancellationToken cancellationToken) =>
+        connection.QueryResultAsync<Customer>(
+            "SELECT id, name, email FROM customers ORDER BY name",
+            cancellationToken: cancellationToken);
 
     // The OrDefault variants return Option; a missing row is not a NotFoundError until you map it.
-    public Task<Result<Customer, Error>> GetAsync(int id) =>
+    public Task<Result<Customer, Error>> GetAsync(int id, CancellationToken cancellationToken) =>
         connection
-            .QuerySingleOrDefaultResultAsync<Customer>("SELECT id, name, email FROM customers WHERE id = @id", new { id })
+            .QuerySingleOrDefaultResultAsync<Customer>(
+                "SELECT id, name, email FROM customers WHERE id = @id",
+                new { id },
+                cancellationToken: cancellationToken)
             .Bind(customer => customer.ToResult<Customer, Error>(NotFound(id)));
 
-    public Task<Result<Option<Customer>, Error>> FindByEmailAsync(string email) =>
+    public Task<Result<Option<Customer>, Error>> FindByEmailAsync(string email, CancellationToken cancellationToken) =>
         connection.QueryFirstOrDefaultResultAsync<Customer>(
             "SELECT id, name, email FROM customers WHERE email = @email",
-            new { email });
+            new { email },
+            cancellationToken: cancellationToken);
 
-    public Task<Result<bool, Error>> EmailTakenAsync(string email) =>
+    public Task<Result<bool, Error>> EmailTakenAsync(string email, CancellationToken cancellationToken) =>
         connection
-            .ExecuteScalarResultAsync<int>("SELECT COUNT(*) FROM customers WHERE email = @email", new { email })
+            .ExecuteScalarResultAsync<int>(
+                "SELECT COUNT(*) FROM customers WHERE email = @email",
+                new { email },
+                cancellationToken: cancellationToken)
             .Map(count => count > 0);
 
-    public Task<Result<Unit, Error>> RenameAsync(int id, string name) =>
+    public Task<Result<Unit, Error>> RenameAsync(int id, string name, CancellationToken cancellationToken) =>
         connection
-            .ExecuteResultAsync("UPDATE customers SET name = @name WHERE id = @id", new { id, name })
+            .ExecuteResultAsync(
+                "UPDATE customers SET name = @name WHERE id = @id",
+                new { id, name },
+                cancellationToken: cancellationToken)
             .Bind(rows => rows == 0
                 ? Result.Failure<Unit, Error>(NotFound(id))
                 : Result.Success<Unit, Error>(Unit.Value));
 
-    // The transaction commits on Success and rolls back on Failure or an exception.
-    public Task<Result<int, Error>> RegisterAsync(NewCustomer customer) =>
-        connection.ExecuteInTransactionAsync((conn, transaction) =>
-            conn
+    // The transaction commits on Success and rolls back on Failure, an exception or cancellation.
+    // Pass the token to the transaction and to every call inside it.
+    public Task<Result<int, Error>> RegisterAsync(NewCustomer customer, CancellationToken cancellationToken) =>
+        connection.ExecuteInTransactionAsync(
+            (conn, transaction) => conn
                 .ExecuteScalarResultAsync<int>(
                     "INSERT INTO customers (name, email) VALUES (@Name, @Email) RETURNING id",
                     customer,
-                    transaction: transaction)
+                    transaction: transaction,
+                    cancellationToken: cancellationToken)
                 .BindAsync(id => conn
                     .ExecuteResultAsync(
                         "INSERT INTO audit (customer_id, action) VALUES (@id, 'registered')",
                         new { id },
-                        transaction: transaction)
-                    .Map(_ => id)));
+                        transaction: transaction,
+                        cancellationToken: cancellationToken)
+                    .Map(_ => id)),
+            cancellationToken: cancellationToken);
 
     private static NotFoundError NotFound(int id) =>
         new() { Message = $"Customer {id} was not found", ResourceType = "Customer", ResourceId = id.ToString() };

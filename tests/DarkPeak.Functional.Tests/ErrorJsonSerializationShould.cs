@@ -32,6 +32,26 @@ public class ErrorJsonSerializationShould
     }
 
     [Test]
+    public async Task Round_trip_the_field_errors_and_metadata_of_a_validation_error()
+    {
+        Result<int, Error> original = new ValidationError
+        {
+            Message = "Invalid order",
+            Errors = new Dictionary<string, string[]> { ["Quantity"] = ["must be positive", "must be whole"] },
+            Metadata = new Dictionary<string, object> { ["orderId"] = "o-1" },
+        };
+
+        var json = JsonSerializer.Serialize(original, Web);
+        var read = JsonSerializer.Deserialize<Result<int, Error>>(json, Web);
+
+        await Assert.That(json).IsEqualTo(
+            """{"$type":"failure","error":{"$type":"validation","errors":{"Quantity":["must be positive","must be whole"]},"message":"Invalid order","code":null,"metadata":{"orderId":"o-1"}}}""");
+        var error = (ValidationError)((Failure<int, Error>)read!).Error;
+        await Assert.That(error.Errors!["Quantity"]).IsEquivalentTo(["must be positive", "must be whole"]);
+        await Assert.That(((JsonElement)error.Metadata!["orderId"]).GetString()).IsEqualTo("o-1");
+    }
+
+    [Test]
     public async Task Read_an_error_without_a_discriminator_as_unrecognized_error()
     {
         var error = JsonSerializer.Deserialize<Error>("""{"message":"from another system"}""", Web);
