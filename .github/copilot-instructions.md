@@ -240,13 +240,13 @@ One small key-based contract for whole objects, with streaming reads and writes,
 ### ASP.NET Integration (DarkPeak.Functional.AspNet)
 
 - **`ResultExtensions`** — Extension methods for converting `Result<T, Error>` to ASP.NET `IResult`:
-  - `ToIResult()` — Maps success to `200 OK`, errors to typed HTTP responses (`ExternalServiceError` → 502, `TimeoutError` → 504, `RateLimitError` → 429, unmapped errors → 500; `ProblemDetailsExtensions` uses the same statuses)
+  - `ToIResult()` — Maps success to `200 OK`, errors to typed HTTP responses (`ExternalServiceError` → 502, `TimeoutError` → 504, `RateLimitError` → 429, `CircuitBreakerOpenError` and `BulkheadRejectedError` → 503, unmapped errors → 500; `ProblemDetailsExtensions` uses the same statuses)
   - `ToCreatedResult()` — Maps success to `201 Created` with location header
   - `ToNoContentResult()` — Maps success to `204 No Content`
   - Async overloads for all methods accepting `Task<Result<T, Error>>`
 - **`ProblemDetailsExtensions`** — Extension methods for converting `Error` to RFC 9457 ProblemDetails:
   - `ToProblemDetails()` — Converts any `Error` to `ProblemDetails` with correct status code
-  - `RateLimitError` maps to 429 in both paths. Only the executing `IResult` sets `Retry-After` for a nonnegative hint rounded up to seconds.
+  - `RateLimitError` maps to 429, and `CircuitBreakerOpenError` and `BulkheadRejectedError` to 503, in both paths. Only the executing `IResult` (the private `RetryAfterProblemResult`) sets `Retry-After`, for a nonnegative `RetryAfter` on a rate limit or open circuit, rounded up to seconds; the bulkhead error has no delay. Test these responses by executing the `IResult` against a `DefaultHttpContext`, not only by inspecting its type.
   - `ToValidationProblemDetails()` — Converts `ValidationError` to `HttpValidationProblemDetails` preserving field errors
   - Metadata and error codes are included in `ProblemDetails.Extensions`
 

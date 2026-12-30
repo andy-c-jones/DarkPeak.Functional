@@ -166,6 +166,7 @@ public static class ProblemDetailsExtensions
         ForbiddenError => (StatusCodes.Status403Forbidden, "Forbidden"),
         ConflictError => (StatusCodes.Status409Conflict, "Conflict"),
         RateLimitError => (StatusCodes.Status429TooManyRequests, "Too Many Requests"),
+        CircuitBreakerOpenError or BulkheadRejectedError => (StatusCodes.Status503ServiceUnavailable, "Service Unavailable"),
         ExternalServiceError => (StatusCodes.Status502BadGateway, "Bad Gateway"),
         TimeoutError => (StatusCodes.Status504GatewayTimeout, "Gateway Timeout"),
         InternalError => (StatusCodes.Status500InternalServerError, "Internal Server Error"),

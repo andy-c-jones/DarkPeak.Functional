@@ -27,6 +27,8 @@ namespace DarkPeak.Functional.AspNet;
 ///   <item><term><see cref="ForbiddenError"/></term><description>403 Forbidden with problem details</description></item>
 ///   <item><term><see cref="ConflictError"/></term><description>409 Conflict with problem details</description></item>
 ///   <item><term><see cref="RateLimitError"/></term><description>429 Too Many Requests with an optional Retry-After header</description></item>
+///   <item><term><see cref="CircuitBreakerOpenError"/></term><description>503 Service Unavailable with a Retry-After header when <see cref="CircuitBreakerOpenError.RetryAfter"/> is set</description></item>
+///   <item><term><see cref="BulkheadRejectedError"/></term><description>503 Service Unavailable with problem details</description></item>
 ///   <item><term><see cref="ExternalServiceError"/></term><description>502 Bad Gateway with problem details</description></item>
 ///   <item><term><see cref="TimeoutError"/></term><description>504 Gateway Timeout with problem details</description></item>
 ///   <item><term><see cref="InternalError"/></term><description>500 Internal Server Error with problem details</description></item>
@@ -208,7 +210,11 @@ public static class ResultExtensions
 
         UnauthorizedError => Results.Unauthorized(),
 
-        RateLimitError limited => new RateLimitResult(limited),
+        RateLimitError limited => new RetryAfterProblemResult(limited, StatusCodes.Status429TooManyRequests, limited.RetryAfter),
+
+        CircuitBreakerOpenError open => new RetryAfterProblemResult(open, StatusCodes.Status503ServiceUnavailable, open.RetryAfter),
+
+        BulkheadRejectedError rejected => new RetryAfterProblemResult(rejected, StatusCodes.Status503ServiceUnavailable, retryAfter: null),
 
         ForbiddenError forbidden => Results.Problem(
             detail: forbidden.Message,
@@ -241,13 +247,15 @@ public static class ResultExtensions
             statusCode: StatusCodes.Status500InternalServerError)
     };
 
-    private sealed class RateLimitResult(RateLimitError error) : IResult, IStatusCodeHttpResult
+    // A problem response for a temporary condition. A nonnegative hint becomes Retry-After in whole seconds, rounded up.
+    private sealed class RetryAfterProblemResult(Error error, int statusCode, TimeSpan? retryAfter)
+        : IResult, IStatusCodeHttpResult
     {
-        public int? StatusCode => StatusCodes.Status429TooManyRequests;
+        public int? StatusCode => statusCode;
 
         public Task ExecuteAsync(HttpContext httpContext)
         {
-            if (error.RetryAfter is { } delay && delay >= TimeSpan.Zero)
+            if (retryAfter is { } delay && delay >= TimeSpan.Zero)
             {
                 var seconds = Math.DivRem(delay.Ticks, TimeSpan.TicksPerSecond, out var remainder);
                 httpContext.Response.Headers.RetryAfter =

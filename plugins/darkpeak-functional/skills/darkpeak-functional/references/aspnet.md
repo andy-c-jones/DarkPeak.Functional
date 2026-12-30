@@ -26,9 +26,11 @@ Error to response (`ToIResult`, and the status inside `ToProblemDetails`):
 | `NotFoundError` | 404 |
 | `ConflictError` | 409 |
 | `RateLimitError` | 429; the executing `IResult` sends a nonnegative `RetryAfter` hint rounded up to seconds as `Retry-After`. `ToProblemDetails` alone cannot set headers |
+| `CircuitBreakerOpenError` | 503; `Retry-After` from a nonnegative `RetryAfter` as for 429 (none while a half-open circuit waits for its probe) |
+| `BulkheadRejectedError` | 503, no `Retry-After` (the error carries no delay) |
 | `ExternalServiceError` | 502 |
 | `TimeoutError` | 504 |
-| `InternalError` and any other `Error` (including `BulkheadRejectedError`, `CircuitBreakerOpenError`) | 500 |
+| `InternalError` and any other `Error` | 500 |
 
 ```csharp
 public static IEndpointRouteBuilder MapOrders(this IEndpointRouteBuilder routes)
@@ -81,7 +83,7 @@ public static IResult ToProblem(Error error) => error switch
 
 ## Gotchas
 
-- `ToIResult` maps `ExternalServiceError` to 502 and `TimeoutError` to 504, but `BulkheadRejectedError` and `CircuitBreakerOpenError` to 500. Map them yourself with a switch if you want 503.
+- `ToIResult` maps `ExternalServiceError` to 502, `TimeoutError` to 504 and the load-shedding errors (`CircuitBreakerOpenError`, `BulkheadRejectedError`) to 503. Do not write a switch to turn them into 503 yourself, and do not expect 500 for them.
 - A plain `ToProblemDetails()` on a `ValidationError` does not carry the per-field `Errors`; use `ToValidationProblemDetails()` (or `ToIResult()`, which does).
 - `UnauthorizedError` returns a bare 401 with no problem body.
 - `Validation<T, ValidationError>.ToResult()` keeps only the first error. To report every field, fold the errors into one `ValidationError.Errors` dictionary as shown above.

@@ -17,6 +17,7 @@ DarkPeak.Functional 2.0 is a breaking release for .NET 11 and C# 15. C# 15 can n
 | `Timeout.Create()` | Entry point for timeout policies | Removed: call `TimeoutPolicy.Create()` |
 | `TimeoutPolicy`, `CircuitBreakerPolicy`, `BulkheadPolicy`, `ResiliencePolicy` builder methods | Generic over `TError`, cast their own errors at run time | `Result<T, Error>` only: a narrower error is a compile error, so widen it with `MapError` |
 | `TimeoutError` in `ToIResult` and `ToProblemDetails` | 500 Internal Server Error | 504 Gateway Timeout |
+| `CircuitBreakerOpenError`, `BulkheadRejectedError` in `ToIResult` and `ToProblemDetails` | 500 Internal Server Error | 503 Service Unavailable, with `Retry-After` from the open circuit's `RetryAfter` |
 | `HttpClientExtensions` without `JsonSerializerOptions` | `JsonSerializerOptions.Default` for reads and for `PostResultAsync` / `PutResultAsync` bodies (case-sensitive, PascalCase) | `JsonSerializerOptions.Web` everywhere (case-insensitive reads, camelCase bodies) |
 | Dapper query, execute and transaction methods | No `CancellationToken` | Optional `cancellationToken` last parameter; caller cancellation throws `OperationCanceledException` instead of returning a `DatabaseError` |
 | `Memoize.FuncAsync` with a cache provider, `MemoizeResult.FuncAsync` | Concurrent misses could each run the function; `MemoizeResult` called the provider's synchronous `Get` and `Set` | One computation per key at a time, shared by concurrent callers; `GetAsync` and `SetAsync` |
@@ -426,6 +427,22 @@ Callers that retry `CircuitBreakerOpenError` keep working. Give the operation a 
 `ToIResult`, `ToCreatedResult`, `ToNoContentResult` and `ToProblemDetails` now map `TimeoutError` to `504 Gateway Timeout` with the title `Gateway Timeout`. In 1.x it fell through to `500 Internal Server Error`, so a downstream call that ran out of time looked like a bug in your service, and clients, proxies and dashboards that treat 504 as a retryable upstream condition could not tell the difference. A 504 says what happened: the server, acting as a gateway to a dependency, did not get a response in time. It sits next to the existing `ExternalServiceError` → 502 mapping.
 
 If a client or test asserted on 500 for a timeout, expect 504. If you want a different status, map `TimeoutError` yourself before calling `ToIResult`.
+
+### An open circuit and a full bulkhead map to 503 Service Unavailable
+
+`ToIResult`, `ToCreatedResult`, `ToNoContentResult` and `ToProblemDetails` now map `CircuitBreakerOpenError` and `BulkheadRejectedError` to `503 Service Unavailable` with the title `Service Unavailable`. In 1.x both fell through to `500 Internal Server Error`. Neither means the service is broken: an open circuit is protecting a failing dependency and a full bulkhead is shedding load, so a client or proxy should back off and try again, which is what 503 tells it.
+
+When a `CircuitBreakerOpenError` carries a nonnegative `RetryAfter` (the time until the circuit lets a trial request through), the executing `IResult` also sends `Retry-After`, rounded up to whole seconds, as it already does for `RateLimitError` and 429. A half-open circuit that is waiting for its trial request has no `RetryAfter`, and `BulkheadRejectedError` carries no delay, so those responses have no header.
+
+```http
+HTTP/1.1 503 Service Unavailable
+Retry-After: 30
+Content-Type: application/problem+json
+
+{ "title": "Service Unavailable", "status": 503, "detail": "Circuit breaker is open. Requests are being rejected." }
+```
+
+If a client, test or dashboard expected 500 for these errors, expect 503. To keep another status, map the error yourself before calling `ToIResult`.
 
 ## HTTP Client Extensions
 

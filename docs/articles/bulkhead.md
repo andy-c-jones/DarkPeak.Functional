@@ -78,6 +78,8 @@ The `BulkheadRejectedError` type includes:
 - `MaxConcurrency` — The configured maximum concurrency
 - `MaxQueueSize` — The configured maximum queue size
 
+Returned from a minimal API endpoint with [`ToIResult`](aspnet.md#error-to-status-mapping), the error becomes `503 Service Unavailable`.
+
 ## Cancellation Token Support
 
 The bulkhead respects cancellation tokens:
