@@ -56,6 +56,21 @@ public class SourceGeneratedJsonShould
     }
 
     [Test]
+    public async Task Round_trip_the_additional_properties_of_an_unknown_error_through_a_source_generated_context()
+    {
+        var context = FunctionalJsonContext.Default;
+        const string json = """{"$type":"failure","error":{"$type":"new","amount":5,"tags":["a"],"message":"m"}}""";
+
+        var result = JsonSerializer.Deserialize(json, context.ResultOptionInt32Error);
+        var error = (UnrecognizedError)((Failure<Option<int>, Error>)result!).Error;
+
+        await Assert.That(error.AdditionalProperties!["amount"].GetInt32()).IsEqualTo(5);
+        await Assert.That(() => ((IDictionary<string, JsonElement>)error.AdditionalProperties).Clear()).Throws<NotSupportedException>();
+        await Assert.That(JsonSerializer.Serialize(result, context.ResultOptionInt32Error)).IsEqualTo(
+            """{"$type":"failure","error":{"$type":"unrecognized","message":"m","code":null,"metadata":null,"amount":5,"tags":["a"]}}""");
+    }
+
+    [Test]
     public async Task Register_error_types_on_a_source_generated_context()
     {
         var options = new JsonSerializerOptions(JsonSerializerDefaults.Web) { TypeInfoResolver = FunctionalJsonContext.Default }

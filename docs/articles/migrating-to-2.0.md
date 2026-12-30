@@ -10,7 +10,7 @@ DarkPeak.Functional 2.0 is a breaking release for .NET 11 and C# 15. C# 15 can n
 | Packages | Eight packages at 1.x | The same eight packages, versioned together on the 2.x line, plus the new `DarkPeak.Functional.Logging` and `DarkPeak.Functional.OpenTelemetry` |
 | `Option`, `Result`, `Validation`, `Either` | `abstract record` | `closed record`: switches over the cases are exhaustive, and other assemblies cannot add cases |
 | `Error` | Open base record | Unchanged: still open, so your own error types keep working |
-| `Error.Metadata`, `ValidationError.Errors` | Mutable `Dictionary<,>`, shared with the caller | `IReadOnlyDictionary<,>` holding the error's own copy (field messages are copied on every read); assign any dictionary when you create the error; use `with` to change it |
+| `Error.Metadata`, `ValidationError.Errors`, `UnrecognizedError.AdditionalProperties` | Mutable `Dictionary<,>`, shared with the caller | `IReadOnlyDictionary<,>` holding the error's own copy (field messages are copied on every read, JSON values are cloned); assign any dictionary when you create the error; use `with` to change it |
 | `OneOf<T1, ..., T8>` and `OneOf.First(...)` etc. | Shipped | Removed: declare a C# `union` in your own assembly |
 | `either.ToOneOf()` / `oneOf.ToEither()` | Shipped | Removed: every other Option, Result and Either conversion is unchanged |
 | `Map`, `Filter`, `Bind` on `IAsyncEnumerable<T>` with synchronous delegates | Aliases for `Select`, `Where`, `SelectMany` | Removed: call `Select`, `Where`, `SelectMany` |
@@ -307,7 +307,13 @@ var retried = error with
 };
 ```
 
-Code that passed the property to an API taking `Dictionary<,>` or `IDictionary<,>` needs a copy, for example `error.Errors?.ToDictionary()`. ASP.NET Core's `Results.ValidationProblem` and `HttpValidationProblemDetails` accept the read-only dictionary as it is. JSON is unchanged: both properties serialize and deserialize as before, and `Metadata` values still read back as `JsonElement`. `UnrecognizedError.AdditionalProperties` stays a `Dictionary`, because `System.Text.Json` requires extension data to be mutable.
+Code that passed the property to an API taking `Dictionary<,>` or `IDictionary<,>` needs a copy, for example `error.Errors?.ToDictionary()`. ASP.NET Core's `Results.ValidationProblem` and `HttpValidationProblemDetails` accept the read-only dictionary as it is. JSON is unchanged: both properties serialize and deserialize as before, and `Metadata` values still read back as `JsonElement`.
+
+### `UnrecognizedError.AdditionalProperties` is read-only too
+
+`UnrecognizedError.AdditionalProperties` is now `IReadOnlyDictionary<string, JsonElement>?` instead of `Dictionary<string, JsonElement>?`. In 1.x the properties of an unknown error payload could be added, replaced or removed after it was read, by any code holding the error. Now the error keeps its own read-only copy, like `Metadata`: changing the dictionary you assign does not change the error, the dictionary you read back throws `NotSupportedException` if cast to `IDictionary<,>` and changed, and each `JsonElement` is cloned, so disposing the `JsonDocument` it came from does not break the error.
+
+The wire format does not change. The unknown properties are read from beside `message` and `code` and written back there, through reflection-based serialization and source-generated contexts alike. Code that changed the dictionary creates a new error instead, and code that needs a `Dictionary` copies it, for example `error.AdditionalProperties?.ToDictionary()`.
 
 ## Async Streams
 

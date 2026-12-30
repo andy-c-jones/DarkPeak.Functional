@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using DarkPeak.Functional.Json;
@@ -222,14 +223,41 @@ public sealed record RateLimitError : Error
 /// </para>
 /// <para>
 /// Register the error type with <see cref="JsonSerializerOptionsExtensions.AddErrorType{TError}"/> to read it as
-/// its own type instead. Written back to JSON, this error uses the <c>unrecognized</c> discriminator.
+/// its own type instead. Written back to JSON, this error uses the <c>unrecognized</c> discriminator, and its
+/// additional properties are written beside <c>message</c> and <c>code</c>, where they were read.
 /// </para>
 /// </remarks>
-public sealed record UnrecognizedError : Error
+public sealed record UnrecognizedError : Error, IJsonOnDeserializing, IJsonOnDeserialized
 {
     /// <summary>
     /// Gets the properties of the JSON payload that are not declared on <see cref="Error"/>.
     /// </summary>
+    /// <remarks>
+    /// Like <see cref="Error.Metadata"/>, the error keeps its own read-only copy of the dictionary it is given, and
+    /// the dictionary a reader gets back cannot be changed. Each value is cloned with <see cref="JsonElement.Clone"/>,
+    /// so disposing the <see cref="JsonDocument"/> a value came from does not affect the error.
+    /// </remarks>
     [JsonExtensionData]
-    public Dictionary<string, JsonElement>? AdditionalProperties { get; init; }
+    public IReadOnlyDictionary<string, JsonElement>? AdditionalProperties
+    {
+        get => _additionalProperties;
+        init => _additionalProperties = _reading ? value : ErrorDictionaries.JsonProperties(value);
+    }
+
+    // System.Text.Json assigns a new dictionary to the extension data and fills it afterwards through the getter,
+    // so while it reads, the dictionary is kept as assigned and becomes a read-only copy in OnDeserialized.
+    private IReadOnlyDictionary<string, JsonElement>? _additionalProperties;
+    private bool _reading;
+
+    [SetsRequiredMembers]
+    private UnrecognizedError(UnrecognizedError original) : base(original) =>
+        _additionalProperties = ErrorDictionaries.JsonProperties(original._additionalProperties);
+
+    void IJsonOnDeserializing.OnDeserializing() => _reading = true;
+
+    void IJsonOnDeserialized.OnDeserialized()
+    {
+        _reading = false;
+        _additionalProperties = ErrorDictionaries.JsonProperties(_additionalProperties);
+    }
 }

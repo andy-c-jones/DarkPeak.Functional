@@ -111,7 +111,9 @@ var text = result switch
 };
 ```
 
-The failure stays a failure. `Message`, `Code` and `Metadata` are kept, and the remaining properties (`amount` above) are kept in `AdditionalProperties` as `JsonElement` values. The original discriminator is not available, because `System.Text.Json` consumes it while choosing the type. Writing an `UnrecognizedError` back out uses the `unrecognized` discriminator and keeps its additional properties.
+The failure stays a failure. `Message`, `Code` and `Metadata` are kept, and the remaining properties (`amount` above) are kept in `AdditionalProperties`, a read-only `IReadOnlyDictionary<string, JsonElement>`. The original discriminator is not available, because `System.Text.Json` consumes it while choosing the type. Writing an `UnrecognizedError` back out uses the `unrecognized` discriminator and writes its additional properties beside `message` and `code`, at the level they were read from, so a service that only passes the error on does not lose them.
+
+Like `Metadata`, `AdditionalProperties` cannot be changed once the error exists. An error you create keeps its own copy of the dictionary you assign, and each `JsonElement` is cloned, so changing that dictionary or disposing the `JsonDocument` the values came from does not affect the error.
 
 This fallback only applies to `Error` itself. A payload declared as one of your own error bases, such as `OrderError`, must carry one of its registered discriminators.
 

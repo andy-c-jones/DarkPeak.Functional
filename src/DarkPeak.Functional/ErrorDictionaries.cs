@@ -1,12 +1,14 @@
 using System.Collections;
 using System.Collections.ObjectModel;
 using System.Diagnostics.CodeAnalysis;
+using System.Text.Json;
 
 namespace DarkPeak.Functional;
 
-// Error.Metadata and ValidationError.Errors keep their own read-only copy of the dictionary they are given,
-// so neither the caller's dictionary nor a collection handed to a reader can change an error that is shared.
-// The copy keeps the source's key comparer when the source is a Dictionary. Metadata values are not cloned.
+// Error.Metadata, ValidationError.Errors and UnrecognizedError.AdditionalProperties keep their own read-only copy
+// of the dictionary they are given, so neither the caller's dictionary nor a collection handed to a reader can
+// change an error that is shared. The copy keeps the source's key comparer when the source is a Dictionary.
+// Metadata values are not cloned; JSON values are, so that disposing their JsonDocument cannot break the error.
 internal static class ErrorDictionaries
 {
     internal static IReadOnlyDictionary<string, object>? Metadata(IReadOnlyDictionary<string, object>? source) =>
@@ -25,6 +27,14 @@ internal static class ErrorDictionaries
             _ => new FieldErrorsSnapshot(Copy(source, CopyMessages)),
         };
 
+    internal static IReadOnlyDictionary<string, JsonElement>? JsonProperties(IReadOnlyDictionary<string, JsonElement>? source) =>
+        source switch
+        {
+            null => null,
+            JsonPropertiesSnapshot snapshot => snapshot,
+            _ => new JsonPropertiesSnapshot(Copy(source, Detach)),
+        };
+
     private static Dictionary<string, TValue> Copy<TValue>(
         IReadOnlyDictionary<string, TValue> source, Func<TValue, TValue> copyValue)
     {
@@ -39,8 +49,15 @@ internal static class ErrorDictionaries
     private static string[] CopyMessages(string[] messages) =>
         messages is null ? null! : (string[])messages.Clone();
 
+    // Clone returns the element itself when its document is not disposable, as after deserialization.
+    private static JsonElement Detach(JsonElement value) =>
+        value.ValueKind == JsonValueKind.Undefined ? value : value.Clone();
+
     private sealed class MetadataSnapshot(Dictionary<string, object> entries)
         : ReadOnlyDictionary<string, object>(entries);
+
+    private sealed class JsonPropertiesSnapshot(Dictionary<string, JsonElement> entries)
+        : ReadOnlyDictionary<string, JsonElement>(entries);
 
     private sealed class FieldErrorsSnapshot(Dictionary<string, string[]> entries)
         : IReadOnlyDictionary<string, string[]>
