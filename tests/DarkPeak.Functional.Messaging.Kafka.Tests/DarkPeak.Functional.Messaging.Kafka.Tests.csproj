@@ -15,6 +15,7 @@
   <ItemGroup>
     <Compile Include="..\Messaging.Contracts\**\*.cs" LinkBase="Contracts" />
     <Compile Include="..\..\src\DarkPeak.Functional.Messaging.Kafka\OffsetWatermark.cs" Link="OffsetWatermark.cs" />
+    <Compile Include="..\..\src\DarkPeak.Functional.Messaging.Kafka\KafkaTopicReadiness.cs" Link="KafkaTopicReadiness.cs" />
   </ItemGroup>
 
 </Project>

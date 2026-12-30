@@ -152,7 +152,10 @@ internal sealed class KafkaHarness : ITransportHarness
         var name = $"{_prefix}.{Guid.NewGuid():N}";
         _admin.CreateTopicsAsync([new TopicSpecification { Name = name, NumPartitions = 2, ReplicationFactor = 1 }])
             .GetAwaiter().GetResult();
-        return name;
+        // A KRaft broker lists the topic a moment after CreateTopics returns, and the transport refuses a source it cannot see.
+        var pending = KafkaTopicReadiness.WaitAsync(() => _admin.GetMetadata(Patience), new Dictionary<string, int> { [name] = 2 },
+            Patience, TimeProvider.System, _ => { }, CancellationToken.None).GetAwaiter().GetResult();
+        return pending == ErrorCode.NoError ? name : throw new TimeoutException($"Kafka did not list the new topic ({pending}).");
     }
 
     internal List<TopicMetadata> Topics() =>

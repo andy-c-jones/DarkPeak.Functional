@@ -1,5 +1,6 @@
 using Confluent.Kafka;
 using Confluent.Kafka.Admin;
+using Microsoft.Extensions.Logging;
 
 namespace DarkPeak.Functional.Messaging.Kafka;
 
@@ -20,7 +21,8 @@ internal static class KafkaTopics
     internal static bool Valid(string topic) => !string.IsNullOrEmpty(topic) && topic.Length <= 249 &&
         topic is not ("." or "..") && topic.All(c => char.IsAsciiLetterOrDigit(c) || c is '.' or '_' or '-');
 
-    internal static async Task EnsureAsync(KafkaTransportOptions options, string queue, bool replies, CancellationToken token)
+    internal static async Task<Result<Unit, Error>> EnsureAsync(KafkaTransportOptions options, string queue, bool replies,
+        TimeProvider time, ILogger logger, CancellationToken token)
     {
         using var admin = new AdminClientBuilder(new AdminClientConfig(options.Client.ToDictionary())
         {
@@ -44,7 +46,12 @@ internal static class KafkaTopics
         }
         else
         {
-            if (!topics.TryGetValue(queue, out var source) || source.Partitions.Count == 0 || source.Error.IsError)
+            // The source belongs to the caller: one that is not listed yet fails now, whether missing or still propagating.
+            if (!topics.TryGetValue(queue, out var source))
+                throw new KafkaException(new Confluent.Kafka.Error(ErrorCode.UnknownTopicOrPart));
+            if (source.Error.IsError)
+                throw new KafkaException(source.Error);
+            if (source.Partitions.Count == 0)
                 throw new KafkaException(new Confluent.Kafka.Error(ErrorCode.UnknownTopicOrPart));
 
             var count = source.Partitions.Count;
@@ -53,13 +60,15 @@ internal static class KafkaTopics
             {
                 if (!topics.TryGetValue(name, out var existing))
                     missing.Add(new TopicSpecification { Name = name, NumPartitions = count, ReplicationFactor = replication });
-                else if (existing.Partitions.Count != count || existing.Error.IsError)
+                else if (existing.Error.IsError)
+                    throw new KafkaException(existing.Error);
+                else if (existing.Partitions.Count != count)
                     throw new KafkaException(new Confluent.Kafka.Error(ErrorCode.InvalidPartitions));
             }
         }
 
         if (missing.Count == 0)
-            return;
+            return Result.Success<Unit, Error>(Unit.Value);
         if (!options.DeclareTopology)
             throw new KafkaException(new Confluent.Kafka.Error(ErrorCode.UnknownTopicOrPart));
 
@@ -76,5 +85,19 @@ internal static class KafkaTopics
         {
             // A competing instance declared the same topics after our metadata snapshot.
         }
+
+        // Subscribing before the broker lists them makes the consumer report them unavailable and stop.
+        var pending = await KafkaTopicReadiness.WaitAsync(() => admin.GetMetadata(options.BrokerTimeout),
+            missing.ToDictionary(topic => topic.Name, topic => topic.NumPartitions), options.BrokerTimeout, time,
+            reason => KafkaLog.AwaitingTopics(logger, missing.Count, reason), token);
+        if (pending == ErrorCode.NoError)
+            return Result.Success<Unit, Error>(Unit.Value);
+
+        KafkaLog.TopicsNotReady(logger, pending);
+        return Result.Failure<Unit, Error>(new MessagingError
+        {
+            Message = $"Kafka created the topics, but cluster metadata did not list them within the broker timeout ({pending}).",
+            Code = "KAFKA_TOPICS_NOT_READY",
+        });
     }
 }
