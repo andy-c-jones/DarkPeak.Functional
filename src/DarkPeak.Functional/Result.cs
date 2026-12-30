@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using DarkPeak.Functional.Json;
@@ -18,7 +19,7 @@ namespace DarkPeak.Functional;
 [JsonPolymorphic(TypeClassifier = typeof(CaseTypeClassifier))]
 [JsonDerivedType(typeof(Success<,>), "success")]
 [JsonDerivedType(typeof(Failure<,>), "failure")]
-public closed record Result<T, TError> where TError : Error
+public closed record Result<T, TError> : IFailable<Result<T, TError>, TError> where TError : Error
 {
     /// <summary>
     /// Gets a value indicating whether the result is a success.
@@ -167,6 +168,21 @@ public closed record Result<T, TError> where TError : Error
         Func<T, Result<TIntermediate, TError>> selector,
         Func<T, TIntermediate, TResult> projector) =>
         Bind(value => selector(value).Map(intermediate => projector(value, intermediate)));
+
+    static Result<T, TError> IFailable<Result<T, TError>, TError>.Fail(TError error) =>
+        new Failure<T, TError>(error);
+
+    bool IFailable<Result<T, TError>, TError>.TryGetError([MaybeNullWhen(false)] out TError error)
+    {
+        if (this is Failure<T, TError>(var failure))
+        {
+            error = failure;
+            return true;
+        }
+
+        error = null;
+        return false;
+    }
 }
 
 /// <summary>

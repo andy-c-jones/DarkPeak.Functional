@@ -5,7 +5,7 @@ namespace DarkPeak.Functional.Mediator.Tests;
 
 public sealed class ResultValidationBehaviorShould
 {
-    private readonly ResultValidationBehavior<ValidatableCommand, string> _sut = new();
+    private readonly ResultValidationBehavior<ValidatableCommand, Result<string, Error>> _sut = new();
 
     [Test]
     public async Task Short_circuit_with_failure_when_message_is_invalid()

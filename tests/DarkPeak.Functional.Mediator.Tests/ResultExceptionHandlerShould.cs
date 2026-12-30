@@ -4,7 +4,7 @@ namespace DarkPeak.Functional.Mediator.Tests;
 
 public sealed class ResultExceptionHandlerShould
 {
-    private readonly ResultExceptionHandler<TestCommand, string> _sut = new();
+    private readonly ResultExceptionHandler<TestCommand, Result<string, Error>> _sut = new();
 
     [Test]
     public async Task Convert_exception_to_failure_with_internal_error()

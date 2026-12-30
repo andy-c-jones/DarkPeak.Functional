@@ -8,10 +8,10 @@ The `DarkPeak.Functional.Mediator` package integrates DarkPeak.Functional with [
 dotnet add package DarkPeak.Functional.Mediator
 ```
 
-You also need the Mediator source generator package itself:
+You also need the Mediator source generator itself:
 
 ```bash
-dotnet add package Mediator
+dotnet add package Mediator.SourceGenerator
 ```
 
 ## Basic Usage
@@ -152,6 +152,8 @@ var app = builder.Build();
 
 1. **`ResultExceptionHandler`** — outermost, catches unhandled exceptions
 2. **`ResultValidationBehavior`** — innermost, short-circuits invalid messages
+
+Both are open generic registrations over the message and its response type, constrained to `Result<T, Error>` through the core `IFailable<TSelf, TError>` interface. The container closes them for every message that returns a `Result<T, Error>` (the validation behavior also needs the message to implement `IValidate`) and skips every other message. Messages that return something else, or a `Result<T, TError>` with an error type other than `Error`, can live in the same application and are left alone. No per-message registration and no assembly scanning is needed.
 
 ## Sending Messages
 
@@ -319,7 +321,8 @@ If the handler throws, `ResultExceptionHandler` converts it to an `InternalError
 | `IResultRequest<T>` | Interface | Request returning `Result<T, Error>` |
 | `IResultRequest` | Interface | Request returning `Result<Unit, Error>` |
 | `IValidate` | Interface | Self-validating message contract with `IsValid(out ValidationError?)` |
-| `ResultValidationBehavior<TMessage, T>` | Pipeline Behavior | Auto-validates messages implementing `IValidate` before handler execution |
-| `ResultExceptionHandler<TMessage, T>` | Exception Handler | Converts unhandled exceptions to `Failure` with `InternalError` |
+| `ResultValidationBehavior<TMessage, TResponse>` | Pipeline Behavior | Auto-validates messages implementing `IValidate` before handler execution; `TResponse` is a `Result<T, Error>` |
+| `ResultExceptionHandler<TMessage, TResponse>` | Exception Handler | Converts unhandled exceptions to `Failure` with `InternalError`; `TResponse` is a `Result<T, Error>` |
 | `ServiceCollectionExtensions.AddDarkPeakMediatorBehaviors()` | Extension Method | Registers both pipeline behaviors in correct order |
+| `IFailable<TSelf, TError>` (core, namespace `DarkPeak.Functional`) | Interface | Implemented by `Result<T, TError>`; lets the behaviors above be open generic and apply only to results |
 | `SenderExtensions.SendResult()` | Extension Method | Typed overloads on `ISender` for sending `IResultCommand`, `IResultQuery`, and `IResultRequest` |

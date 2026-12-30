@@ -313,6 +313,22 @@ var retry = Retry.WithMaxAttempts(3)
 
 If you relied on a later call replacing an earlier one, for example to override a hook configured by shared setup code, register only the callback you want to keep.
 
+The Mediator behaviors `ResultExceptionHandler` and `ResultValidationBehavior` now take the whole response type as their second type parameter instead of the success type, so they are `ResultExceptionHandler<TMessage, TResponse>` and `ResultValidationBehavior<TMessage, TResponse>`, where `TResponse` is a `Result<T, Error>` (the constraint is the new `IFailable<TSelf, TError>` interface, which `Result<T, TError>` implements). In 1.x, `AddDarkPeakMediatorBehaviors()` registered them as open generics over the success type, which a container cannot close for `IPipelineBehavior<TMessage, TResponse>`, so it threw an `ArgumentException` the first time the pipeline was resolved. In 2.0 the same call works for every message that returns a `Result<T, Error>`, and `AddDarkPeakMediatorBehaviors()` needs no change. Only code that names the behavior types, for example to register them for one message, changes:
+
+Before:
+
+```csharp
+services.AddSingleton<IPipelineBehavior<CreateOrder, Result<Order, Error>>,
+    ResultExceptionHandler<CreateOrder, Order>>();
+```
+
+After:
+
+```csharp
+services.AddSingleton<IPipelineBehavior<CreateOrder, Result<Order, Error>>,
+    ResultExceptionHandler<CreateOrder, Result<Order, Error>>>();
+```
+
 ## Dependencies
 
 - `DarkPeak.Functional.EntityFramework` references `Microsoft.EntityFrameworkCore` 11.x.

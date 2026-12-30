@@ -96,6 +96,7 @@ All packages are versioned together and released simultaneously via the manual R
 - **`Memoize`** — Function caching with TTL, LRU eviction, and pluggable distributed cache via `ICacheProvider<TKey, TValue>`. `MemoizeOptions.WithName` names the cache and `OnCacheEvent` adds an additive `Action<CacheEvent>` handler (`CacheEventKind`: `MemoryHit`, `ProviderHit`, `Miss`, `Expiration`, `Eviction`). Handlers are raised after the cache lock is released: `MemoizeCache` records what happened in a `CacheOutcome` while locked and reports it afterwards.
 - **`MemoizeResult`** — Function caching for `Result<T, TError>`-returning functions that only caches successful results. Failed results pass through uncached so subsequent calls retry the computation. Entry point: `MemoizeResult.Func()` / `MemoizeResult.FuncAsync()`
 - **`Unit`** — Valueless type representing a successful operation with no return value. Located in the core `DarkPeak.Functional` namespace.
+- **`IFailable<TSelf, TError>`** — Public interface implemented (explicitly) by `Result<T, TError>`: `static abstract TSelf Fail(TError)` and `bool TryGetError(out TError)`, which never throws. It lets generic code, such as the Mediator behaviors, be written for every `Result<T, Error>` without knowing `T`, using a `TResponse : IFailable<TResponse, Error>` constraint that needs no cast or reflection. Only `Result` implements it; do not add members that can throw.
 
 ### JSON Serialization (`DarkPeak.Functional.Json`)
 
@@ -156,8 +157,9 @@ Integrates with the [Mediator](https://github.com/martinothamar/Mediator) source
   - `IResultQuery<T>` — Query returning `Result<T, Error>`
   - `IResultRequest<T>` — Request returning `Result<T, Error>`. `IResultRequest` returns `Result<Unit, Error>`.
 - **`IValidate`** — Self-validating message interface with `bool IsValid(out ValidationError? error)`. Implement on commands/queries to enable automatic validation.
-- **`ResultValidationBehavior<TMessage, T>`** — `IPipelineBehavior` that short-circuits invalid messages (those implementing `IValidate`) with a `Failure` containing the `ValidationError`.
-- **`ResultExceptionHandler<TMessage, T>`** — `MessageExceptionHandler` that catches unhandled exceptions and converts them to `Failure` with `InternalError`, preventing exceptions from escaping the pipeline.
+- **`ResultValidationBehavior<TMessage, TResponse>`** — `IPipelineBehavior` that short-circuits invalid messages (those implementing `IValidate`) with a `Failure` containing the `ValidationError`.
+- **`ResultExceptionHandler<TMessage, TResponse>`** — `MessageExceptionHandler` that catches unhandled exceptions and converts them to `Failure` with `InternalError`, preventing exceptions from escaping the pipeline.
+- **Open generics over the whole response** — `TResponse` is constrained to `IFailable<TResponse, Error>`, which only `Result<T, Error>` satisfies, so `AddDarkPeakMediatorBehaviors()` closes the behaviors for every Result-returning message and the container skips all other messages (a constraint violation is skipped when resolving `IEnumerable<IPipelineBehavior<,>>`). Do not make a behavior generic over the success type `T`: a container cannot close `IPipelineBehavior<TMessage, Result<T, Error>>` from `IPipelineBehavior<,>`. Test behaviors through a real `ServiceCollection`, `AddMediator()` and `ISender` (see `MediatorPipelineShould`), not only by calling `Handle`.
 - **`SenderExtensions`** — Typed `SendResult()` extension methods on `ISender` for `IResultCommand<T>`, `IResultCommand`, `IResultQuery<T>`, `IResultRequest<T>`, and `IResultRequest`.
 - **`ServiceCollectionExtensions`** — `AddDarkPeakMediatorBehaviors()` registers both pipeline behaviors in recommended order: exception handler (outermost) → validation (innermost).
 
