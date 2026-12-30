@@ -10,6 +10,7 @@ DarkPeak.Functional 2.0 is a breaking release for .NET 11 and C# 15. C# 15 can n
 | Packages | Eight packages at 1.x | The same eight packages, versioned together on the 2.x line, plus the new `DarkPeak.Functional.Logging` and `DarkPeak.Functional.OpenTelemetry` |
 | `Option`, `Result`, `Validation`, `Either` | `abstract record` | `closed record`: switches over the cases are exhaustive, and other assemblies cannot add cases |
 | `Error` | Open base record | Unchanged: still open, so your own error types keep working |
+| `Error.Metadata`, `ValidationError.Errors` | Mutable `Dictionary<,>`, shared with the caller | `IReadOnlyDictionary<,>` holding the error's own copy (field messages are copied on every read); assign any dictionary when you create the error; use `with` to change it |
 | `OneOf<T1, ..., T8>` and `OneOf.First(...)` etc. | Shipped | Removed: declare a C# `union` in your own assembly |
 | `either.ToOneOf()` / `oneOf.ToEither()` | Shipped | Removed: every other Option, Result and Either conversion is unchanged |
 | `Map`, `Filter`, `Bind` on `IAsyncEnumerable<T>` with synchronous delegates | Aliases for `Select`, `Where`, `SelectMany` | Removed: call `Select`, `Where`, `SelectMany` |
@@ -258,6 +259,50 @@ Either<string, int> roundTrip = choice switch
 ### Persisted or public payloads
 
 Compare real JSON fixtures before you replace a `OneOf` in a contract. In .NET 11, `System.Text.Json` serializes the active union value: `Label` holding `"hello"` becomes `"hello"`, and holding `42` becomes `42`, and those values deserialize back. Two object-shaped cases are ambiguous: deserializing `{"Address":"a@b.c"}` into `ContactPoint` throws `JsonException: JSON value type 'Object' is ambiguous for union type 'ContactPoint' because multiple case types can use this value type`. Classify such unions explicitly with `[JsonUnion(TypeClassifier = ...)]` and a `JsonTypeClassifier`, or keep a stable DTO at the boundary.
+
+## Error Metadata and Field Errors
+
+`Error.Metadata` is now `IReadOnlyDictionary<string, object>?` and `ValidationError.Errors` is now `IReadOnlyDictionary<string, string[]>?`. In 1.x both were `Dictionary` properties on otherwise immutable records. An error is a value that is shared freely (kept in a static field, logged, passed through a pipeline or to several handlers), so any holder could add, replace or remove entries and every other holder saw the change. Now that cannot compile.
+
+A read-only interface alone would still share the caller's dictionary, so each error also keeps its own copy, taken when the error is created:
+
+- Changing the dictionary you assigned, or one of its arrays, no longer changes the error.
+- The dictionaries you read back cannot be changed, even by casting them to `IDictionary<,>`.
+- Every read of a field's messages in `ValidationError.Errors` returns a new array, so writing into it does not change the error. That includes arrays reached through the indexer, `TryGetValue`, `Values` or enumeration, and the arrays that `ToValidationProblemDetails()` passes to ASP.NET Core.
+- The copy keeps the key comparer of a source `Dictionary`, such as `StringComparer.OrdinalIgnoreCase`.
+- The `Metadata` copy is shallow. Its values are not cloned, so store values that do not change, such as strings, numbers and records.
+
+Errors derived with `with` share the copy. Records still compare these properties by reference, so two errors created separately from the same dictionary instance, which were `==` in 1.x, are no longer equal.
+
+Creating an error does not change. A `Dictionary` initializer, `ToDictionary` and frozen or immutable dictionaries all assign:
+
+```csharp
+var error = new ValidationError
+{
+    Message = "Invalid order",
+    Errors = new Dictionary<string, string[]> { ["Quantity"] = ["must be positive"] },
+    Metadata = new Dictionary<string, object> { ["orderId"] = "o-1" },
+};
+```
+
+Code that changed an existing error no longer compiles (`CS0200` for the indexer, `CS1061` for `Add` or `Remove`). Create a new error with `with` instead:
+
+Before:
+
+```csharp
+error.Metadata!["attempt"] = 2;
+```
+
+After:
+
+```csharp
+var retried = error with
+{
+    Metadata = new Dictionary<string, object>(error.Metadata ?? new Dictionary<string, object>()) { ["attempt"] = 2 },
+};
+```
+
+Code that passed the property to an API taking `Dictionary<,>` or `IDictionary<,>` needs a copy, for example `error.Errors?.ToDictionary()`. ASP.NET Core's `Results.ValidationProblem` and `HttpValidationProblemDetails` accept the read-only dictionary as it is. JSON is unchanged: both properties serialize and deserialize as before, and `Metadata` values still read back as `JsonElement`. `UnrecognizedError.AdditionalProperties` stays a `Dictionary`, because `System.Text.Json` requires extension data to be mutable.
 
 ## Async Streams
 

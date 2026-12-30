@@ -231,6 +231,21 @@ public class ProblemDetailsExtensionsShould
     }
 
     [Test]
+    public async Task ToValidationProblemDetails_does_not_let_the_problem_details_change_the_error()
+    {
+        var error = new ValidationError
+        {
+            Message = "Validation failed",
+            Errors = new Dictionary<string, string[]> { ["Name"] = ["Name is required"] }
+        };
+
+        var problemDetails = error.ToValidationProblemDetails();
+        problemDetails.Errors["Name"][0] = "changed";
+
+        await Assert.That(error.Errors!["Name"]).IsEquivalentTo(["Name is required"]);
+    }
+
+    [Test]
     public async Task ToValidationProblemDetails_handles_null_errors_dictionary()
     {
         var error = new ValidationError { Message = "Validation failed" };

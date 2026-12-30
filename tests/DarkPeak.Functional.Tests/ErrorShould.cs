@@ -26,6 +26,130 @@ public class ErrorShould
     }
 
     [Test]
+    public async Task Not_let_consumers_mutate_the_metadata_or_field_errors_of_a_shared_error()
+    {
+        var errors = SnippetCompiler.Errors("""
+            var error = new ValidationError
+            {
+                Message = "m",
+                Errors = new Dictionary<string, string[]> { ["Name"] = ["required"] },
+                Metadata = new Dictionary<string, object> { ["attempt"] = 1 },
+            };
+            error.Metadata!["attempt"] = 2;
+            error.Errors!.Add("Email", ["invalid"]);
+            """);
+
+        await Assert.That(errors).IsEquivalentTo(["CS0200", "CS1061"]);
+    }
+
+    [Test]
+    public async Task Accept_any_read_only_dictionary_for_metadata_and_field_errors()
+    {
+        var errors = SnippetCompiler.Errors("""
+            var fields = new[] { ("Name", "required") };
+            var a = new ValidationError
+            {
+                Message = "m",
+                Errors = fields.ToDictionary(field => field.Item1, field => new[] { field.Item2 }),
+                Metadata = new Dictionary<string, object> { ["attempt"] = 1 },
+            };
+            var b = new ValidationError
+            {
+                Message = "m",
+                Errors = System.Collections.Frozen.FrozenDictionary.ToFrozenDictionary(a.Errors!),
+                Metadata = System.Collections.Immutable.ImmutableDictionary<string, object>.Empty.Add("attempt", 1),
+            };
+            IReadOnlyDictionary<string, string[]>? fieldErrors = b.Errors;
+            IReadOnlyDictionary<string, object>? metadata = b.Metadata;
+            """);
+
+        await Assert.That(errors).IsEmpty();
+    }
+
+    [Test]
+    public async Task Keep_its_own_copy_of_the_metadata_when_the_source_dictionary_changes()
+    {
+        var payload = new List<int> { 1 };
+        var source = new Dictionary<string, object> { ["attempt"] = 1, ["payload"] = payload };
+        var error = new NotFoundError { Message = "m", Metadata = source };
+
+        source["attempt"] = 2;
+        source["added"] = true;
+        source.Remove("payload");
+
+        await Assert.That(error.Metadata!.Count).IsEqualTo(2);
+        await Assert.That(error.Metadata["attempt"]).IsEqualTo(1);
+        await Assert.That(error.Metadata["payload"]).IsSameReferenceAs(payload);
+    }
+
+    [Test]
+    public async Task Keep_its_own_copy_of_the_field_errors_and_messages_when_the_source_changes()
+    {
+        var messages = new[] { "required" };
+        var source = new Dictionary<string, string[]> { ["Name"] = messages };
+        var error = new ValidationError { Message = "m", Errors = source };
+
+        messages[0] = "changed";
+        source["Email"] = ["invalid"];
+
+        await Assert.That(error.Errors!.Keys).IsEquivalentTo(["Name"]);
+        await Assert.That(error.Errors["Name"]).IsEquivalentTo(["required"]);
+    }
+
+    [Test]
+    public async Task Not_change_when_a_reader_modifies_the_collections_it_was_given()
+    {
+        var error = new ValidationError
+        {
+            Message = "m",
+            Errors = new Dictionary<string, string[]> { ["Name"] = ["required"] },
+            Metadata = new Dictionary<string, object> { ["attempt"] = 1 },
+        };
+
+        TryWrite(error.Metadata, "attempt", (object)2);
+        TryWrite(error.Errors, "Email", new[] { "invalid" });
+        error.Errors!["Name"][0] = "changed by indexer";
+        error.Errors.TryGetValue("Name", out var viaTryGetValue);
+        viaTryGetValue![0] = "changed by TryGetValue";
+        foreach (var (_, fieldMessages) in error.Errors)
+            fieldMessages[0] = "changed by enumeration";
+        foreach (var fieldMessages in error.Errors.Values)
+            fieldMessages[0] = "changed by Values";
+
+        await Assert.That(error.Metadata!["attempt"]).IsEqualTo(1);
+        await Assert.That(error.Errors.Keys).IsEquivalentTo(["Name"]);
+        await Assert.That(error.Errors["Name"]).IsEquivalentTo(["required"]);
+    }
+
+    private static void TryWrite<TValue>(IReadOnlyDictionary<string, TValue>? dictionary, string key, TValue value)
+    {
+        try
+        {
+            ((IDictionary<string, TValue>)dictionary!)[key] = value;
+        }
+        catch (Exception exception) when (exception is InvalidCastException or NotSupportedException)
+        {
+        }
+    }
+
+    [Test]
+    public async Task Keep_the_key_comparer_of_a_source_dictionary_and_share_its_copy_with_derived_errors()
+    {
+        var error = new ValidationError
+        {
+            Message = "m",
+            Errors = new Dictionary<string, string[]>(StringComparer.OrdinalIgnoreCase) { ["Name"] = ["required"] },
+            Metadata = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase) { ["Attempt"] = 1 },
+        };
+        var derived = error with { Code = "VALIDATION" };
+
+        await Assert.That(error.Errors!["name"]).IsEquivalentTo(["required"]);
+        await Assert.That(error.Metadata!["attempt"]).IsEqualTo(1);
+        await Assert.That(derived.Errors).IsSameReferenceAs(error.Errors);
+        await Assert.That(derived.Metadata).IsSameReferenceAs(error.Metadata);
+    }
+
+    [Test]
     public async Task Create_not_found_error_with_resource_info()
     {
         var error = new NotFoundError

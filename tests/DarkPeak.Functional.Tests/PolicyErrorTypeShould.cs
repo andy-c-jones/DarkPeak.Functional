@@ -1,6 +1,3 @@
-using Microsoft.CodeAnalysis;
-using Microsoft.CodeAnalysis.CSharp;
-
 namespace DarkPeak.Functional.Tests;
 
 /// <summary>
@@ -10,45 +7,7 @@ namespace DarkPeak.Functional.Tests;
 /// </summary>
 public class PolicyErrorTypeShould
 {
-    private const string Usings = """
-        global using System;
-        global using System.Threading;
-        global using System.Threading.Tasks;
-        global using DarkPeak.Functional;
-        global using DarkPeak.Functional.Extensions;
-        """;
-
-    private static readonly Lazy<MetadataReference[]> References = new(() =>
-        ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!)
-            .Split(Path.PathSeparator)
-            .Select(path => (MetadataReference)MetadataReference.CreateFromFile(path))
-            .ToArray());
-
-    private static string[] Errors(string body)
-    {
-        var source = $$"""
-            public static class Snippet
-            {
-                static NotFoundError Missing => new() { Message = "missing" };
-
-                public static async Task Run()
-                {
-                    {{body}}
-                }
-            }
-            """;
-
-        var compilation = CSharpCompilation.Create(
-            "Snippet",
-            [CSharpSyntaxTree.ParseText(Usings), CSharpSyntaxTree.ParseText(source)],
-            References.Value,
-            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, nullableContextOptions: NullableContextOptions.Enable));
-
-        return compilation.GetDiagnostics()
-            .Where(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error)
-            .Select(diagnostic => diagnostic.Id)
-            .ToArray();
-    }
+    private static string[] Errors(string body) => SnippetCompiler.Errors(body);
 
     [Test]
     public async Task Compile_error_typed_operations()

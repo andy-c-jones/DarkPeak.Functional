@@ -134,7 +134,7 @@ public static class Reminders
 
 - Types a framework forces to be mutable: EF Core entities, `IOptions<T>` classes, serializer DTOs, `HttpContext`. Keep them at the edge and map to immutable domain records straight away. See `examples/Boundaries.cs` and `entityframework.md`.
 - A measured hot path (benchmark first) and the internals of a performance-critical type. Keep the mutation private and expose an immutable API.
-- Never let a mutable collection or `Dictionary` cross a public signature. `Error.Metadata` and `ValidationError.Errors` are `Dictionary` properties: build them once, never mutate them afterwards.
+- Never let a mutable collection or `Dictionary` cross a public signature: expose `IReadOnlyList<T>` or `IReadOnlyDictionary<TKey, TValue>`, as `Error.Metadata` and `ValidationError.Errors` do, and copy what you are given (those two keep their own copy). Build the dictionary once when you create the error and never mutate it afterwards.
 
 ## 6. Feature status (checked by compiling on .NET SDK 11.0.101, default language version, no preview flag)
 
