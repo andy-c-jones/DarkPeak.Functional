@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <PackageId>DarkPeak.Functional.Storage</PackageId>
+    <Description>A small key-based object store for DarkPeak.Functional: write, read, find, delete and list objects with Result&lt;T, Error&gt;, with streaming reads and writes, atomic create-only and replace, and a native local file system implementation. Azure Blob Storage and Amazon S3 stores live in their own packages.</Description>
+    <PackageTags>functional;storage;object-store;blob;file-system;streams;result;railway;observability</PackageTags>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <None Include="../../README.md" Pack="true" PackagePath="/" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\DarkPeak.Functional\DarkPeak.Functional.csproj" />
+    <InternalsVisibleTo Include="DarkPeak.Functional.Storage.Tests" />
+  </ItemGroup>
+
+</Project>

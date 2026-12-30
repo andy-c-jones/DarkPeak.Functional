@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="TUnit" Version="1.*" />
+    <PackageReference Include="Microsoft.Extensions.DependencyInjection" Version="11.*" />
+    <ProjectReference Include="..\..\src\DarkPeak.Functional.Storage\DarkPeak.Functional.Storage.csproj" />
+    <ProjectReference Include="..\..\src\DarkPeak.Functional\DarkPeak.Functional.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- The contract suite and its helpers are shared with the provider test projects. -->
+    <Compile Include="..\Shared\Storage\**\*.cs" LinkBase="Shared" />
+  </ItemGroup>
+
+</Project>
