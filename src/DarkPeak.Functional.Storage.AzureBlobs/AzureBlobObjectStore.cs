@@ -21,12 +21,15 @@ namespace DarkPeak.Functional.Storage.AzureBlobs;
 /// <see cref="ListAsync"/>.
 /// </para>
 /// <para>
-/// <b>Writes</b> are all or nothing. An object that fits in one block is sent as one Put Blob; a larger or
-/// unknown-length object is staged in blocks and published by one Put Block List, so a failure at any point before
-/// the commit leaves the key as it was. <see cref="WriteMode.CreateOnly"/> sends <c>If-None-Match: *</c> with the
-/// commit request, so a lost race is a <see cref="ConflictError"/>. Memory is bounded by the block size times the
-/// parallelism, never by the object size. A write that fails or is cancelled may still have committed on the service
-/// when its acknowledgement was lost; never retry a create-only write blindly.
+/// <b>Writes</b> are all or nothing. An object that fits in one block (up to and including <c>BlockSize</c> bytes) is
+/// sent as one Put Blob, whether its length was declared or not: input of unknown length is read up to one block plus
+/// one byte first, to tell an object that fits from a larger one, and it is a single Put Blob when it fits. A larger
+/// object is staged in blocks and published by one Put Block List, so a failure at any point before the commit leaves
+/// the key as it was. <see cref="WriteMode.CreateOnly"/> sends <c>If-None-Match: *</c> with the commit request, so a
+/// lost race is a <see cref="ConflictError"/>. Memory does not grow with the object size: it is on the order of a few
+/// blocks (about <c>BlockSize × (MaxConcurrency + 1)</c> while staging, plus a pooled buffer for the first block, which
+/// the array pool may round up), a budget to plan with and not a hard ceiling. A write that fails or is cancelled may
+/// still have committed on the service when its acknowledgement was lost; never retry a create-only write blindly.
 /// </para>
 /// <para>
 /// <b>Reads</b> stream from one download request. The SDK resumes an interrupted read from its offset, pinned to the
@@ -100,7 +103,7 @@ public sealed class AzureBlobObjectStore : IObjectStore
             return Result.Failure<Unit, Error>(nameError);
         }
 
-        var source = new UploadSource(content, contentLength);
+        var source = new UploadSource(content, contentLength, cancellationToken);
         byte[]? rented = null;
         try
         {

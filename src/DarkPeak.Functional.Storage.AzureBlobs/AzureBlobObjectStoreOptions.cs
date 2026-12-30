@@ -46,8 +46,9 @@ public sealed class AzureBlobObjectStoreOptions
 
     /// <summary>
     /// Gets or sets the size of a block, in bytes, which is both the largest object sent as a single request and the
-    /// size of the blocks a larger object is split into. The store buffers at most one block per parallel upload and
-    /// never the whole object, so peak memory for an upload is about <c>BlockSize × (MaxConcurrency + 1)</c>. When the
+    /// size of the blocks a larger object is split into. The store never buffers the whole object, and memory for an
+    /// upload is on the order of <c>BlockSize × (MaxConcurrency + 1)</c> (a budget, not a ceiling: pooled buffers are
+    /// rounded up and the first block of an object is read ahead). When the
     /// length is declared and needs more than 50,000 blocks, the store raises the block size for that upload. The
     /// default is <see cref="DefaultBlockSize"/>; the largest allowed is 1 GiB.
     /// </summary>

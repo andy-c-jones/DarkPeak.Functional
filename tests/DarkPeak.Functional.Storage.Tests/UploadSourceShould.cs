@@ -115,6 +115,32 @@ public sealed class UploadSourceShould
     }
 
     [Test]
+    public async Task Not_treat_an_exception_as_cancellation_just_because_it_is_an_operation_canceled_exception()
+    {
+        var failure = new TaskCanceledException("the producer's own request timed out");
+        var source = new UploadSource(new FailingStream(1_000, failure), cancellationToken: CancellationToken.None);
+
+        var thrown = await Assert.ThrowsAsync<TaskCanceledException>(async () => await ContractStreams.ReadAllAsync(source, CancellationToken.None));
+
+        await Assert.That(thrown).IsSameReferenceAs(failure);
+        await Assert.That(source.SourceException).IsSameReferenceAs(failure);
+        await Assert.ThrowsAsync<TaskCanceledException>(() => Task.Run(source.ThrowIfSourceFailed));
+    }
+
+    [Test]
+    public async Task Not_record_an_operation_canceled_exception_while_the_callers_token_is_cancelled()
+    {
+        using var cts = new CancellationTokenSource();
+        await cts.CancelAsync();
+        var source = new UploadSource(new FailingStream(1_000, new OperationCanceledException()), cancellationToken: cts.Token);
+
+        await Assert.ThrowsAsync<OperationCanceledException>(async () => await ContractStreams.ReadAllAsync(source, CancellationToken.None));
+        await Assert.ThrowsAsync<OperationCanceledException>(() => Task.Run(() => source.CopyTo(Stream.Null)));
+
+        await Assert.That(source.SourceException).IsNull();
+    }
+
+    [Test]
     public async Task Reject_a_stream_that_cannot_be_read_and_a_negative_length()
     {
         await Assert.ThrowsAsync<ArgumentException>(() => Task.Run(() => new UploadSource(new WriteOnlyStream())));

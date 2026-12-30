@@ -7,7 +7,10 @@ namespace DarkPeak.Functional.Storage;
 /// input the same way, and it makes three things observable that an SDK would otherwise blur together:
 /// <list type="bullet">
 ///   <item>an exception thrown by the caller's own stream is remembered (<see cref="SourceException"/>), so the
-///   provider can rethrow it unchanged instead of reporting a storage failure;</item>
+///   provider can rethrow it unchanged instead of reporting a storage failure. That includes an
+///   <see cref="OperationCanceledException"/> the stream throws on its own while neither the caller's token nor the
+///   token of the read is cancelled (a producer that timed out, say): it is the source's exception, not a request
+///   to stop, and it must not be mistaken for a network timeout of the store;</item>
 ///   <item>a declared <c>contentLength</c> is enforced exactly: a source that is shorter, or longer, fails before the
 ///   last bytes are handed to the SDK (<see cref="LengthError"/>), so nothing is committed from a wrong length;</item>
 ///   <item>the number of bytes read is counted (<see cref="BytesRead"/>).</item>
@@ -16,7 +19,7 @@ namespace DarkPeak.Functional.Storage;
 /// </summary>
 /// <example>
 /// <code>
-/// var source = new UploadSource(content, contentLength);
+/// var source = new UploadSource(content, contentLength, cancellationToken);
 /// try
 /// {
 ///     await sdk.UploadAsync(source, cancellationToken);
@@ -24,10 +27,10 @@ namespace DarkPeak.Functional.Storage;
 /// }
 /// catch (Exception ex)
 /// {
-///     source.ThrowIfSourceFailed();                         // the caller's own exception wins
+///     source.ThrowIfSourceFailed();                         // the caller's own exception wins, cancellation included
 ///     if (source.LengthError is { } error) return Failure(error);
-///     if (ex is OperationCanceledException) throw;
-///     return Failure(MapSdkError(ex));
+///     if (cancellationToken.IsCancellationRequested) throw; // only the caller's cancellation is rethrown here
+///     return Failure(MapSdkError(ex));                      // an SDK network timeout is a failure, not a cancellation
 /// }
 /// </code>
 /// </example>
@@ -35,6 +38,7 @@ public sealed class UploadSource : Stream
 {
     private readonly Stream _inner;
     private readonly long? _declared;
+    private readonly CancellationToken _cancellationToken;
     private long _read;
     private bool _endConfirmed;
 
@@ -43,8 +47,14 @@ public sealed class UploadSource : Stream
     /// </summary>
     /// <param name="inner">The caller's stream, positioned where the bytes start.</param>
     /// <param name="contentLength">The exact number of bytes the stream will produce, when known.</param>
-    public UploadSource(Stream inner, long? contentLength = null)
+    /// <param name="cancellationToken">
+    /// The token the caller gave the write. An <see cref="OperationCanceledException"/> from the stream while this
+    /// token is cancelled is cancellation, so it is not recorded as the source's own failure. Pass it, or a source
+    /// that throws <see cref="OperationCanceledException"/> by itself is still ignored.
+    /// </param>
+    public UploadSource(Stream inner, long? contentLength = null, CancellationToken cancellationToken = default)
     {
+        _cancellationToken = cancellationToken;
         _inner = inner ?? throw new ArgumentNullException(nameof(inner));
         if (!inner.CanRead)
         {
@@ -66,8 +76,10 @@ public sealed class UploadSource : Stream
     public long BytesRead => Interlocked.Read(ref _read);
 
     /// <summary>
-    /// Gets the exception the caller's stream threw, if it threw one. Cancellation is not recorded: providers
-    /// propagate it by examining their own token.
+    /// Gets the exception the caller's stream threw, if it threw one. Cancellation is not recorded: an
+    /// <see cref="OperationCanceledException"/> counts as cancellation only while the token of the read or the
+    /// caller's token passed to the constructor is cancelled, and providers propagate that by examining their own
+    /// token. One that the stream throws by itself with both tokens live is recorded like any other exception.
     /// </summary>
     public Exception? SourceException { get; private set; }
 
@@ -205,7 +217,7 @@ public sealed class UploadSource : Stream
         {
             got = await _inner.ReadAsync(buffer[..limit], cancellationToken).ConfigureAwait(false);
         }
-        catch (Exception ex) when (Record(ex))
+        catch (Exception ex) when (Record(ex, cancellationToken))
         {
             throw;
         }
@@ -221,10 +233,13 @@ public sealed class UploadSource : Stream
     private int Limit(int requested) =>
         _declared is { } declared ? (int)Math.Min(requested, declared - _read) : requested;
 
-    // Records the source's own failures without catching them: the exception filter returns false.
-    private bool Record(Exception exception)
+    // Records the source's own failures without catching them: the exception filter returns false. Cancellation is not the
+    // source's failure, but an OperationCanceledException only is cancellation while a token it could stem from is
+    // cancelled: one thrown with both tokens live (a producer that timed out) is the source's own exception.
+    private bool Record(Exception exception, CancellationToken readToken = default)
     {
-        if (exception is not OperationCanceledException)
+        if (exception is not OperationCanceledException
+            || (!_cancellationToken.IsCancellationRequested && !readToken.IsCancellationRequested))
         {
             SourceException ??= exception;
         }
@@ -283,7 +298,7 @@ public sealed class UploadSource : Stream
         {
             probed = await _inner.ReadAsync(probe, cancellationToken).ConfigureAwait(false);
         }
-        catch (Exception ex) when (Record(ex))
+        catch (Exception ex) when (Record(ex, cancellationToken))
         {
             throw;
         }

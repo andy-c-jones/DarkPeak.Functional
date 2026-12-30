@@ -325,6 +325,60 @@ public abstract class ObjectStoreContract
         await Assert.That(await ReadAsync(store, key)).IsEquivalentTo(original);
     }
 
+    // A source that throws OperationCanceledException by itself (a producer that timed out, or an HttpClient with its own
+    // timeout) while the caller's token is live is the source's exception: it propagates unchanged. It is neither a
+    // network timeout of the store nor a cancellation by the caller.
+    [Test]
+    [Arguments(1_000L, -1L, false)]
+    [Arguments(300_000L, 2_000_000L, false)]
+    [Arguments(1_000L, -1L, true)]
+    public async Task A_source_that_cancels_itself_propagates_its_own_exception_and_publishes_nothing(
+        long bytesBeforeFailure, long declaredLength, bool taskCanceled)
+    {
+        var store = await GetStoreAsync();
+        var key = Key();
+        OperationCanceledException failure = taskCanceled
+            ? new TaskCanceledException("the producer's own request timed out")
+            : new OperationCanceledException("the producer gave up");
+
+        var thrown = await Catch(() => store.PutAsync(
+            key, new FailingStream(bytesBeforeFailure, failure), WriteMode.CreateOnly, declaredLength < 0 ? null : declaredLength));
+
+        await Assert.That(thrown).IsSameReferenceAs(failure);
+        await Assert.That(await ExistsAsync(store, key)).IsFalse();
+    }
+
+    // The same beyond the first block or part, where a provider has already started its multipart upload.
+    [Test]
+    public async Task A_source_that_cancels_itself_after_the_first_block_propagates_its_own_exception_and_publishes_nothing()
+    {
+        var store = await GetStoreAsync();
+        var key = Key();
+        var failure = new OperationCanceledException("the producer gave up");
+        var bytes = Profile.LargeUploadBytes / 2;
+
+        var unknown = await Catch(() => store.PutAsync(key, new FailingStream(bytes, failure), WriteMode.CreateOnly));
+        var declared = await Catch(() => store.PutAsync(
+            key, new FailingStream(bytes, failure), WriteMode.CreateOnly, Profile.LargeUploadBytes));
+
+        await Assert.That(unknown).IsSameReferenceAs(failure);
+        await Assert.That(declared).IsSameReferenceAs(failure);
+        await Assert.That(await ExistsAsync(store, key)).IsFalse();
+    }
+
+    private static async Task<Exception?> Catch(Func<Task> action)
+    {
+        try
+        {
+            await action();
+            return null;
+        }
+        catch (Exception ex)
+        {
+            return ex;
+        }
+    }
+
     [Test]
     public async Task Cancelling_an_upload_propagates_and_publishes_nothing()
     {

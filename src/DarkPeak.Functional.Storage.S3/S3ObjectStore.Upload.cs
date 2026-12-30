@@ -28,7 +28,7 @@ public sealed partial class S3ObjectStore
             return Result.Failure<Unit, Error>(nameError);
         }
 
-        var source = new UploadSource(content, contentLength);
+        var source = new UploadSource(content, contentLength, cancellationToken);
         try
         {
             return await UploadAsync(source, name, mode, cancellationToken).ConfigureAwait(false);

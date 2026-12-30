@@ -17,7 +17,7 @@ internal sealed class InMemoryObjectStore : IObjectStore
         StorageKey key, Stream content, WriteMode mode, long? contentLength = null, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        var source = new UploadSource(content, contentLength);
+        var source = new UploadSource(content, contentLength, cancellationToken);
         byte[] bytes;
         try
         {

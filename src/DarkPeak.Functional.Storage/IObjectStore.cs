@@ -9,7 +9,10 @@ namespace DarkPeak.Functional.Storage;
 /// <para>
 /// Every operation returns a <c>Result</c>. Caller cancellation is the exception: it propagates as
 /// <see cref="OperationCanceledException"/> and is never turned into a failure. So are exceptions thrown by the
-/// caller's own source stream: they propagate unchanged and are never reported as a storage outage.
+/// caller's own source stream or callback: they propagate unchanged and are never reported as a storage outage. That
+/// includes an <see cref="OperationCanceledException"/> the source throws by itself while the caller's token is not
+/// cancelled (a producer that timed out, say): it is the source's exception, neither a cancellation by the caller nor a
+/// timeout of the store. A request to the service that times out is a <see cref="TimeoutError"/> failure.
 /// </para>
 /// <para>
 /// Implementations are thread-safe and meant to be shared. Use <see cref="ObjectStoreExtensions"/> for the common

@@ -11,8 +11,10 @@ namespace DarkPeak.Functional.Storage.Local;
 /// <para>
 /// <b>Writes never publish a partial object.</b> The content is copied to a file in <c>&lt;root&gt;/staging</c>, on the same
 /// file system, and only then moved to its final name. The <c>objects</c> and <c>staging</c> directories must be real
-/// directories on one volume and are refused when either is a link: moving a file across volumes copies it, which is
-/// not atomic. Dedicate the root to the store. If the source fails, the declared length is wrong, the caller
+/// directories on one volume: moving a file across volumes copies it, which is not atomic. The store refuses a
+/// symbolic link or junction (a reparse point) in either place, but it cannot detect a mount point or bind mount, so
+/// keeping both on one volume is a requirement of a trusted deployment, not something the store verifies. Dedicate the
+/// root to the store. If the source fails, the declared length is wrong, the caller
 /// cancels or the process is killed, the object path is untouched; a killed process leaves only a staging file, which
 /// the store sweeps later (<see cref="LocalObjectStoreOptions.StaleStagingAge"/>).
 /// </para>
@@ -117,7 +119,7 @@ public sealed class LocalObjectStore : IObjectStore
         }
 
         cancellationToken.ThrowIfCancellationRequested();
-        var source = new UploadSource(content, contentLength);
+        var source = new UploadSource(content, contentLength, cancellationToken);
 
         if (!TryResolve(key, out var destination, out var resolveError))
         {

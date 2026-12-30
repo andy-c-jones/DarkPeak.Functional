@@ -65,18 +65,19 @@ public sealed class S3ObjectStoreOptions
     public int ListPageSize { get; set; } = MaximumListPageSize;
 
     /// <summary>
-    /// Gets or sets the size of one part of a multipart upload, 5 MiB to 1 GiB. A write holds one part in memory at a
-    /// time, so this is the unit of memory it needs. Input of unknown length that fits in one part is sent with a
-    /// single <c>PutObject</c>. A multipart upload has at most 10,000 parts, so input of unknown length is limited to
+    /// Gets or sets the size of one part of a multipart upload, 5 MiB to 1 GiB. A write holds about one part in memory
+    /// at a time, so this is the unit to budget memory in, not a hard ceiling (see the remarks). Input of unknown length
+    /// that fits in one part is sent with a single <c>PutObject</c>. A multipart upload has at most 10,000 parts, so input of unknown length is limited to
     /// ten thousand times this size and fails with <see cref="S3ObjectStore.ContentTooLargeCode"/> beyond it, while a
     /// known length that would need more parts gets larger parts, up to 1 GiB, and buffers that much instead.
     /// Defaults to 8 MiB.
     /// </summary>
     /// <remarks>
-    /// The buffer comes from the shared array pool, which rounds its size up to a power of two: budget up to twice
-    /// this size, and never more than 1 GiB (the default 8 MiB is a power of two, so it uses 8 MiB). The first part of
-    /// an unknown length is read into a buffer that grows by doubling, so a short object does not rent a whole part;
-    /// while it grows, the old and the new buffer exist together for a moment.
+    /// The buffer comes from the shared array pool, which rounds its size up to a power of two, so budget up to about
+    /// twice this size (the default 8 MiB is a power of two). The first part of an unknown length is read into a buffer
+    /// that grows by doubling, so a short object does not rent a whole part; while it grows, the old and the new buffer
+    /// exist together for a moment, and the store reads one byte beyond a full part to tell whether more follows. The
+    /// numbers describe this store's buffers, not what the AWS SDK allocates for the request itself.
     /// </remarks>
     public long PartSize { get; set; } = 8L * 1024 * 1024;
 

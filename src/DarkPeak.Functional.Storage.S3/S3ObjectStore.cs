@@ -30,7 +30,7 @@ namespace DarkPeak.Functional.Storage.S3;
 /// <see cref="S3ObjectStoreOptions.PartSize"/> bytes, 8 MiB by default. A known length that would need more than 10,000
 /// of them gets larger parts instead, up to the cap, so it buffers more than <c>PartSize</c>. An unknown length cannot
 /// be planned for: it is limited to 10,000 parts of <c>PartSize</c> (about 78 GiB by default), and bytes beyond that
-/// fail the write with the same error. Either way a write holds one part at a time, in a pooled buffer that is rounded
+/// fail the write with the same error. Either way a write holds about one part at a time, in a pooled buffer that is rounded
 /// up to a power of two; <see cref="S3ObjectStoreOptions.PartSize"/> says how much memory to budget.
 /// </para>
 /// <para>
