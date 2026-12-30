@@ -167,6 +167,7 @@ public static class ProblemDetailsExtensions
         ConflictError => (StatusCodes.Status409Conflict, "Conflict"),
         RateLimitError => (StatusCodes.Status429TooManyRequests, "Too Many Requests"),
         ExternalServiceError => (StatusCodes.Status502BadGateway, "Bad Gateway"),
+        TimeoutError => (StatusCodes.Status504GatewayTimeout, "Gateway Timeout"),
         InternalError => (StatusCodes.Status500InternalServerError, "Internal Server Error"),
         _ => (StatusCodes.Status500InternalServerError, "Internal Server Error")
     };

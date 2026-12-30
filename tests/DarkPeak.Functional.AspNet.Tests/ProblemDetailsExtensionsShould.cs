@@ -95,6 +95,18 @@ public class ProblemDetailsExtensionsShould
     }
 
     [Test]
+    public async Task ToProblemDetails_maps_TimeoutError_to_504()
+    {
+        var error = new TimeoutError { Message = "Inventory call timed out", Timeout = TimeSpan.FromSeconds(5) };
+
+        var problemDetails = error.ToProblemDetails();
+
+        await Assert.That(problemDetails.Status).IsEqualTo(StatusCodes.Status504GatewayTimeout);
+        await Assert.That(problemDetails.Title).IsEqualTo("Gateway Timeout");
+        await Assert.That(problemDetails.Detail).IsEqualTo("Inventory call timed out");
+    }
+
+    [Test]
     public async Task ToProblemDetails_maps_InternalError_to_500()
     {
         var error = new InternalError { Message = "Unexpected failure", ExceptionType = "NullReferenceException" };

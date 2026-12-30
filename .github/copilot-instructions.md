@@ -193,7 +193,7 @@ Integrates with the [Mediator](https://github.com/martinothamar/Mediator) source
 ### ASP.NET Integration (DarkPeak.Functional.AspNet)
 
 - **`ResultExtensions`** — Extension methods for converting `Result<T, Error>` to ASP.NET `IResult`:
-  - `ToIResult()` — Maps success to `200 OK`, errors to typed HTTP responses
+  - `ToIResult()` — Maps success to `200 OK`, errors to typed HTTP responses (`ExternalServiceError` → 502, `TimeoutError` → 504, `RateLimitError` → 429, unmapped errors → 500; `ProblemDetailsExtensions` uses the same statuses)
   - `ToCreatedResult()` — Maps success to `201 Created` with location header
   - `ToNoContentResult()` — Maps success to `204 No Content`
   - Async overloads for all methods accepting `Task<Result<T, Error>>`

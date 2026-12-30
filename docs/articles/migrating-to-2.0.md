@@ -15,6 +15,7 @@ DarkPeak.Functional 2.0 is a breaking release for .NET 11 and C# 15. C# 15 can n
 | `Map`, `Filter`, `Bind` on `IAsyncEnumerable<T>` with synchronous delegates | Aliases for `Select`, `Where`, `SelectMany` | Removed: call `Select`, `Where`, `SelectMany` |
 | `Timeout.Create()` | Entry point for timeout policies | Removed: call `TimeoutPolicy.Create()` |
 | `TimeoutPolicy`, `CircuitBreakerPolicy`, `BulkheadPolicy`, `ResiliencePolicy` builder methods | Generic over `TError`, cast their own errors at run time | `Result<T, Error>` only: a narrower error is a compile error, so widen it with `MapError` |
+| `TimeoutError` in `ToIResult` and `ToProblemDetails` | 500 Internal Server Error | 504 Gateway Timeout |
 
 Everything else stays: `Match`, `MatchAsync`, LINQ support, `Unit`, pipelines, validation, resilience policies, caching and all integration packages.
 
@@ -368,6 +369,14 @@ In 1.x, `HalfOpen` let every call through until one of them completed, so a burs
 Only the probe decides the half-open outcome. In 1.x, a slow call admitted while the circuit was still closed could finish after it opened: a late success closed the circuit at once, and a late failure reopened it or counted towards the next threshold. In 2.0 the breaker records the period each call was admitted in, and a call that completes after the circuit has changed state is ignored. Its caller still receives its result, but it cannot close, reopen or count against the circuit.
 
 Callers that retry `CircuitBreakerOpenError` keep working. Give the operation a deadline and honour its token, because a probe that never completes keeps the circuit half-open and rejecting.
+
+## ASP.NET Integration
+
+### `TimeoutError` maps to 504 Gateway Timeout
+
+`ToIResult`, `ToCreatedResult`, `ToNoContentResult` and `ToProblemDetails` now map `TimeoutError` to `504 Gateway Timeout` with the title `Gateway Timeout`. In 1.x it fell through to `500 Internal Server Error`, so a downstream call that ran out of time looked like a bug in your service, and clients, proxies and dashboards that treat 504 as a retryable upstream condition could not tell the difference. A 504 says what happened: the server, acting as a gateway to a dependency, did not get a response in time. It sits next to the existing `ExternalServiceError` → 502 mapping.
+
+If a client or test asserted on 500 for a timeout, expect 504. If you want a different status, map `TimeoutError` yourself before calling `ToIResult`.
 
 ## Behavior Notes
 
