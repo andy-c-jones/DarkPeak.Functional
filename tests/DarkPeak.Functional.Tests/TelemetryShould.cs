@@ -272,7 +272,7 @@ public class TelemetryShould
     {
         using var capture = new TelemetryCapture();
 
-        var result = await Timeout.Create()
+        var result = await TimeoutPolicy.Create()
             .WithTimeout(TimeSpan.FromMilliseconds(20))
             .ExecuteAsync<int, Error>(async ct =>
             {
@@ -294,7 +294,7 @@ public class TelemetryShould
     {
         using var capture = new TelemetryCapture();
 
-        await Timeout.Create().WithTimeout(TimeSpan.FromSeconds(5))
+        await TimeoutPolicy.Create().WithTimeout(TimeSpan.FromSeconds(5))
             .ExecuteAsync<int, Error>(_ => Task.FromResult(Result.Success<int, Error>(1)));
 
         await Assert.That(capture.For("darkpeak.functional.timeout.expirations")).IsEmpty();

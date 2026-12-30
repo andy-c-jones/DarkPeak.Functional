@@ -1,11 +1,11 @@
 # Timeout
 
-The `Timeout` module provides configurable timeout policies that wrap async operations and return `Result<T, TError>` on timeout instead of throwing exceptions. It integrates seamlessly with other resilience policies and supports cancellation token threading.
+`TimeoutPolicy` wraps async operations and returns `Result<T, TError>` on timeout instead of throwing exceptions. It integrates seamlessly with other resilience policies and supports cancellation token threading. Create one with `TimeoutPolicy.Create()`.
 
 ## Basic Usage
 
 ```csharp
-var timeout = Timeout.Create()
+var timeout = TimeoutPolicy.Create()
     .WithTimeout(TimeSpan.FromSeconds(5));
 
 var result = await timeout.ExecuteAsync<ApiResponse, Error>(
@@ -18,7 +18,7 @@ var result = await timeout.ExecuteAsync<ApiResponse, Error>(
 Build timeout policies fluently:
 
 ```csharp
-var timeout = Timeout.Create()
+var timeout = TimeoutPolicy.Create()
     .WithTimeout(TimeSpan.FromSeconds(10))
     .WithTimeoutError(elapsed => new ExternalServiceError
     {
@@ -67,7 +67,7 @@ The `TimeoutError` type includes:
 Use a custom error type instead of the default `TimeoutError`:
 
 ```csharp
-var timeout = Timeout.Create()
+var timeout = TimeoutPolicy.Create()
     .WithTimeout(TimeSpan.FromSeconds(5))
     .WithTimeoutError(elapsed => new ExternalServiceError
     {
@@ -82,7 +82,7 @@ var timeout = Timeout.Create()
 The timeout policy properly threads cancellation tokens through to the wrapped operation:
 
 ```csharp
-var timeout = Timeout.Create()
+var timeout = TimeoutPolicy.Create()
     .WithTimeout(TimeSpan.FromSeconds(10));
 
 var cts = new CancellationTokenSource();
@@ -105,7 +105,7 @@ If the operation is cancelled externally (not by the timeout), an `OperationCanc
 For operations that don't already return `Result<T, TError>`, use the plain value overload:
 
 ```csharp
-var timeout = Timeout.Create()
+var timeout = TimeoutPolicy.Create()
     .WithTimeout(TimeSpan.FromSeconds(5));
 
 var result = await timeout.ExecuteAsync<string, Error>(
@@ -130,7 +130,7 @@ public class ApiClient
     public ApiClient(HttpClient httpClient)
     {
         _httpClient = httpClient;
-        _timeout = Timeout.Create()
+        _timeout = TimeoutPolicy.Create()
             .WithTimeout(TimeSpan.FromSeconds(30))
             .WithTimeoutError(elapsed => new ExternalServiceError
             {
@@ -156,7 +156,7 @@ Timeout policies work seamlessly with retry:
 var retry = Retry.WithMaxAttempts(3)
     .WithBackoff(Backoff.Exponential(TimeSpan.FromMilliseconds(200)));
 
-var timeout = Timeout.Create()
+var timeout = TimeoutPolicy.Create()
     .WithTimeout(TimeSpan.FromSeconds(5));
 
 // Each retry attempt has a 5-second timeout
@@ -187,15 +187,15 @@ var result = await policy.ExecuteAsync(
 
 ```csharp
 // Short timeout for local services
-var localTimeout = Timeout.Create()
+var localTimeout = TimeoutPolicy.Create()
     .WithTimeout(TimeSpan.FromSeconds(1));
 
 // Longer timeout for external APIs
-var externalTimeout = Timeout.Create()
+var externalTimeout = TimeoutPolicy.Create()
     .WithTimeout(TimeSpan.FromSeconds(30));
 
 // Very long timeout for batch operations
-var batchTimeout = Timeout.Create()
+var batchTimeout = TimeoutPolicy.Create()
     .WithTimeout(TimeSpan.FromMinutes(5));
 ```
 
@@ -232,7 +232,7 @@ var breaker = CircuitBreaker.WithFailureThreshold(5)
     .WithResetTimeout(TimeSpan.FromMinutes(1))
     .WithBreakWhen(error => error is TimeoutError or ExternalServiceError);
 
-var timeout = Timeout.Create()
+var timeout = TimeoutPolicy.Create()
     .WithTimeout(TimeSpan.FromSeconds(10));
 
 var result = await breaker.ExecuteAsync(ct =>

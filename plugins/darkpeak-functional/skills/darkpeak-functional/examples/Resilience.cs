@@ -1,6 +1,5 @@
 using DarkPeak.Functional;
 using DarkPeak.Functional.Extensions;
-using Timeout = DarkPeak.Functional.Timeout;
 
 namespace Examples.Resilience;
 
@@ -29,7 +28,7 @@ public static class QuotePolicies
             .OnRejected(onRejected);
 
     public static TimeoutPolicy Deadline(TimeSpan limit) =>
-        Timeout.Create()
+        TimeoutPolicy.Create()
             .WithTimeout(limit)
             .WithTimeoutError(elapsed => new TimeoutError
             {

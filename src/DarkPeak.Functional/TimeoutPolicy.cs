@@ -30,6 +30,17 @@ public sealed record TimeoutPolicy
     internal Func<TimeSpan, Error>? TimeoutErrorFactory { get; init; }
 
     /// <summary>
+    /// Creates a new timeout policy with default settings (30 second timeout).
+    /// </summary>
+    /// <example>
+    /// <code>
+    /// var timeout = TimeoutPolicy.Create()
+    ///     .WithTimeout(TimeSpan.FromSeconds(10));
+    /// </code>
+    /// </example>
+    public static TimeoutPolicy Create() => new();
+
+    /// <summary>
     /// Sets the timeout duration for the operation.
     /// </summary>
     /// <param name="timeout">The maximum duration the operation is allowed to run.</param>
@@ -132,21 +143,4 @@ public sealed record TimeoutPolicy
             return PolicyTelemetry.Complete(activity, Result.Failure<T, TError>((TError)error));
         }
     }
-}
-
-/// <summary>
-/// Entry point for building timeout policies.
-/// </summary>
-/// <example>
-/// <code>
-/// var timeout = TimeoutPolicy.Create()
-///     .WithTimeout(TimeSpan.FromSeconds(10));
-/// </code>
-/// </example>
-public static class Timeout
-{
-    /// <summary>
-    /// Creates a new timeout policy with default settings (30 second timeout).
-    /// </summary>
-    public static TimeoutPolicy Create() => new();
 }

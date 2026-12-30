@@ -13,6 +13,7 @@ DarkPeak.Functional 2.0 is a breaking release for .NET 11 and C# 15. C# 15 can n
 | `OneOf<T1, ..., T8>` and `OneOf.First(...)` etc. | Shipped | Removed: declare a C# `union` in your own assembly |
 | `either.ToOneOf()` / `oneOf.ToEither()` | Shipped | Removed: every other Option, Result and Either conversion is unchanged |
 | `Map`, `Filter`, `Bind` on `IAsyncEnumerable<T>` with synchronous delegates | Aliases for `Select`, `Where`, `SelectMany` | Removed: call `Select`, `Where`, `SelectMany` |
+| `Timeout.Create()` | Entry point for timeout policies | Removed: call `TimeoutPolicy.Create()` |
 
 Everything else stays: `Match`, `MatchAsync`, LINQ support, `Unit`, pipelines, validation, resilience policies, caching and all integration packages.
 
@@ -278,6 +279,26 @@ var values = source
 ```
 
 These stay: `MapAsync`, `FilterAsync` and `BindAsync` (they take `Task`-returning delegates and a cancellation token), `Buffer` (it yields `IReadOnlyList<T>` batches, not arrays like `Chunk`), `Tap`, `Scan`, `Unfold`, `ForEachAsync`, `Choose`, `FirstOrNoneAsync` and the Option, Result and Validation stream operations.
+
+## Resilience Policies
+
+### `Timeout.Create()` becomes `TimeoutPolicy.Create()`
+
+The static `Timeout` class is removed. With implicit usings, which every SDK-style project enables by default, `Timeout` also names `System.Threading.Timeout`, so `Timeout.Create()` failed with `CS0104: 'Timeout' is an ambiguous reference` unless you added a `using` alias. The factory now lives on the policy type itself:
+
+Before:
+
+```csharp
+var deadline = Timeout.Create().WithTimeout(TimeSpan.FromSeconds(5));
+```
+
+After:
+
+```csharp
+var deadline = TimeoutPolicy.Create().WithTimeout(TimeSpan.FromSeconds(5));
+```
+
+Remove any `using Timeout = DarkPeak.Functional.Timeout;` alias you added to work around the clash.
 
 ## Behavior Notes
 

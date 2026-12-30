@@ -9,7 +9,7 @@ public class TimeoutPolicyShould
     [Test]
     public async Task ExecuteAsync_returns_success_when_operation_completes_within_timeout()
     {
-        var timeout = Timeout.Create()
+        var timeout = TimeoutPolicy.Create()
             .WithTimeout(TimeSpan.FromSeconds(1));
 
         var result = await timeout.ExecuteAsync<int, Error>(
@@ -26,7 +26,7 @@ public class TimeoutPolicyShould
     [Test]
     public async Task ExecuteAsync_returns_timeout_error_when_operation_exceeds_timeout()
     {
-        var timeout = Timeout.Create()
+        var timeout = TimeoutPolicy.Create()
             .WithTimeout(TimeSpan.FromMilliseconds(200));
 
         var result = await timeout.ExecuteAsync<int, Error>(
@@ -48,7 +48,7 @@ public class TimeoutPolicyShould
     [Test]
     public async Task ExecuteAsync_returns_timeout_error_with_custom_message()
     {
-        var timeout = Timeout.Create()
+        var timeout = TimeoutPolicy.Create()
             .WithTimeout(TimeSpan.FromMilliseconds(200))
             .WithTimeoutError(elapsed => new TimeoutError
             {
@@ -71,7 +71,7 @@ public class TimeoutPolicyShould
     [Test]
     public async Task ExecuteAsync_cancels_operation_on_timeout()
     {
-        var timeout = Timeout.Create()
+        var timeout = TimeoutPolicy.Create()
             .WithTimeout(TimeSpan.FromMilliseconds(200));
 
         var wasCancelled = false;
@@ -102,7 +102,7 @@ public class TimeoutPolicyShould
     [Test]
     public async Task ExecuteAsync_with_plain_value_returns_success_when_completes_within_timeout()
     {
-        var timeout = Timeout.Create()
+        var timeout = TimeoutPolicy.Create()
             .WithTimeout(TimeSpan.FromSeconds(1));
 
         var result = await timeout.ExecuteAsync<int, Error>(
@@ -119,7 +119,7 @@ public class TimeoutPolicyShould
     [Test]
     public async Task ExecuteAsync_with_plain_value_returns_timeout_error_when_exceeds_timeout()
     {
-        var timeout = Timeout.Create()
+        var timeout = TimeoutPolicy.Create()
             .WithTimeout(TimeSpan.FromMilliseconds(200));
 
         var result = await timeout.ExecuteAsync<int, Error>(
@@ -141,7 +141,7 @@ public class TimeoutPolicyShould
     [Test]
     public async Task ExecuteAsync_respects_external_cancellation_token()
     {
-        var timeout = Timeout.Create()
+        var timeout = TimeoutPolicy.Create()
             .WithTimeout(TimeSpan.FromSeconds(10));
 
         var cts = new CancellationTokenSource();
@@ -162,7 +162,7 @@ public class TimeoutPolicyShould
     [Test]
     public async Task ExecuteAsync_distinguishes_timeout_from_external_cancellation()
     {
-        var timeout = Timeout.Create()
+        var timeout = TimeoutPolicy.Create()
             .WithTimeout(TimeSpan.FromMilliseconds(200));
 
         var cts = new CancellationTokenSource();
@@ -188,14 +188,14 @@ public class TimeoutPolicyShould
     [Test]
     public async Task WithTimeout_throws_on_zero()
     {
-        await Assert.That(() => Timeout.Create().WithTimeout(TimeSpan.Zero))
+        await Assert.That(() => TimeoutPolicy.Create().WithTimeout(TimeSpan.Zero))
             .Throws<ArgumentOutOfRangeException>();
     }
 
     [Test]
     public async Task WithTimeout_throws_on_negative()
     {
-        await Assert.That(() => Timeout.Create().WithTimeout(TimeSpan.FromSeconds(-1)))
+        await Assert.That(() => TimeoutPolicy.Create().WithTimeout(TimeSpan.FromSeconds(-1)))
             .Throws<ArgumentOutOfRangeException>();
     }
 
@@ -206,7 +206,7 @@ public class TimeoutPolicyShould
     [Test]
     public async Task WithTimeoutError_uses_custom_error_type()
     {
-        var timeout = Timeout.Create()
+        var timeout = TimeoutPolicy.Create()
             .WithTimeout(TimeSpan.FromMilliseconds(200))
             .WithTimeoutError(elapsed => new ExternalServiceError
             {
@@ -234,7 +234,7 @@ public class TimeoutPolicyShould
     [Test]
     public async Task Timeout_with_slow_operation_scenario()
     {
-        var timeout = Timeout.Create()
+        var timeout = TimeoutPolicy.Create()
             .WithTimeout(TimeSpan.FromMilliseconds(200));
 
         var attempts = 0;

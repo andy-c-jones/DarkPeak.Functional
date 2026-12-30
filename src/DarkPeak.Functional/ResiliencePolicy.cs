@@ -175,7 +175,7 @@ public sealed class ResiliencePolicyBuilder<TError> where TError : Error
     /// <param name="timeout">The maximum duration for the entire operation.</param>
     public ResiliencePolicyBuilder<TError> WithTimeout(TimeSpan timeout)
     {
-        _overallTimeout = Timeout.Create().WithTimeout(timeout);
+        _overallTimeout = TimeoutPolicy.Create().WithTimeout(timeout);
         return this;
     }
 
@@ -186,7 +186,7 @@ public sealed class ResiliencePolicyBuilder<TError> where TError : Error
     /// <param name="errorFactory">A function to create the timeout error.</param>
     public ResiliencePolicyBuilder<TError> WithTimeout(TimeSpan timeout, Func<TimeSpan, Error> errorFactory)
     {
-        _overallTimeout = Timeout.Create().WithTimeout(timeout).WithTimeoutError(errorFactory);
+        _overallTimeout = TimeoutPolicy.Create().WithTimeout(timeout).WithTimeoutError(errorFactory);
         return this;
     }
 
@@ -310,7 +310,7 @@ public sealed class RetryPolicyBuilder
     /// </summary>
     public RetryPolicyBuilder WithTimeout(TimeSpan timeout)
     {
-        PerAttemptTimeout = Timeout.Create().WithTimeout(timeout);
+        PerAttemptTimeout = TimeoutPolicy.Create().WithTimeout(timeout);
         return this;
     }
 
@@ -319,7 +319,7 @@ public sealed class RetryPolicyBuilder
     /// </summary>
     public RetryPolicyBuilder WithTimeout(TimeSpan timeout, Func<TimeSpan, Error> errorFactory)
     {
-        PerAttemptTimeout = Timeout.Create().WithTimeout(timeout).WithTimeoutError(errorFactory);
+        PerAttemptTimeout = TimeoutPolicy.Create().WithTimeout(timeout).WithTimeoutError(errorFactory);
         return this;
     }
 
