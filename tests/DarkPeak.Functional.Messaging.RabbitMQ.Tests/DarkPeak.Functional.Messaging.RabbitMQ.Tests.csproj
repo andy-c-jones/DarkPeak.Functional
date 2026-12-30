@@ -6,6 +6,9 @@
 
   <ItemGroup>
     <PackageReference Include="TUnit" Version="1.*" />
+    <PackageReference Include="Microsoft.Extensions.DependencyInjection" Version="11.*" />
+    <PackageReference Include="NSubstitute" Version="5.*" />
+    <PackageReference Include="Testcontainers.RabbitMq" Version="4.*" />
     <ProjectReference Include="..\..\src\DarkPeak.Functional.Messaging.RabbitMQ\DarkPeak.Functional.Messaging.RabbitMQ.csproj" />
   </ItemGroup>
 
