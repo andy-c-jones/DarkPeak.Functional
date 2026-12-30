@@ -38,7 +38,7 @@ public sealed class CatalogClient(HttpClient http)
     public Task<Result<byte[], Error>> DownloadImageAsync(string id, CancellationToken cancellationToken) =>
         http.GetBytesResultAsync($"/products/{id}/image", cancellationToken);
 
-    // Join runs both requests concurrently and returns the first failure in argument order.
+    // Join runs both requests concurrently and returns the first failure as soon as it arrives.
     public Task<Result<Listing, Error>> GetListingAsync(string id, CancellationToken cancellationToken) =>
         GetProductAsync(id, cancellationToken)
             .Join(GetStockAsync(id, cancellationToken))

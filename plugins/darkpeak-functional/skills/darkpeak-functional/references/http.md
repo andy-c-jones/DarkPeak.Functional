@@ -38,7 +38,7 @@ public Task<Result<Product, Error>> CreateProductAsync(
 ```
 
 ```csharp
-// Join runs both requests concurrently and returns the first failure in argument order.
+// Join runs both requests concurrently and returns the first failure as soon as it arrives.
 public Task<Result<Listing, Error>> GetListingAsync(string id, CancellationToken cancellationToken) =>
     GetProductAsync(id, cancellationToken)
         .Join(GetStockAsync(id, cancellationToken))
@@ -70,7 +70,7 @@ public static string Describe(Error error) => error switch
 - Only `HttpRequestException` and `TaskCanceledException` become `HttpRequestError`; that includes cancellation by the caller. A `JsonException` from a malformed body is not caught and propagates.
 - A 2xx response whose body deserializes to null returns `HttpError` with the message `Response body deserialized to null.`.
 - `ExternalServiceError` from a 5xx also sets `InnerMessage`. Retry and circuit-break on it with the resilience policies, not by catching.
-- The task `Join` starts from tasks that are already running, awaits all of them, then returns the first failure in argument order. It does not cancel the others.
+- The task `Join` starts from tasks that are already running. It returns the first failure as soon as that task completes, without waiting for the others (argument order only decides between tasks that had already finished), and it does not cancel them: they keep running, and an exception they throw later is observed (no `UnobservedTaskException`) but never reported. Cancel the token you passed them if they should stop.
 - `HttpRequestError` clashes with `System.Net.Http.HttpRequestError` when `System.Net.Http` is imported (implicit usings). Add `using HttpRequestError = DarkPeak.Functional.Http.HttpRequestError;`.
 - The switch needs the final `Error other =>` arm because `Error` is open; do not use `_`.
 

@@ -19,6 +19,7 @@ DarkPeak.Functional 2.0 is a breaking release for .NET 11 and C# 15. C# 15 can n
 | `TimeoutError` in `ToIResult` and `ToProblemDetails` | 500 Internal Server Error | 504 Gateway Timeout |
 | `HttpClientExtensions` without `JsonSerializerOptions` | `JsonSerializerOptions.Default` for reads and for `PostResultAsync` / `PutResultAsync` bodies (case-sensitive, PascalCase) | `JsonSerializerOptions.Web` everywhere (case-insensitive reads, camelCase bodies) |
 | `Memoize.FuncAsync` with a cache provider, `MemoizeResult.FuncAsync` | Concurrent misses could each run the function; `MemoizeResult` called the provider's synchronous `Get` and `Set` | One computation per key at a time, shared by concurrent callers; `GetAsync` and `SetAsync` |
+| `Join` on `Task<Result<T, TError>>` | Waited for every task, then returned the first failure in argument order | Returns the first failure, or throws the first exception, as soon as it happens; the other tasks keep running |
 
 Everything else stays: `Match`, `MatchAsync`, LINQ support, `Unit`, pipelines, validation, resilience policies, caching and all integration packages.
 
@@ -454,6 +455,16 @@ await httpClient.PostResultAsync<Item>("/api/items", new Item(7, "Widget"));
 ```
 
 If you already pass options, nothing changes. If you call an API that requires PascalCase request bodies, pass `JsonSerializerOptions.Default` (or your own options) to the call.
+
+## Joining Tasks
+
+### `Join` on tasks of `Result` returns the first failure without waiting
+
+The `Join` overloads on `Task<Result<T, TError>>` (arities 2 to 8) were documented as failing fast, but they awaited `Task.WhenAll` and only then picked the first failure in argument order. A request that failed after 10 ms still waited for a slow sibling that took 30 seconds, and a failing call could not shorten a fan-out.
+
+In 2.0 `Join` returns as soon as a task completes with a `Failure`, and throws as soon as a task throws or is canceled. Tasks that had already finished when `Join` was called are checked in argument order, as before; after that the first failure to complete wins, so with several late failures you may get a different error than in 1.x. Tasks that complete together before `Join` resumes follow the first one in argument order.
+
+`Join` has no cancellation token, so the other tasks keep running. An exception they throw later is observed by `Join`, so it does not raise `TaskScheduler.UnobservedTaskException`, but it is not reported to you. Pass a token to the operations and cancel it when the join fails if they should stop; see [Join](join.md#when-a-result-task-fails). The `Option` and `Validation` overloads are unchanged and still wait for every task.
 
 ## Caching
 
