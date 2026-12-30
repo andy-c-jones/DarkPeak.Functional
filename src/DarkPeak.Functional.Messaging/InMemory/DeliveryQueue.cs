@@ -11,6 +11,7 @@ internal sealed class DeliveryQueue
 {
     private readonly Lock _lock = new();
     private readonly List<Envelope> _items = [];
+    private readonly Dictionary<string, int> _inFlight = [];
     private long _sequence;
     private TaskCompletionSource _changed = Fresh();
 
@@ -72,6 +73,55 @@ internal sealed class DeliveryQueue
             envelope = _items[index];
             _items.RemoveAt(index);
             return true;
+        }
+    }
+
+    /// <summary>
+    /// Takes, in publish order, the first message whose ordering key has fewer than <paramref name="window"/> deliveries in flight on this queue,
+    /// and counts it in flight in the same step. The count belongs to the queue, not to a consumer, so a second consumer on the same queue cannot
+    /// take the next message of a key while the first still holds an earlier one. Call <see cref="EndKey"/> when the delivery has left the consumer.
+    /// </summary>
+    internal bool TryTakeKeyed(int window, out Envelope envelope)
+    {
+        lock (_lock)
+        {
+            var index = _items.FindIndex(item => _inFlight.GetValueOrDefault(item.Delivery.OrderingKey ?? "") < window);
+            if (index < 0)
+            {
+                envelope = default;
+                return false;
+            }
+
+            envelope = _items[index];
+            _items.RemoveAt(index);
+            var key = envelope.Delivery.OrderingKey ?? "";
+            _inFlight[key] = _inFlight.GetValueOrDefault(key) + 1;
+            return true;
+        }
+    }
+
+    /// <summary>Ends a delivery counted by <see cref="TryTakeKeyed"/>: the key's state is dropped when nothing of it is left in flight.</summary>
+    internal void EndKey(string key)
+    {
+        lock (_lock)
+        {
+            var count = _inFlight.GetValueOrDefault(key) - 1;
+            if (count > 0)
+                _inFlight[key] = count;
+            else
+                _inFlight.Remove(key);
+
+            Pulse();
+        }
+    }
+
+    /// <summary>Gets the number of ordering keys that have a delivery in flight.</summary>
+    internal int KeysInFlight
+    {
+        get
+        {
+            lock (_lock)
+                return _inFlight.Count;
         }
     }
 

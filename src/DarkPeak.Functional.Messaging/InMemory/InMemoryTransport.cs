@@ -43,6 +43,9 @@ public sealed class InMemoryTransport : IMessageTransport, IRequestReplyTranspor
     /// <returns>The number of deliveries.</returns>
     public int Delivered(string queue) => _delivered.GetValueOrDefault(queue);
 
+    // How many ordering keys of a queue have a delivery in flight: what the queue still remembers about the keys, none once they are idle.
+    internal int KeysInFlight(string queue) => Queue(queue).KeysInFlight;
+
     /// <summary>Reads the dead letters of a queue.</summary>
     /// <param name="queue">The source queue name.</param>
     /// <returns>A snapshot of its dead letters.</returns>
@@ -152,7 +155,6 @@ public sealed class InMemoryTransport : IMessageTransport, IRequestReplyTranspor
         private readonly CancellationTokenSource _stop = new();
         private readonly CancellationTokenSource _abandon = new();
         private readonly Lock _gate = new();
-        private readonly Dictionary<string, int> _inFlight = [];
         private readonly ConcurrentDictionary<Task, byte> _laneWork = new();
         private readonly SemaphoreSlim _slots;
         private readonly Task[] _workers;
@@ -196,7 +198,8 @@ public sealed class InMemoryTransport : IMessageTransport, IRequestReplyTranspor
 
         // Ordered: one dispatcher takes, from the queue itself, the first message whose ordering key has room in its window (a key with
         // nothing in flight, or fewer than MaxInFlightPerKey), so messages are never held anywhere but in the queue and a stop hands nothing
-        // back that it did not take. The message at the head of a busy key stays where it is and nothing of that key passes it.
+        // back that it did not take. The message at the head of a busy key stays where it is and nothing of that key passes it. What is in
+        // flight is counted by the queue, so this holds across every consumer on the queue, not only within this one.
         private async Task DispatchAsync()
         {
             var queue = _transport.Queue(_endpoint.Queue);
@@ -209,19 +212,15 @@ public sealed class InMemoryTransport : IMessageTransport, IRequestReplyTranspor
                     await _slots.WaitAsync(_stop.Token);
 
                     var changed = queue.Changed;
-                    if (!queue.TryTake(delivery => HasRoom(delivery.OrderingKey ?? "", window), out var envelope))
+                    if (!queue.TryTakeKeyed(window, out var envelope))
                     {
                         _slots.Release();
                         await changed.WaitAsync(_stop.Token);
                         continue;
                     }
 
-                    var key = envelope.Delivery.OrderingKey ?? "";
-                    lock (_gate)
-                        _inFlight[key] = _inFlight.GetValueOrDefault(key) + 1;
-
                     // Started here, in order: the call reaches the processor before the next delivery of the key is taken.
-                    Track(DeliverInOrderAsync(envelope, key));
+                    Track(DeliverInOrderAsync(envelope, envelope.Delivery.OrderingKey ?? ""));
                 }
             }
             catch (OperationCanceledException)
@@ -229,25 +228,18 @@ public sealed class InMemoryTransport : IMessageTransport, IRequestReplyTranspor
             }
         }
 
-        private bool HasRoom(string key, int window)
-        {
-            lock (_gate)
-                return _inFlight.GetValueOrDefault(key) < window;
-        }
-
         private async Task DeliverInOrderAsync(Envelope envelope, string key)
         {
+            var queue = _transport.Queue(_endpoint.Queue);
             try
             {
                 await DeliverAsync(envelope, inPlace: true);
             }
             finally
             {
-                lock (_gate)
-                    _inFlight[key]--;
-
+                // After a handback has been returned to the queue, so the next consumer to take the key finds its head first.
+                queue.EndKey(key);
                 _slots.Release();
-                _transport.Queue(_endpoint.Queue).Pulse();
             }
         }
 

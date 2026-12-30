@@ -132,6 +132,53 @@ public sealed class InMemoryTransportHandbackShould
     }
 
     [Test]
+    public async Task Keep_a_blocked_key_in_order_across_competing_ordered_consumers_and_forget_idle_keys()
+    {
+        var transport = new InMemoryTransport();
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var seen = new List<string>();
+        await transport.SendAsync(Message("orders", "a1", "A"), CancellationToken.None);
+        await transport.SendAsync(Message("orders", "a2", "A"), CancellationToken.None);
+        var first = await StartAsync(transport, Endpoint("orders", ordered: true), async (delivery, _) =>
+        {
+            lock (seen)
+                seen.Add($"first:{delivery.MessageId}");
+
+            if (delivery.MessageId == "a1")
+                await release.Task;
+
+            return new Acknowledge();
+        });
+        await WaitUntilAsync(() => seen.Contains("first:a1"));
+
+        // A second consumer on the same queue starts while the head of key A is held by the first, with its suffix and another key waiting.
+        await transport.SendAsync(Message("orders", "b1", "B"), CancellationToken.None);
+        var second = await StartAsync(transport, Endpoint("orders", ordered: true), (delivery, _) =>
+        {
+            lock (seen)
+                seen.Add($"second:{delivery.MessageId}");
+
+            return Task.FromResult<Disposition>(new Acknowledge());
+        });
+        await WaitUntilAsync(() => seen.Any(entry => entry.EndsWith(":b1")));
+        await Task.Delay(200);
+        var whileBlocked = seen.ToArray();
+        var keysWhileBlocked = transport.KeysInFlight("orders");
+
+        release.SetResult();
+        await WaitUntilAsync(() => seen.Any(entry => entry.EndsWith(":a2")));
+        await WaitUntilAsync(() => transport.KeysInFlight("orders") == 0);
+        await first.StopAsync(CancellationToken.None);
+        await second.StopAsync(CancellationToken.None);
+
+        // b1 flowed, a2 did not pass a1 on either consumer, and once everything was settled the queue remembers no key.
+        await Assert.That(whileBlocked.Any(entry => entry.EndsWith(":a2"))).IsFalse();
+        await Assert.That(whileBlocked.Any(entry => entry.EndsWith(":b1"))).IsTrue();
+        await Assert.That(keysWhileBlocked).IsEqualTo(1);
+        await Assert.That(transport.Pending("orders")).IsEqualTo(0);
+    }
+
+    [Test]
     public async Task Not_lose_a_delivery_when_the_processor_throws_before_it_returns_a_task()
     {
         var transport = new InMemoryTransport();
