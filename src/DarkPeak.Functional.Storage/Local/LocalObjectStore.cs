@@ -10,13 +10,15 @@ namespace DarkPeak.Functional.Storage.Local;
 /// <remarks>
 /// <para>
 /// <b>Writes never publish a partial object.</b> The content is copied to a file in <c>&lt;root&gt;/staging</c>, on the same
-/// volume, and only then moved to its final name. If the source fails, the declared length is wrong, the caller
+/// file system, and only then moved to its final name. The <c>objects</c> and <c>staging</c> directories must be real
+/// directories on one volume and are refused when either is a link: moving a file across volumes copies it, which is
+/// not atomic. Dedicate the root to the store. If the source fails, the declared length is wrong, the caller
 /// cancels or the process is killed, the object path is untouched; a killed process leaves only a staging file, which
 /// the store sweeps later (<see cref="LocalObjectStoreOptions.StaleStagingAge"/>).
 /// </para>
 /// <para>
 /// <b>Create-only is atomic.</b> On Windows the staged file is moved without overwriting, which fails if the name is
-/// taken. On Linux and macOS it is hard-linked (<c>link(2)</c>), which fails with <c>EEXIST</c> if the name is taken
+/// taken. On Linux and macOS it is hard-linked (<c>File.CreateHardLink</c>, <c>link(2)</c>), which fails if the name is taken
 /// and is the one portable no-replace publish. A file system that cannot hard-link (some network and FAT-style
 /// volumes) fails <see cref="WriteMode.CreateOnly"/> explicitly with a <see cref="StorageError"/> (code
 /// <see cref="StorageErrors.CreateOnlyUnsupportedCode"/>); there is no check-then-overwrite fallback.
@@ -94,6 +96,10 @@ public sealed class LocalObjectStore : IObjectStore
     /// Gets the full path of the store's root directory.
     /// </summary>
     public string RootPath => _root;
+
+    // Windows publishes a new object with a non-overwriting move; other systems with a hard link. Tests switch the second
+    // way on to run it where hard links also exist.
+    internal bool HardLinkPublish { get; init; } = !OperatingSystem.IsWindows();
 
     /// <inheritdoc />
     public async Task<Result<Unit, Error>> PutAsync(
@@ -248,65 +254,95 @@ public sealed class LocalObjectStore : IObjectStore
             cancellationToken.ThrowIfCancellationRequested();
             var (directory, relative) = pending.Pop();
 
-            List<FileSystemInfo> entries;
-            Error? directoryError = null;
+            // Entries are read one at a time, so a large directory does not have to fit in memory and cancellation
+            // is seen between entries. A directory that cannot be read is reported and listing goes on.
+            IEnumerator<FileSystemInfo> entries;
             try
             {
-                entries = new DirectoryInfo(directory).EnumerateFileSystemInfos().ToList();
+                entries = new DirectoryInfo(directory).EnumerateFileSystemInfos().GetEnumerator();
             }
             catch (Exception ex) when (ex is DirectoryNotFoundException or FileNotFoundException)
             {
                 continue;
             }
-            catch (Exception ex) when (ex is UnauthorizedAccessException or IOException)
+
+            using (entries)
             {
-                entries = [];
-                directoryError = ex is UnauthorizedAccessException
-                    ? StorageErrors.Forbidden("A directory could not be read.", relative)
-                    : StorageErrors.Other(ProviderName, "A directory could not be read.", IoErrorCode, null, isTransient: false);
-            }
-
-            if (directoryError is not null)
-            {
-                yield return Result.Failure<ObjectInfo, Error>(directoryError);
-                continue;
-            }
-
-            foreach (var entry in entries)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                if (++seen % 256 == 0)
+                while (true)
                 {
-                    await Task.Yield();
-                }
+                    cancellationToken.ThrowIfCancellationRequested();
 
-                var name = relative + entry.Name;
-                if (IsLink(entry))
-                {
-                    yield return Result.Failure<ObjectInfo, Error>(StorageErrors.Forbidden(
-                        "The local store does not follow symbolic links.", name));
-                    continue;
-                }
-
-                if (entry is DirectoryInfo)
-                {
-                    pending.Push((entry.FullName, name + "/"));
-                    continue;
-                }
-
-                if (entry is FileInfo file)
-                {
-                    var length = SafeLength(file);
-                    if (length is null)
+                    FileSystemInfo? entry = null;
+                    Error? directoryError = null;
+                    var finished = false;
+                    try
                     {
+                        if (entries.MoveNext())
+                        {
+                            entry = entries.Current;
+                        }
+                        else
+                        {
+                            finished = true;
+                        }
+                    }
+                    catch (Exception ex) when (ex is DirectoryNotFoundException or FileNotFoundException)
+                    {
+                        finished = true;
+                    }
+                    catch (UnauthorizedAccessException)
+                    {
+                        directoryError = StorageErrors.Forbidden("A directory could not be read.", relative);
+                    }
+                    catch (IOException)
+                    {
+                        directoryError = StorageErrors.Other(ProviderName, "A directory could not be read.", IoErrorCode, null, isTransient: false);
+                    }
+
+                    if (directoryError is not null)
+                    {
+                        yield return Result.Failure<ObjectInfo, Error>(directoryError);
+                        break;
+                    }
+
+                    if (finished || entry is null)
+                    {
+                        break;
+                    }
+
+                    if (++seen % 256 == 0)
+                    {
+                        await Task.Yield();
+                    }
+
+                    var name = relative + entry.Name;
+                    if (IsLink(entry))
+                    {
+                        yield return Result.Failure<ObjectInfo, Error>(StorageErrors.Forbidden(
+                            "The local store does not follow symbolic links.", name));
                         continue;
                     }
 
-                    var listed = StorageListing.ToResult(
-                        ProviderName, StoragePrefix.Root, name, length.Value, new DateTimeOffset(file.LastWriteTimeUtc, TimeSpan.Zero));
-                    if (listed is not null)
+                    if (entry is DirectoryInfo)
                     {
-                        yield return listed;
+                        pending.Push((entry.FullName, name + "/"));
+                        continue;
+                    }
+
+                    if (entry is FileInfo file)
+                    {
+                        var length = SafeLength(file);
+                        if (length is null)
+                        {
+                            continue;
+                        }
+
+                        var listed = StorageListing.ToResult(
+                            ProviderName, StoragePrefix.Root, name, length.Value, new DateTimeOffset(file.LastWriteTimeUtc, TimeSpan.Zero));
+                        if (listed is not null)
+                        {
+                            yield return listed;
+                        }
                     }
                 }
             }
@@ -349,13 +385,19 @@ public sealed class LocalObjectStore : IObjectStore
             return Result.Failure<ObjectContent, Error>(StorageErrors.ObjectNotFound(key));
         }
 
+        FileStream? stream = null;
         try
         {
             // Deleting or replacing the file while a reader has it open must not fail: share Delete.
-            var stream = new FileStream(
+            stream = new FileStream(
                 path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 4096, FileOptions.Asynchronous | FileOptions.SequentialScan);
-            var info = new ObjectInfo(key, stream.Length, new DateTimeOffset(File.GetLastWriteTimeUtc(path), TimeSpan.Zero));
-            return Result.Success<ObjectContent, Error>(new ObjectContent(info, new StorageReadStream(stream, MapReadFailure)));
+
+            // Length and time come from the handle that was opened, so they describe the content the reader will get
+            // even if the name is replaced right now.
+            var info = new ObjectInfo(key, stream.Length, new DateTimeOffset(File.GetLastWriteTimeUtc(stream.SafeFileHandle), TimeSpan.Zero));
+            var content = new ObjectContent(info, new StorageReadStream(stream, MapReadFailure));
+            stream = null;
+            return Result.Success<ObjectContent, Error>(content);
         }
         catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
         {
@@ -368,6 +410,10 @@ public sealed class LocalObjectStore : IObjectStore
         catch (Exception ex) when (MapIo(ex, key) is not null)
         {
             return Result.Failure<ObjectContent, Error>(MapIo(ex, key)!);
+        }
+        finally
+        {
+            stream?.Dispose();
         }
     }
 
@@ -501,9 +547,9 @@ public sealed class LocalObjectStore : IObjectStore
             ProviderName, "The object is in use by another process and could not be published.", SharingViolationCode, null, isTransient: true));
     }
 
-    private static (Outcome Outcome, Error? Error) PublishNew(StorageKey key, string staged, string destination)
+    private (Outcome Outcome, Error? Error) PublishNew(StorageKey key, string staged, string destination)
     {
-        if (OperatingSystem.IsWindows())
+        if (!HardLinkPublish)
         {
             try
             {
@@ -520,26 +566,33 @@ public sealed class LocalObjectStore : IObjectStore
             }
         }
 
-        var linked = NativeLink.TryLink(staged, destination);
-        if (linked.Success)
+        // link(2) never replaces an existing name, so the object appears under its final name only if it was free. The
+        // runtime reports what the failure was through the exception, and what the destination is now settles the rest.
+        try
         {
+            File.CreateHardLink(destination, staged);
             return (Outcome.Published, null);
         }
-
-        if (linked.IsUnavailable)
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
         {
-            return (Outcome.Failed, StorageErrors.CreateOnlyUnsupported(ProviderName, "hard links are not available on this platform"));
+            return File.Exists(staged)
+                ? (Outcome.Retry, null)
+                : (Outcome.Failed, StorageErrors.Other(ProviderName, "The staged upload disappeared.", IoErrorCode, null, isTransient: false));
         }
-
-        return linked.Errno switch
+        catch (UnauthorizedAccessException)
         {
-            NativeLink.EEXIST or NativeLink.ENOTDIR or NativeLink.EISDIR => (Outcome.Exists, null),
-            NativeLink.ENOENT => (Outcome.Retry, null),
-            NativeLink.EACCES or NativeLink.EROFS => (Outcome.Failed, StorageErrors.Forbidden("The file system denied the write.")),
-            var errno when NativeLink.MeansUnsupported(errno) => (Outcome.Failed, StorageErrors.CreateOnlyUnsupported(
-                ProviderName, $"the file system cannot hard-link (errno {errno})")),
-            var errno => (Outcome.Failed, StorageErrors.Other(ProviderName, $"Publishing the object failed (errno {errno}).", IoErrorCode, null, isTransient: false)),
-        };
+            return (Outcome.Failed, StorageErrors.Forbidden("The file system denied the write.", key.Value));
+        }
+        catch (IOException)
+        {
+            if (Directory.Exists(destination) || File.Exists(destination) || AncestorIsFile(destination))
+            {
+                return (Outcome.Exists, null);
+            }
+
+            return (Outcome.Failed, StorageErrors.Other(
+                ProviderName, "Publishing the object failed.", IoErrorCode, null, isTransient: false));
+        }
     }
 
     private static (Outcome Outcome, Error? Error) PublishReplacement(StorageKey key, string staged, string destination)
@@ -689,6 +742,12 @@ public sealed class LocalObjectStore : IObjectStore
                 : StorageErrors.Other(ProviderName, "The store's directories could not be created.", IoErrorCode, null, isTransient: false);
         }
 
+        var managedError = CheckManagedDirectory(_objects, "objects") ?? CheckManagedDirectory(_staging, "staging");
+        if (managedError is not null)
+        {
+            return managedError;
+        }
+
         SweepStaleStaging();
         return null;
     }
@@ -721,7 +780,7 @@ public sealed class LocalObjectStore : IObjectStore
     // an unsupported file system fails before the upload is read, instead of after it was staged.
     private Error? EnsureCreateOnlySupported()
     {
-        if (OperatingSystem.IsWindows())
+        if (!HardLinkPublish)
         {
             return null;
         }
@@ -739,27 +798,38 @@ public sealed class LocalObjectStore : IObjectStore
         try
         {
             File.WriteAllBytes(first, [1]);
-            var linked = NativeLink.TryLink(first, second);
-            if (!linked.Success)
+            try
             {
-                if (linked.IsUnavailable || NativeLink.MeansUnsupported(linked.Errno))
-                {
-                    Volatile.Write(ref _linkSupport, 2);
-                    return StorageErrors.CreateOnlyUnsupported(ProviderName, "the file system cannot hard-link");
-                }
-
-                return StorageErrors.Other(ProviderName, $"Probing the file system failed (errno {linked.Errno}).", IoErrorCode, null, isTransient: false);
+                File.CreateHardLink(second, first);
             }
-
-            var again = NativeLink.TryLink(first, second);
-            if (again.Success || again.Errno != NativeLink.EEXIST)
+            catch (UnauthorizedAccessException)
+            {
+                // The probe file was just created here, so a denied link means the file system does not allow links.
+                Volatile.Write(ref _linkSupport, 2);
+                return StorageErrors.CreateOnlyUnsupported(ProviderName, "the file system cannot hard-link");
+            }
+            catch (IOException ex) when (MeansHardLinksUnsupported(ex.HResult))
             {
                 Volatile.Write(ref _linkSupport, 2);
-                return StorageErrors.CreateOnlyUnsupported(ProviderName, "the file system does not report an existing name when hard-linking");
+                return StorageErrors.CreateOnlyUnsupported(ProviderName, "the file system cannot hard-link");
             }
 
-            Volatile.Write(ref _linkSupport, 1);
-            return null;
+            try
+            {
+                File.CreateHardLink(second, first);
+            }
+            catch (IOException)
+            {
+                // The name is taken, as it has to be reported.
+                Volatile.Write(ref _linkSupport, 1);
+                return null;
+            }
+            catch (UnauthorizedAccessException)
+            {
+            }
+
+            Volatile.Write(ref _linkSupport, 2);
+            return StorageErrors.CreateOnlyUnsupported(ProviderName, "the file system does not report an existing name when hard-linking");
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -771,6 +841,11 @@ public sealed class LocalObjectStore : IObjectStore
             TryDelete(second);
         }
     }
+
+    // On Unix the runtime puts the raw errno in HResult: not supported (Linux) or not supported / no such function
+    // (macOS).
+    private static bool MeansHardLinksUnsupported(int errno) =>
+        OperatingSystem.IsMacOS() ? errno is 45 or 78 : errno is 95 or 38;
 
     private enum Outcome
     {
@@ -828,6 +903,11 @@ public sealed class LocalObjectStore : IObjectStore
     // that a component is a link, which the store never follows.
     private (Presence Presence, Error? Error) Inspect(StorageKey key, string[] segments)
     {
+        if (CheckManagedDirectory(_objects, "objects") is { } managedError)
+        {
+            return (default, managedError);
+        }
+
         var current = _objects;
         for (var i = 0; i < segments.Length; i++)
         {
@@ -888,7 +968,12 @@ public sealed class LocalObjectStore : IObjectStore
 
     private string? StartOfListing(StoragePrefix prefix, out Error? error)
     {
-        error = null;
+        error = CheckManagedDirectory(_objects, "objects");
+        if (error is not null)
+        {
+            return null;
+        }
+
         if (prefix.IsRoot)
         {
             return Directory.Exists(_objects) ? _objects : null;
@@ -928,6 +1013,7 @@ public sealed class LocalObjectStore : IObjectStore
         return current;
     }
 
+    // A link that cannot be read is treated as a link: it is not known to be safe.
     private static bool IsLink(FileSystemInfo info)
     {
         if ((info.Attributes & FileAttributes.ReparsePoint) == 0)
@@ -939,10 +1025,38 @@ public sealed class LocalObjectStore : IObjectStore
         {
             return info.LinkTarget is not null;
         }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return true;
+        }
+    }
+
+    // The store's own directories have to be real directories. A link could send objects to another volume, and an
+    // upload is staged next to them so that publishing is a rename or a hard link on one volume: File.Move across
+    // volumes falls back to copying, which is not atomic and would let a reader see a partial object.
+    private static Error? CheckManagedDirectory(string path, string name)
+    {
+        FileAttributes attributes;
+        try
+        {
+            attributes = GetAttributes(path);
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return null;
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return StorageErrors.Forbidden($"The file system denied access to the store's {name} directory.");
+        }
         catch (IOException)
         {
-            return false;
+            return StorageErrors.Other(ProviderName, $"The store's {name} directory could not be inspected.", IoErrorCode, null, isTransient: false);
         }
+
+        return (attributes & FileAttributes.ReparsePoint) != 0 && IsLink(new DirectoryInfo(path))
+            ? StorageErrors.Forbidden($"The store's {name} directory is a link. The root of a store must be a real directory, with objects and staging on one file system.")
+            : null;
     }
 
     private NotFoundError MissingScope() =>

@@ -51,6 +51,21 @@ public sealed class LocalObjectStoreContractShould : ObjectStoreContract
     public static void Cleanup() => Root.Dispose();
 }
 
+// The same contract through the hard-link publish that Linux and macOS use, run here on any system with hard links.
+[InheritsTests]
+public sealed class LocalObjectStoreHardLinkContractShould : ObjectStoreContract
+{
+    private static readonly TempRoot Root = new();
+    private static readonly LocalObjectStore Store = new(Root.Path) { HardLinkPublish = true };
+
+    protected override StorageContractProfile Profile => new() { IsolatedRoot = true, EnforcesPrefixConflict = true };
+
+    protected override ValueTask<IObjectStore> GetStoreAsync() => ValueTask.FromResult<IObjectStore>(Store);
+
+    [After(Class)]
+    public static void Cleanup() => Root.Dispose();
+}
+
 public sealed class LocalObjectStoreShould
 {
     private static StorageKey Key(string value) => StorageKey.Parse(value).GetValueOrThrow();
@@ -291,6 +306,86 @@ public sealed class LocalObjectStoreShould
     }
 
     [Test]
+    public async Task Refuse_to_use_an_objects_or_staging_directory_that_is_a_link()
+    {
+        foreach (var managed in new[] { "objects", "staging" })
+        {
+            using var root = new TempRoot();
+            using var elsewhere = new TempRoot();
+            try
+            {
+                Directory.CreateSymbolicLink(Path.Combine(root.Path, managed), elsewhere.Path);
+            }
+            catch (Exception ex) when (ex is UnauthorizedAccessException or IOException)
+            {
+                Skip.Test("Creating a symbolic link needs a privilege this account does not have.");
+            }
+
+            var store = new LocalObjectStore(root.Path);
+            var key = Key("some/object");
+
+            var write = await store.PutAsync(key, Source(10), WriteMode.Replace);
+            await Assert.That(write is Failure<Unit, Error>(ForbiddenError)).IsTrue();
+            if (managed == "objects")
+            {
+                await Assert.That(await store.OpenReadAsync(key) is Failure<ObjectContent, Error>(ForbiddenError)).IsTrue();
+                await Assert.That(await store.FindAsync(key) is Failure<Option<ObjectInfo>, Error>(ForbiddenError)).IsTrue();
+                await Assert.That(await store.DeleteAsync(key) is Failure<Unit, Error>(ForbiddenError)).IsTrue();
+                var listed = await store.ListAsync(StoragePrefix.Root).ToListAsync();
+                await Assert.That(listed.Count).IsEqualTo(1);
+                await Assert.That(listed[0] is Failure<ObjectInfo, Error>(ForbiddenError)).IsTrue();
+            }
+
+            // Nothing was written, staged or swept through the link.
+            await Assert.That(Directory.GetFileSystemEntries(elsewhere.Path)).IsEmpty();
+        }
+    }
+
+    [Test]
+    public async Task Describe_the_opened_file_when_reading()
+    {
+        using var root = new TempRoot();
+        var store = new LocalObjectStore(root.Path);
+        var key = Key("described");
+        await Ok(store.PutAsync(key, Source(1234), WriteMode.CreateOnly));
+        var expected = File.GetLastWriteTimeUtc(Path.Combine(root.Objects, "described"));
+
+        var content = await Ok(store.OpenReadAsync(key));
+        await using (content)
+        {
+            await Assert.That(content.Info.Length).IsEqualTo(1234L);
+            await Assert.That(content.Info.LastModified.UtcDateTime).IsEqualTo(expected);
+        }
+    }
+
+    [Test]
+    public async Task Stop_listing_a_large_directory_as_soon_as_it_is_cancelled()
+    {
+        using var root = new TempRoot();
+        var store = new LocalObjectStore(root.Path);
+        Directory.CreateDirectory(root.Objects);
+        foreach (var i in Enumerable.Range(0, 3000))
+        {
+            await File.WriteAllBytesAsync(Path.Combine(root.Objects, $"file-{i}"), [1]);
+        }
+
+        using var cancellation = new CancellationTokenSource();
+        var seen = 0;
+        await Assert.ThrowsAsync<OperationCanceledException>(async () =>
+        {
+            await foreach (var _ in store.ListAsync(StoragePrefix.Root, cancellation.Token))
+            {
+                if (++seen == 5)
+                {
+                    await cancellation.CancelAsync();
+                }
+            }
+        });
+
+        await Assert.That(seen).IsEqualTo(5);
+    }
+
+    [Test]
     public async Task Report_an_object_in_use_as_a_transient_failure_and_keep_the_old_value()
     {
         if (!OperatingSystem.IsWindows())
@@ -317,10 +412,12 @@ public sealed class LocalObjectStoreShould
     }
 
     [Test]
-    public async Task Pick_exactly_one_winner_in_every_round_of_a_create_only_race()
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task Pick_exactly_one_winner_in_every_round_of_a_create_only_race(bool hardLinkPublish)
     {
         using var root = new TempRoot();
-        var store = new LocalObjectStore(root.Path);
+        var store = new LocalObjectStore(root.Path) { HardLinkPublish = hardLinkPublish };
 
         for (var round = 0; round < 40; round++)
         {

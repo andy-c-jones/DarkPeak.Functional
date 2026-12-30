@@ -9,6 +9,8 @@
     <PackageReference Include="Microsoft.Extensions.DependencyInjection" Version="11.*" />
     <ProjectReference Include="..\..\src\DarkPeak.Functional.Storage\DarkPeak.Functional.Storage.csproj" />
     <ProjectReference Include="..\..\src\DarkPeak.Functional\DarkPeak.Functional.csproj" />
+    <!-- The helper process of the cross-process tests, started with the dotnet host from the test output. -->
+    <ProjectReference Include="..\DarkPeak.Functional.Storage.Tests.Worker\DarkPeak.Functional.Storage.Tests.Worker.csproj" />
   </ItemGroup>
 
   <ItemGroup>

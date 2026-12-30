@@ -14,7 +14,7 @@ namespace DarkPeak.Functional.Storage;
 public sealed record StorageError : Error
 {
     /// <summary>
-    /// Gets or sets the provider that produced the error: <c>local</c>, <c>azure_blob</c> or <c>s3</c>.
+    /// Gets or sets the provider that produced the error: <c>local</c>, <c>azure-blob</c> or <c>s3</c>.
     /// </summary>
     public required string Provider { get; init; }
 
