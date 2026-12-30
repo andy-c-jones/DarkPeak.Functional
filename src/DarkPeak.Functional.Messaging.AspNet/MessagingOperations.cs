@@ -96,11 +96,11 @@ public static class MessagingOperationsExtensions
 
         group.MapGet("/consumers/{name}", (string name, IConsumerControl control) => Reply(name, control.Status(name)));
 
-        group.MapPost("/consumers/{name}/pause", async (string name, IConsumerControl control) =>
-            await control.PauseAsync(name) is Failure<Unit, Error>(var error) ? Failed(error) : Reply(name, control.Status(name)));
+        group.MapPost("/consumers/{name}/pause", async (string name, IConsumerControl control, CancellationToken cancellationToken) =>
+            await control.PauseAsync(name, cancellationToken) is Failure<Unit, Error>(var error) ? Failed(error) : Reply(name, control.Status(name)));
 
-        group.MapPost("/consumers/{name}/resume", async (string name, IConsumerControl control) =>
-            await control.ResumeAsync(name) is Failure<Unit, Error>(var error) ? Failed(error) : Reply(name, control.Status(name)));
+        group.MapPost("/consumers/{name}/resume", async (string name, IConsumerControl control, CancellationToken cancellationToken) =>
+            await control.ResumeAsync(name, cancellationToken) is Failure<Unit, Error>(var error) ? Failed(error) : Reply(name, control.Status(name)));
 
         group.MapGet("/consumers/{name}/dead-letters", async (string name, int? max, IConsumerControl control, IDeadLetterTransport dead, CancellationToken cancellationToken) =>
         {

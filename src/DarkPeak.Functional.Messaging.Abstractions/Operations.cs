@@ -22,14 +22,20 @@ public interface IConsumerControl
 
     /// <summary>Pauses a consumer on an operator's behalf: it stops taking messages until resumed. Deliveries in flight finish.</summary>
     /// <param name="consumer">The consumer's name.</param>
-    /// <param name="cancellationToken">Cancels the call.</param>
-    /// <returns>Success, or a <see cref="NotFoundError"/> for an unknown name.</returns>
+    /// <param name="cancellationToken">Cancels the call, and reaches the transport; a cancelled call throws <see cref="OperationCanceledException"/>.</param>
+    /// <returns>
+    /// Success, a <see cref="NotFoundError"/> for an unknown name, or the failure of the transport when it could not pause. A failed or
+    /// cancelled call leaves the consumer as it was and can be repeated.
+    /// </returns>
     Task<Result<Unit, Error>> PauseAsync(string consumer, CancellationToken cancellationToken = default);
 
     /// <summary>Lifts an operator's pause. A pause caused by an open circuit lifts by itself.</summary>
     /// <param name="consumer">The consumer's name.</param>
-    /// <param name="cancellationToken">Cancels the call.</param>
-    /// <returns>Success, or a <see cref="NotFoundError"/> for an unknown name.</returns>
+    /// <param name="cancellationToken">Cancels the call, and reaches the transport; a cancelled call throws <see cref="OperationCanceledException"/>.</param>
+    /// <returns>
+    /// Success, a <see cref="NotFoundError"/> for an unknown name, or the failure of the transport when it could not resume. A failed or
+    /// cancelled call leaves the consumer as it was and can be repeated.
+    /// </returns>
     Task<Result<Unit, Error>> ResumeAsync(string consumer, CancellationToken cancellationToken = default);
 
     /// <summary>Reads a consumer's state.</summary>

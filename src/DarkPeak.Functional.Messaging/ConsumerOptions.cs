@@ -16,9 +16,10 @@ public sealed record ConsumerOptions
     public int MaxConcurrency { get; init; } = 1;
 
     /// <summary>
-    /// Gets the delivery attempt at which a failing message is dead-lettered, 5 by default. The attempt number counts every delivery of the
-    /// message, whatever its outcome was, so an outage failure (see <see cref="IsOutage"/>) never dead-letters on its own but does raise the
-    /// number the next ordinary failure is judged by.
+    /// Gets the delivery attempt at which a failing message is dead-lettered, 5 by default. It counts the physical deliveries of the
+    /// message: <see cref="MessageContext.DeliveryAttempt"/> is the number it is judged on. A failure caused by an outage (see
+    /// <see cref="IsOutage"/>) is not a delivery attempt that failed: the consumer holds the delivery and handles it again in place once the
+    /// delay has passed and the consumer is not paused, so the count does not move and an outage never dead-letters a message.
     /// </summary>
     public int MaxDeliveryAttempts { get; init; } = 5;
 
@@ -39,11 +40,15 @@ public sealed record ConsumerOptions
     public bool PauseWhenCircuitOpen { get; init; } = true;
 
     /// <summary>
-    /// Gets which failures say that a local protection or the dependency, not the message, is at fault. Such a failure is redelivered
-    /// after the delay it asked for (or the backoff) and never dead-letters the message. The default is an open circuit and nothing else
+    /// Gets which failures say that a local protection or the dependency, not the message, is at fault. The consumer keeps such a delivery:
+    /// it waits for the delay the failure asked for (or the backoff) and for the consumer to be running, then handles the same delivery
+    /// again, without counting an attempt, so the failure never dead-letters the message. The default is an open circuit and nothing else
     /// (<see cref="CircuitBreakerOpenError"/>). A <see cref="RateLimitError"/> is an ordinary failure that honours its <c>RetryAfter</c> and
-    /// counts towards <see cref="MaxDeliveryAttempts"/>. Adding an error type here makes the consumer outlast an outage, at the price
-    /// that a message that always crashes the dependency is no longer dead-lettered by this library (the broker's own limit still applies).
+    /// counts towards <see cref="MaxDeliveryAttempts"/>. While held, the delivery occupies a concurrency slot and the broker's lock,
+    /// visibility timeout or consumer timeout on it keeps running, so how long an outage can be outlasted is bounded by the broker: when
+    /// the broker takes the delivery back it is delivered again with its attempt counted, like after any lost lock. A stop hands a held
+    /// delivery back and never dead-letters it. Adding an error type here makes the consumer outlast that failure, at the price that a
+    /// message that always crashes the dependency is no longer dead-lettered by this library (the broker's own limit still applies).
     /// </summary>
     public Func<Error, bool> IsOutage { get; init; } = static error => error is CircuitBreakerOpenError;
 

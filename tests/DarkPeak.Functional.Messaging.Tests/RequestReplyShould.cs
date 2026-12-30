@@ -133,4 +133,93 @@ public sealed class RequestReplyShould
                 .AddRequestHandler<PriceQuery, Price, PriceHandler>(o => o with { Queue = "prices", Ordered = true })))
             .Throws<ArgumentException>();
     }
+
+    /// <summary>Intercepts the sends that carry a reply, and either refuses them or never lets them finish, like a requester that went away.</summary>
+    private sealed class ReplyInterceptingTransport(InMemoryTransport inner, bool hang) : IMessageTransport
+    {
+        private int _replies;
+
+        public int Replies => Volatile.Read(ref _replies);
+
+        public string System => inner.System;
+
+        public async Task<Result<Unit, Error>> SendAsync(OutboundMessage message, CancellationToken cancellationToken)
+        {
+            if (!message.Headers.ContainsKey(MessagingHeaders.ReplyStatus))
+                return await inner.SendAsync(message, cancellationToken);
+
+            Interlocked.Increment(ref _replies);
+            if (hang)
+                await Task.Delay(Timeout.Infinite, cancellationToken);
+
+            return Result.Failure<Unit, Error>(new PublishError { Message = "the reply queue is gone", Destination = message.Destination });
+        }
+
+        public Task<Result<IConsumerHandle, Error>> StartConsumingAsync(
+            ConsumeEndpoint endpoint, DeliveryProcessor process, CancellationToken cancellationToken) =>
+            inner.StartConsumingAsync(endpoint, process, cancellationToken);
+    }
+
+    private static async Task<(MessagingTestHost Host, ReplyInterceptingTransport Transport, Recorder Recorder)> StartInterceptedAsync(bool hang)
+    {
+        var recorder = new Recorder();
+        var service = new PriceService { Answer = _ => Result.Failure<Price, Error>(new InternalError { Message = "the price database is down" }) };
+        var host = await MessagingTestHost.StartAsync(
+            builder =>
+            {
+                builder.Services.AddSingleton<IMessageTransport>(sp => new ReplyInterceptingTransport(sp.GetRequiredService<InMemoryTransport>(), hang));
+                builder
+                    .MapPublisher<PriceQuery>("prices")
+                    .AddRequester()
+                    .AddRequestHandler<PriceQuery, Price, PriceHandler>(o => o with
+                    {
+                        Queue = "prices",
+                        MaxDeliveryAttempts = 2,
+                        RedeliveryBackoff = _ => TimeSpan.FromMilliseconds(5),
+                        ShutdownGracePeriod = TimeSpan.FromMilliseconds(300),
+                    });
+            },
+            services => services.AddSingleton(service).AddSingleton(recorder));
+
+        return (host, (ReplyInterceptingTransport)host.Services.GetRequiredService<IMessageTransport>(), recorder);
+    }
+
+    [Test]
+    public async Task Dead_letter_a_request_once_even_when_the_failure_reply_cannot_be_sent()
+    {
+        var (host, transport, recorder) = await StartInterceptedAsync(hang: false);
+        await using var running = host;
+
+        var price = await Requester(host).RequestAsync<PriceQuery, Price>(new PriceQuery("sku"), new RequestOptions { Timeout = TimeSpan.FromMilliseconds(500) });
+        var events = await recorder.SettleAsync();
+
+        // The requester is not told, so it runs into its timeout. The request is not handled again because the reply failed:
+        // the dead letter stands, the refusal is logged and the reply is tried once.
+        await Assert.That(((Failure<Price, Error>)price).Error.Code).IsEqualTo("REPLY_TIMEOUT");
+        await Assert.That(events).IsEquivalentTo(["sku#1", "sku#2"]);
+        await Assert.That(host.Transport.DeadLetterCount("prices")).IsEqualTo(1);
+        await Assert.That(transport.Replies).IsEqualTo(1);
+        await Assert.That(host.Logs.Entries.Count(entry => entry.EventId == 228)).IsEqualTo(1);
+    }
+
+    [Test]
+    public async Task Keep_the_dead_letter_and_finish_when_the_failure_reply_never_completes_and_the_consumer_stops()
+    {
+        var (host, transport, _) = await StartInterceptedAsync(hang: true);
+        var broker = host.Transport;
+        var logs = host.Logs;
+
+        var price = await Requester(host).RequestAsync<PriceQuery, Price>(new PriceQuery("sku"), new RequestOptions { Timeout = TimeSpan.FromMilliseconds(300) });
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        while (transport.Replies == 0)
+            await Task.Delay(10, timeout.Token);
+
+        // The delivery is held up by the reply that never finishes: stopping must end it within the grace period, not wait for it.
+        await host.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10));
+
+        await Assert.That(((Failure<Price, Error>)price).Error.Code).IsEqualTo("REPLY_TIMEOUT");
+        await Assert.That(broker.DeadLetterCount("prices")).IsEqualTo(1);
+        await Assert.That(broker.Pending("prices")).IsEqualTo(0);
+        await Assert.That(logs.Entries.Count(entry => entry.EventId == 228)).IsEqualTo(1);
+    }
 }

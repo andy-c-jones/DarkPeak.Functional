@@ -15,6 +15,23 @@ public sealed class ConsumerControlShould
                 .AddConsumer<OrderPlaced, ScriptedHandler<OrderPlaced>>(o => Fast(options?.Invoke(o) ?? o)),
             services => services.AddSingleton(script).AddSingleton(recorder));
 
+    private static CircuitBreakerOpenError Open(int retryAfterMs) =>
+        new() { Message = "open", RetryAfter = TimeSpan.FromMilliseconds(retryAfterMs) };
+
+    // The handler fails with each of the errors in turn (null succeeds) and then succeeds, counting calls rather than deliveries.
+    private static Script<OrderPlaced> Scripted(params Error?[] failures)
+    {
+        var calls = 0;
+        return new Script<OrderPlaced>
+        {
+            Handle = (_, _, _) =>
+            {
+                var call = Interlocked.Increment(ref calls) - 1;
+                return Task.FromResult(call < failures.Length && failures[call] is { } error ? Script<OrderPlaced>.Fail(error) : Script<OrderPlaced>.Ok);
+            },
+        };
+    }
+
     [Test]
     public async Task Report_a_running_consumer_by_its_queue_name()
     {
@@ -64,12 +81,7 @@ public sealed class ConsumerControlShould
     public async Task Pause_while_the_circuit_is_open_and_resume_by_itself_without_losing_the_message()
     {
         var recorder = new Recorder();
-        var script = new Script<OrderPlaced>
-        {
-            Handle = (_, context, _) => Task.FromResult(context.DeliveryAttempt == 1
-                ? Script<OrderPlaced>.Fail(new CircuitBreakerOpenError { Message = "open", RetryAfter = TimeSpan.FromMilliseconds(400) })
-                : Script<OrderPlaced>.Ok),
-        };
+        var script = Scripted(Open(400));
         await using var host = await StartAsync(script, recorder);
 
         await host.Publisher.PublishAsync(new OrderPlaced("a"));
@@ -79,10 +91,12 @@ public sealed class ConsumerControlShould
 
         var events = await recorder.WaitForAsync(2);
 
+        // The refused delivery stays with the consumer: the broker never sees a second one.
         await Assert.That(during.IsPaused).IsTrue();
         await Assert.That(during.PausedByCircuitUntil).IsNotNull();
         await Assert.That(during.PausedManually).IsFalse();
-        await Assert.That(events).IsEquivalentTo(["a#1", "a#2"]);
+        await Assert.That(events).IsEquivalentTo(["a#1", "a#1"]);
+        await Assert.That(host.Transport.Delivered("orders")).IsEqualTo(1);
         await Assert.That(host.Transport.DeadLetterCount("orders")).IsEqualTo(0);
     }
 
@@ -90,18 +104,15 @@ public sealed class ConsumerControlShould
     public async Task Never_dead_letter_a_message_for_an_open_circuit_however_often_it_is_refused()
     {
         var recorder = new Recorder();
-        var script = new Script<OrderPlaced>
-        {
-            Handle = (_, context, _) => Task.FromResult(context.DeliveryAttempt <= 6
-                ? Script<OrderPlaced>.Fail(new CircuitBreakerOpenError { Message = "open", RetryAfter = TimeSpan.FromMilliseconds(5) })
-                : Script<OrderPlaced>.Ok),
-        };
+        var script = Scripted(Open(5), Open(5), Open(5), Open(5), Open(5), Open(5));
         await using var host = await StartAsync(script, recorder, o => o with { MaxDeliveryAttempts = 2 });
 
         await host.Publisher.PublishAsync(new OrderPlaced("a"));
         var events = await recorder.WaitForAsync(7);
+        await recorder.SettleAsync();
 
-        await Assert.That(events.Last()).IsEqualTo("a#7");
+        await Assert.That(events).IsEquivalentTo(Enumerable.Repeat("a#1", 7));
+        await Assert.That(host.Transport.Delivered("orders")).IsEqualTo(1);
         await Assert.That(host.Transport.DeadLetterCount("orders")).IsEqualTo(0);
     }
 
@@ -109,12 +120,7 @@ public sealed class ConsumerControlShould
     public async Task Keep_taking_messages_when_the_pause_for_a_circuit_is_switched_off()
     {
         var recorder = new Recorder();
-        var script = new Script<OrderPlaced>
-        {
-            Handle = (_, context, _) => Task.FromResult(context.DeliveryAttempt == 1
-                ? Script<OrderPlaced>.Fail(new CircuitBreakerOpenError { Message = "open", RetryAfter = TimeSpan.FromMilliseconds(400) })
-                : Script<OrderPlaced>.Ok),
-        };
+        var script = Scripted(Open(400));
         await using var host = await StartAsync(script, recorder, o => o with { PauseWhenCircuitOpen = false });
 
         await host.Publisher.PublishAsync(new OrderPlaced("a"));
@@ -126,7 +132,7 @@ public sealed class ConsumerControlShould
         // The message still waits out the delay the open circuit asked for; the consumer itself is not paused.
         await Assert.That(during.IsPaused).IsFalse();
         await Assert.That(during.PausedByCircuitUntil).IsNull();
-        await Assert.That(events).IsEquivalentTo(["a#1", "a#2"]);
+        await Assert.That(events).IsEquivalentTo(["a#1", "a#1"]);
     }
 
     [Test]

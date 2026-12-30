@@ -10,12 +10,17 @@ namespace DarkPeak.Functional.Messaging;
 /// </summary>
 internal sealed class ConsumerGate(string name, string queue, TimeProvider time, ILogger logger)
 {
+    // When a call into the handle has failed and the gate is not in the state it wants, how long until it tries again.
+    internal static readonly TimeSpan RetryAfterFailure = TimeSpan.FromSeconds(2);
+
     private readonly SemaphoreSlim _mutex = new(1, 1);
     private readonly Lock _state = new();
     private IConsumerHandle? _handle;
     private bool _manual;
     private bool _lineStopped;
-    private bool _paused;
+
+    // What the handle was last told, once the handle accepted it; null when that is not known (nothing was sent yet, or a cancelled call may or may not have arrived).
+    private bool? _paused = false;
     private DateTimeOffset _circuitUntil;
     private ITimer? _timer;
     private TaskCompletionSource _reopened = Open();
@@ -23,19 +28,52 @@ internal sealed class ConsumerGate(string name, string queue, TimeProvider time,
     internal void Attach(IConsumerHandle handle)
     {
         _handle = handle;
-        _ = Task.Run(ApplyAsync);
+        _ = ApplyAsync(CancellationToken.None);
     }
 
-    internal Task SetManualAsync(bool paused)
+    /// <summary>
+    /// An operator's pause or resume. The caller's cancellation reaches the handle, and a failure comes back as a failure with the gate left
+    /// as it was, so the same call can be repeated.
+    /// </summary>
+    internal async Task<Result<Unit, Error>> SetManualAsync(bool paused, CancellationToken cancellationToken)
     {
-        lock (_state)
+        await _mutex.WaitAsync(cancellationToken);
+        try
         {
-            _manual = paused;
-            if (!paused)
-                _lineStopped = false;
-        }
+            bool wasManual, wasLineStopped;
+            lock (_state)
+            {
+                (wasManual, wasLineStopped) = (_manual, _lineStopped);
+                _manual = paused;
+                if (!paused)
+                    _lineStopped = false;
+            }
 
-        return ApplyAsync();
+            var applied = false;
+            try
+            {
+                var result = await ApplyLockedAsync(cancellationToken);
+                applied = result.IsSuccess;
+                return result;
+            }
+            finally
+            {
+                if (!applied)
+                {
+                    // The operator is told it failed, so the wish does not stay behind to be carried out later by itself.
+                    var now = time.GetUtcNow();
+                    lock (_state)
+                        (_manual, _lineStopped) = (wasManual, wasLineStopped);
+
+                    Sync(now);
+                    Rearm(now);
+                }
+            }
+        }
+        finally
+        {
+            _mutex.Release();
+        }
     }
 
     internal void PauseForCircuit(TimeSpan duration)
@@ -47,7 +85,7 @@ internal sealed class ConsumerGate(string name, string queue, TimeProvider time,
                 _circuitUntil = until;
         }
 
-        _ = Task.Run(ApplyAsync);
+        _ = Task.Run(() => ApplyAsync(CancellationToken.None));
     }
 
     internal void StopTheLine()
@@ -58,7 +96,7 @@ internal sealed class ConsumerGate(string name, string queue, TimeProvider time,
             _reopened = Closed(_reopened);
         }
 
-        _ = Task.Run(ApplyAsync);
+        _ = Task.Run(() => ApplyAsync(CancellationToken.None));
     }
 
     internal ConsumerStatus Status()
@@ -79,50 +117,103 @@ internal sealed class ConsumerGate(string name, string queue, TimeProvider time,
             return _reopened.Task.WaitAsync(cancellationToken);
     }
 
-    private async Task ApplyAsync()
+    // For the changes nobody waits for (a circuit that opens, a dead letter that stops the line, a timer, the first apply): a failure is logged
+    // and the timer tries again.
+    private async Task ApplyAsync(CancellationToken cancellationToken)
     {
-        await _mutex.WaitAsync();
+        await _mutex.WaitAsync(cancellationToken);
         try
         {
-            var now = time.GetUtcNow();
-            bool wanted;
-            string reason;
-            lock (_state)
-            {
-                wanted = _manual || _lineStopped || _circuitUntil > now;
-                reason = _manual ? "manual" : _lineStopped ? "dead_letter" : "circuit";
-                _reopened = wanted ? Closed(_reopened) : Reopen(_reopened);
-            }
-
-            if (_handle is { } handle && wanted != _paused)
-            {
-                _paused = wanted;
-                if (wanted)
-                {
-                    MessagingTelemetry.ConsumerPauses.Add(1, new KeyValuePair<string, object?>(MessagingTelemetry.PauseReasonTag, reason));
-                    MessagingLogMessages.ConsumerPaused(logger, name, reason);
-                    await handle.PauseAsync(CancellationToken.None);
-                }
-                else
-                {
-                    MessagingLogMessages.ConsumerResumed(logger, name);
-                    await handle.ResumeAsync(CancellationToken.None);
-                }
-            }
-
-            _timer?.Dispose();
-            _timer = _circuitUntil > now
-                ? time.CreateTimer(_ => _ = ApplyAsync(), null, _circuitUntil - now, System.Threading.Timeout.InfiniteTimeSpan)
-                : null;
-        }
-        catch (Exception exception) when (exception is not OperationCanceledException)
-        {
-            MessagingLogMessages.ControlFailed(logger, exception, name);
+            await ApplyLockedAsync(cancellationToken);
         }
         finally
         {
             _mutex.Release();
         }
+    }
+
+    // Called with the mutex held. The handle is told only what it does not already know, and what it was told is remembered only once it
+    // accepted it, so a failed call leaves the gate wanting a state it is not in, and the next call (or the retry timer) sends it again.
+    private async Task<Result<Unit, Error>> ApplyLockedAsync(CancellationToken cancellationToken)
+    {
+        var (wanted, reason) = Sync(time.GetUtcNow());
+        try
+        {
+            if (_handle is not { } handle || _paused == wanted)
+                return Result.Success<Unit, Error>(Unit.Value);
+
+            try
+            {
+                if (wanted)
+                    await handle.PauseAsync(cancellationToken);
+                else
+                    await handle.ResumeAsync(cancellationToken);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                // The call may or may not have arrived, so what the handle does is unknown: the next call is sent whatever it wants.
+                _paused = null;
+                throw;
+            }
+            catch (Exception exception)
+            {
+                MessagingLogMessages.ControlFailed(logger, exception, name);
+                return Result.Failure<Unit, Error>(new ExternalServiceError
+                {
+                    Message = $"Consumer {name} could not be {(wanted ? "paused" : "resumed")}.",
+                    Code = "CONSUMER_CONTROL_FAILED",
+                });
+            }
+
+            _paused = wanted;
+            if (wanted)
+            {
+                MessagingTelemetry.ConsumerPauses.Add(1, new KeyValuePair<string, object?>(MessagingTelemetry.PauseReasonTag, reason));
+                MessagingLogMessages.ConsumerPaused(logger, name, reason);
+            }
+            else
+            {
+                MessagingLogMessages.ConsumerResumed(logger, name);
+            }
+
+            return Result.Success<Unit, Error>(Unit.Value);
+        }
+        finally
+        {
+            Rearm(time.GetUtcNow());
+        }
+    }
+
+    // Decides what the gate wants now and opens or closes it for the deliveries waiting at the runtime.
+    private (bool Paused, string Reason) Sync(DateTimeOffset now)
+    {
+        lock (_state)
+        {
+            var wanted = Wanted(now);
+            _reopened = wanted.Paused ? Closed(_reopened) : Reopen(_reopened);
+            return wanted;
+        }
+    }
+
+    // Called with the state lock held.
+    private (bool Paused, string Reason) Wanted(DateTimeOffset now) =>
+        (_manual || _lineStopped || _circuitUntil > now, _manual ? "manual" : _lineStopped ? "dead_letter" : "circuit");
+
+    // Called with the mutex held: one timer, for whichever comes first, the end of the circuit's pause or the retry of a call that failed.
+    private void Rearm(DateTimeOffset now)
+    {
+        TimeSpan? due;
+        lock (_state)
+        {
+            due = _handle is not null && _paused != Wanted(now).Paused
+                ? RetryAfterFailure
+                : _circuitUntil > now ? _circuitUntil - now : null;
+        }
+
+        _timer?.Dispose();
+        _timer = due is { } wait
+            ? time.CreateTimer(_ => _ = ApplyAsync(CancellationToken.None), null, wait, System.Threading.Timeout.InfiniteTimeSpan)
+            : null;
     }
 
     private static TaskCompletionSource Open()
@@ -152,27 +243,31 @@ internal sealed class ConsumerRegistry(TimeProvider time, MessagingLoggers logge
 
     public IReadOnlyCollection<string> Consumers => [.. _gates.Keys];
 
-    public async Task<Result<Unit, Error>> PauseAsync(string consumer, CancellationToken cancellationToken = default) =>
-        await Set(consumer, paused: true);
+    public Task<Result<Unit, Error>> PauseAsync(string consumer, CancellationToken cancellationToken = default) =>
+        Set(consumer, paused: true, cancellationToken);
 
-    public async Task<Result<Unit, Error>> ResumeAsync(string consumer, CancellationToken cancellationToken = default) =>
-        await Set(consumer, paused: false);
+    public Task<Result<Unit, Error>> ResumeAsync(string consumer, CancellationToken cancellationToken = default) =>
+        Set(consumer, paused: false, cancellationToken);
 
     public Result<ConsumerStatus, Error> Status(string consumer) =>
         _gates.TryGetValue(consumer, out var gate)
             ? Result.Success<ConsumerStatus, Error>(gate.Status())
             : Result.Failure<ConsumerStatus, Error>(NotFound(consumer));
 
-    private async Task<Result<Unit, Error>> Set(string consumer, bool paused)
+    private async Task<Result<Unit, Error>> Set(string consumer, bool paused, CancellationToken cancellationToken)
     {
         if (!_gates.TryGetValue(consumer, out var gate))
             return Result.Failure<Unit, Error>(NotFound(consumer));
 
-        await gate.SetManualAsync(paused);
-        MessagingTelemetry.Operations.Add(
-            1,
-            new KeyValuePair<string, object?>("darkpeak.functional.messaging.operation", paused ? "pause" : "resume"));
-        return Result.Success<Unit, Error>(Unit.Value);
+        var result = await gate.SetManualAsync(paused, cancellationToken);
+        if (result.IsSuccess)
+        {
+            MessagingTelemetry.Operations.Add(
+                1,
+                new KeyValuePair<string, object?>("darkpeak.functional.messaging.operation", paused ? "pause" : "resume"));
+        }
+
+        return result;
     }
 
     private static NotFoundError NotFound(string consumer) => new()

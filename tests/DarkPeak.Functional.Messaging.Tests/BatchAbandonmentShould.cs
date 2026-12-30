@@ -74,7 +74,7 @@ public sealed class BatchAbandonmentShould
     private static readonly TimeSpan Patience = TimeSpan.FromSeconds(10);
 
     private static async Task<(MessagingTestHost Host, ProcessorTransport Transport)> StartAsync(
-        Gates gates, Recorder recorder, bool ordered = false, int concurrency = 1)
+        Gates gates, Recorder recorder, bool ordered = false, int concurrency = 1, int batchSize = 2)
     {
         var transport = new ProcessorTransport();
         var host = await MessagingTestHost.StartAsync(
@@ -82,7 +82,7 @@ public sealed class BatchAbandonmentShould
             {
                 Queue = "orders",
                 Ordered = ordered,
-                MaxBatchSize = 2,
+                MaxBatchSize = batchSize,
                 MaxBatchWait = TimeSpan.FromMilliseconds(100),
                 MaxConcurrency = concurrency,
                 RedeliveryBackoff = _ => TimeSpan.FromMilliseconds(5),
@@ -247,5 +247,45 @@ public sealed class BatchAbandonmentShould
 
         // a2 must not be settled without a1: the broker redelivers it, in order.
         await Assert.That(behind).IsTypeOf<Redeliver>();
+    }
+
+    [Test]
+    public async Task Hand_back_the_items_behind_an_abandoned_head_while_an_ordered_batch_is_still_forming()
+    {
+        var recorder = new Recorder();
+        var (host, transport) = await StartAsync(new Gates(), recorder, ordered: true, batchSize: 3);
+        await using var running = host;
+
+        // Two of the three the batch waits for are in, and the head is taken away before the wait is over.
+        using var lost = new CancellationTokenSource();
+        var head = transport.DeliverAsync("a1", lost.Token, "A");
+        var behind = transport.DeliverAsync("a2", default, "A");
+        await lost.CancelAsync();
+        var dispositions = await Task.WhenAll(head, behind).WaitAsync(Patience);
+        var events = await recorder.SettleAsync(TimeSpan.FromMilliseconds(500));
+
+        // a2 must not run without a1, however the batch wait ends: it goes back to the broker with it.
+        await Assert.That(dispositions.All(disposition => disposition is Redeliver)).IsTrue();
+        await Assert.That(events).IsEmpty();
+    }
+
+    [Test]
+    public async Task Keep_an_unordered_batch_going_without_the_item_that_was_taken_away_while_it_was_forming()
+    {
+        var recorder = new Recorder();
+        var (host, transport) = await StartAsync(new Gates(), recorder, batchSize: 3);
+        await using var running = host;
+
+        using var lost = new CancellationTokenSource();
+        var head = transport.DeliverAsync("a1", lost.Token);
+        var behind = transport.DeliverAsync("a2");
+        await lost.CancelAsync();
+        var dispositions = await Task.WhenAll(head, behind).WaitAsync(Patience);
+        var events = await recorder.WaitForAsync(1);
+
+        // Without an order to keep, the others are not held back by the one that is gone.
+        await Assert.That(dispositions[0]).IsTypeOf<Redeliver>();
+        await Assert.That(dispositions[1]).IsTypeOf<Acknowledge>();
+        await Assert.That(events).IsEquivalentTo(["[a2#1]"]);
     }
 }

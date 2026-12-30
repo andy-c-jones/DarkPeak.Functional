@@ -32,27 +32,31 @@ internal sealed class DeliveryRuntime(ConsumerOptions options, string system, Co
         Headers = delivery.Headers,
     };
 
-    /// <summary>Handles one delivery, retrying it in place when the endpoint is ordered.</summary>
+    /// <summary>
+    /// Handles one delivery. A retry that does not need the broker happens in place: on an ordered endpoint every redelivery (so that no later
+    /// message of the key overtakes this one), and on any endpoint a failure that an outage caused (see <see cref="ConsumerOptions.IsOutage"/>),
+    /// which is not an attempt: the delivery stays with this consumer, keeps its attempt number, and waits for the gate to open.
+    /// </summary>
     internal async Task<Disposition> ProcessAsync(
         Delivery delivery,
         CancellationToken abort,
         Func<MessageContext, Task<Result<Unit, Error>>> handle,
-        Func<Delivery, Error, Task>? onDeadLetter = null)
+        Func<Delivery, Error, Task<Result<Unit, Error>>>? onDeadLetter = null)
     {
         if (!await WaitUntilOpenAsync(abort))
             return new Redeliver(null);
 
         while (true)
         {
-            var disposition = await ProcessOnceAsync(delivery, abort, handle, onDeadLetter);
-            if (!options.Ordered || disposition is not Redeliver(var delay) || abort.IsCancellationRequested)
+            var (disposition, held) = await ProcessOnceAsync(delivery, abort, handle, onDeadLetter);
+            if (disposition is not Redeliver(var delay) || !(held || options.Ordered) || abort.IsCancellationRequested)
                 return disposition;
 
-            // Ordered: retry in place, so that no later message of the key overtakes this one.
             if (!await WaitInPlaceAsync(delay, abort))
                 return new Redeliver(null);
 
-            delivery = delivery with { DeliveryAttempt = delivery.DeliveryAttempt + 1 };
+            if (!held)
+                delivery = delivery with { DeliveryAttempt = delivery.DeliveryAttempt + 1 };
         }
     }
 
@@ -85,16 +89,16 @@ internal sealed class DeliveryRuntime(ConsumerOptions options, string system, Co
         }
     }
 
-    private async Task<Disposition> ProcessOnceAsync(
+    private async Task<(Disposition Disposition, bool Held)> ProcessOnceAsync(
         Delivery delivery,
         CancellationToken abort,
         Func<MessageContext, Task<Result<Unit, Error>>> handle,
-        Func<Delivery, Error, Task>? onDeadLetter)
+        Func<Delivery, Error, Task<Result<Unit, Error>>>? onDeadLetter)
     {
         using var activity = MessagingTelemetry.StartProcess(system, delivery);
         var started = Stopwatch.GetTimestamp();
         var context = ContextOf(delivery);
-        Disposition disposition;
+        Conclusion conclusion;
 
         try
         {
@@ -114,30 +118,39 @@ internal sealed class DeliveryRuntime(ConsumerOptions options, string system, Co
                 result = Result.Failure<Unit, Error>(new InternalError { Message = exception.Message, ExceptionType = exception.GetType().Name });
             }
 
-            disposition = await ConcludeAsync(context, result, activity, error => onDeadLetter is null ? Task.CompletedTask : onDeadLetter(delivery, error));
+            conclusion = await ConcludeAsync(
+                context, result, activity, onDeadLetter is null ? null : error => onDeadLetter(delivery, error));
         }
         catch (OperationCanceledException) when (abort.IsCancellationRequested)
         {
             // Shutdown is not the message's fault: hand it back, never dead-letter it.
-            disposition = new Redeliver(null);
+            conclusion = new Conclusion(new Redeliver(null), Held: false);
         }
 
-        MessagingTelemetry.RecordProcess(system, delivery.Source, disposition, Stopwatch.GetElapsedTime(started));
-        activity?.SetTag(MessagingTelemetry.DispositionTag, MessagingTelemetry.NameOf(disposition));
-        return disposition;
+        MessagingTelemetry.RecordProcess(system, delivery.Source, conclusion.Disposition, Stopwatch.GetElapsedTime(started));
+        activity?.SetTag(MessagingTelemetry.DispositionTag, MessagingTelemetry.NameOf(conclusion.Disposition));
+        return (conclusion.Disposition, conclusion.Held);
     }
 
     /// <summary>
-    /// Turns a handler's result into a disposition and carries out everything that goes with it: the log line, the dead-letter metric,
-    /// the pause for an open circuit and stop-the-line.
+    /// Turns a handler's result into a conclusion and carries out everything that goes with it: the log line, the dead-letter metric,
+    /// the pause for an open circuit and stop-the-line. A conclusion is <see cref="Conclusion.Held"/> when the failure was an outage: the
+    /// retry belongs to this consumer, which keeps the delivery and does not count the attempt.
     /// </summary>
-    internal async Task<Disposition> ConcludeAsync(
-        MessageContext context, Result<Unit, Error> result, Activity? activity, Func<Error, Task>? onDeadLetter = null)
+    /// <param name="context">The delivery's context.</param>
+    /// <param name="result">What the handler returned.</param>
+    /// <param name="activity">The processing span, if any.</param>
+    /// <param name="onDeadLetter">
+    /// Tells whoever waits for the message that it is dead-lettered (a requester, for a request). It is observed, never trusted: a failed or
+    /// cancelled notification is logged and the dead letter stands.
+    /// </param>
+    internal async Task<Conclusion> ConcludeAsync(
+        MessageContext context, Result<Unit, Error> result, Activity? activity, Func<Error, Task<Result<Unit, Error>>>? onDeadLetter = null)
     {
         if (result is not Failure<Unit, Error>(var failure))
         {
             MessagingLogMessages.MessageAcknowledged(logger, context.MessageId, context.Source, context.DeliveryAttempt);
-            return new Acknowledge();
+            return new Conclusion(new Acknowledge(), Held: false);
         }
 
         var cause = failure.Cause();
@@ -146,9 +159,11 @@ internal sealed class DeliveryRuntime(ConsumerOptions options, string system, Co
             gate.PauseForCircuit(after);
 
         var disposition = Dispositions.Decide(failure, context, options);
+        var held = false;
         switch (disposition)
         {
             case Redeliver(var delay):
+                held = options.IsOutage(cause);
                 MessagingLogMessages.MessageRedelivered(
                     logger, context.MessageId, context.Source, context.DeliveryAttempt, cause.GetType().Name, (delay ?? TimeSpan.Zero).TotalMilliseconds);
                 break;
@@ -157,7 +172,7 @@ internal sealed class DeliveryRuntime(ConsumerOptions options, string system, Co
                 MessagingTelemetry.RecordDeadLetter(system, context.Source, reason);
                 MessagingLogMessages.MessageDeadLettered(logger, context.MessageId, context.Source, context.DeliveryAttempt, reason, error.GetType().Name);
                 if (onDeadLetter is not null)
-                    await onDeadLetter(error);
+                    await NotifyAsync(context, error, onDeadLetter);
 
                 if (options.PauseOnDeadLetter)
                 {
@@ -168,6 +183,23 @@ internal sealed class DeliveryRuntime(ConsumerOptions options, string system, Co
                 break;
         }
 
-        return disposition;
+        return new Conclusion(disposition, held);
+    }
+
+    // A message that is dead-lettered stays dead-lettered whether or not the notification gets through.
+    private async Task NotifyAsync(MessageContext context, Error error, Func<Error, Task<Result<Unit, Error>>> notify)
+    {
+        try
+        {
+            if (await notify(error) is Failure<Unit, Error>(var notFailed))
+                MessagingLogMessages.DeadLetterNotificationFailed(logger, context.MessageId, context.Source, notFailed.GetType().Name);
+        }
+        catch (Exception exception)
+        {
+            MessagingLogMessages.DeadLetterNotificationFailed(logger, context.MessageId, context.Source, exception.GetType().Name);
+        }
     }
 }
+
+/// <summary>What a delivery's failure or success leads to. <paramref name="Held"/> means the retry stays with this consumer.</summary>
+internal readonly record struct Conclusion(Disposition Disposition, bool Held);

@@ -79,7 +79,7 @@ internal sealed class BatchConsumerHost<TMessage>(ConsumerServices services, Con
     {
         while (true)
         {
-            lane.Open.RemoveAll(item => item.Done.Task.IsCompleted);
+            DropGone(lane);
             if (lane.Open.Count == 0)
             {
                 StopTimer(lane);
@@ -112,6 +112,24 @@ internal sealed class BatchConsumerHost<TMessage>(ConsumerServices services, Con
 
             flush = false;
         }
+    }
+
+    // Called with the lock held. Drops the items that were abandoned (handed back by the transport or by shutdown). In a sequential lane the
+    // items behind the first one that is gone go back to the broker with it: they must not be handled without it, or they would overtake it.
+    private static void DropGone(Lane lane)
+    {
+        if (!lane.Sequential)
+        {
+            lane.Open.RemoveAll(item => item.Abandoned);
+            return;
+        }
+
+        var gone = lane.Open.FindIndex(item => item.Abandoned);
+        if (gone < 0)
+            return;
+
+        HandBack(lane.Open.Skip(gone + 1));
+        lane.Open.RemoveRange(gone, lane.Open.Count - gone);
     }
 
     // How many items from the head go into the next batch: one for an item that must be handled alone, otherwise the run of ordinary items.
@@ -321,7 +339,14 @@ internal sealed class BatchConsumerHost<TMessage>(ConsumerServices services, Con
                 if (batch[index].Abandoned)
                     continue;
 
-                batch[index].Done.TrySetResult(await Runtime.ConcludeAsync(batch[index].Context, results[index], activity));
+                var (disposition, held) = await Runtime.ConcludeAsync(batch[index].Context, results[index], activity);
+                if (held && disposition is Redeliver(var wait))
+                {
+                    _ = HoldAsync(lane, batch[index], wait);
+                    continue;
+                }
+
+                batch[index].Done.TrySetResult(disposition);
             }
 
             return;
@@ -336,7 +361,7 @@ internal sealed class BatchConsumerHost<TMessage>(ConsumerServices services, Con
                 return;
             }
 
-            var disposition = await Runtime.ConcludeAsync(batch[index].Context, results[index], activity);
+            var (disposition, held) = await Runtime.ConcludeAsync(batch[index].Context, results[index], activity);
             if (disposition is Acknowledge)
             {
                 batch[index].Done.TrySetResult(disposition);
@@ -354,7 +379,10 @@ internal sealed class BatchConsumerHost<TMessage>(ConsumerServices services, Con
                         return;
                     }
 
-                    batch[index].Delivery = batch[index].Delivery with { DeliveryAttempt = batch[index].Delivery.DeliveryAttempt + 1 };
+                    // An outage is not an attempt.
+                    if (!held)
+                        batch[index].Delivery = batch[index].Delivery with { DeliveryAttempt = batch[index].Delivery.DeliveryAttempt + 1 };
+
                     PutBack(lane, [batch[index], .. rest]);
                     break;
 
@@ -366,6 +394,23 @@ internal sealed class BatchConsumerHost<TMessage>(ConsumerServices services, Con
             }
 
             return;
+        }
+    }
+
+    // A failure that an outage caused is not the message's fault, so it is not given back to the broker: the item keeps its delivery (and its
+    // attempt number), waits for the gate and the delay, and joins the next batch. Only a consumer that is stopping hands it back.
+    private async Task HoldAsync(Lane lane, Pending item, TimeSpan? delay)
+    {
+        if (!await Runtime.WaitInPlaceAsync(delay, item.Abort))
+        {
+            item.Done.TrySetResult(new Redeliver(null));
+            return;
+        }
+
+        lock (_gate)
+        {
+            lane.Open.Add(item);
+            Pump(lane, flush: false);
         }
     }
 

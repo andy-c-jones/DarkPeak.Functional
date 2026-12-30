@@ -225,12 +225,15 @@ public interface IConsumerHandle : IAsyncDisposable
     /// </summary>
     ConsumerHandleStatus Status { get; }
 
-    /// <summary>Stops receiving new deliveries; deliveries already in the processor finish.</summary>
+    /// <summary>
+    /// Stops receiving new deliveries; deliveries already in the processor finish. The runtime repeats a call after a failure, so
+    /// pausing a consumer that is already paused must be harmless.
+    /// </summary>
     /// <param name="cancellationToken">Cancels the call.</param>
     /// <returns>A task that completes when no new delivery will be handed out.</returns>
     Task PauseAsync(CancellationToken cancellationToken);
 
-    /// <summary>Starts receiving again.</summary>
+    /// <summary>Starts receiving again. Resuming a consumer that is already running must be harmless.</summary>
     /// <param name="cancellationToken">Cancels the call.</param>
     /// <returns>A task that completes when deliveries flow again.</returns>
     Task ResumeAsync(CancellationToken cancellationToken);

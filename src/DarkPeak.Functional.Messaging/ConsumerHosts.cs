@@ -197,7 +197,20 @@ internal sealed class RequestConsumerHost<TRequest, TResponse>(ConsumerServices 
             context => HandleAsync(delivery, context, abort),
 
             // The caller is waiting: say so instead of letting it run into its timeout.
-            (failed, error) => failed.ReplyTo is null ? Task.CompletedTask : ReplyAsync(failed, Result.Failure<TResponse, Error>(error)));
+            (failed, error) => failed.ReplyTo is null
+                ? Task.FromResult(Result.Success<Unit, Error>(Unit.Value))
+                : TellRequesterAsync(failed, error, abort));
+
+    // How long the failure reply of a dead-lettered request may take. The requester may have gone away, and that must cost one failed
+    // send, never a delivery that hangs.
+    private static readonly TimeSpan FailureReplyTimeout = TimeSpan.FromSeconds(30);
+
+    private async Task<Result<Unit, Error>> TellRequesterAsync(Delivery failed, Error error, CancellationToken abort)
+    {
+        using var timeout = new CancellationTokenSource(FailureReplyTimeout, Services.Time);
+        using var bounded = CancellationTokenSource.CreateLinkedTokenSource(abort, timeout.Token);
+        return await ReplyAsync(failed, Result.Failure<TResponse, Error>(error), bounded.Token);
+    }
 
     private async Task<Result<Unit, Error>> HandleAsync(Delivery delivery, MessageContext context, CancellationToken abort)
     {
@@ -224,12 +237,12 @@ internal sealed class RequestConsumerHost<TRequest, TResponse>(ConsumerServices 
             {
                 // Not an answer: let the runtime retry it. The caller keeps waiting.
                 Failure<TResponse, Error>(var error) when !Dispositions.IsReply(error) => Result.Failure<Unit, Error>(error),
-                _ => await ReplyAsync(delivery, response),
+                _ => await ReplyAsync(delivery, response, abort),
             };
         });
     }
 
-    private async Task<Result<Unit, Error>> ReplyAsync(Delivery request, Result<TResponse, Error> response)
+    private async Task<Result<Unit, Error>> ReplyAsync(Delivery request, Result<TResponse, Error> response, CancellationToken cancellationToken)
     {
         var serializer = Services.Serializer;
         var reply = response switch
@@ -238,7 +251,8 @@ internal sealed class RequestConsumerHost<TRequest, TResponse>(ConsumerServices 
             Failure<TResponse, Error>(var error) => serializer.Serialize<Error>(error.ForTheWire()).Map(body => (Status: "error", Body: body)),
         };
 
-        return await reply.BindAsync(prepared => Transport.SendAsync(
+        return await reply.BindAsync(prepared => TransportCalls.SendAsync(
+            Transport,
             new OutboundMessage
             {
                 Destination = request.ReplyTo!.Destination,
@@ -249,6 +263,6 @@ internal sealed class RequestConsumerHost<TRequest, TResponse>(ConsumerServices 
                 Body = prepared.Body,
                 Headers = new Dictionary<string, string>(MessagingTelemetry.Inject(Activity.Current)) { [MessagingHeaders.ReplyStatus] = prepared.Status },
             },
-            CancellationToken.None));
+            cancellationToken));
     }
 }
