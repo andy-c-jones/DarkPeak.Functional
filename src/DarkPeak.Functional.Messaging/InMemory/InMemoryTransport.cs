@@ -1,19 +1,20 @@
 using System.Collections.Concurrent;
-using System.Threading.Channels;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace DarkPeak.Functional.Messaging.InMemory;
 
 /// <summary>
 /// An in-process broker: the reference implementation of the transport SPI and the test double for applications that use the messaging
-/// runtime. It implements every capability, including ordered consumers (one lane per ordering key, with a window of in-flight deliveries),
-/// delayed delivery, pause and resume, a reply channel and a dead-letter queue, and it passes the same contract suite the real transports
-/// must pass. It keeps everything in memory, so a message does not survive the process, and it does not share state between instances.
+/// runtime. It implements every capability, including ordered consumers (a window of in-flight deliveries per ordering key, and nothing of a
+/// key starts while an earlier one is waiting), delayed delivery, pause and resume, a reply channel and a dead-letter queue, and it passes the
+/// same contract suite the real transports must pass. It keeps everything in memory, so a message does not survive the process, and it does not
+/// share state between instances. A consumer that stops hands every delivery it has not settled back to its place in the queue, so a consumer
+/// started later on the same transport gets them again, in order.
 /// </summary>
 public sealed class InMemoryTransport : IMessageTransport, IRequestReplyTransport, IDeadLetterTransport
 {
     private readonly TimeProvider _time;
-    private readonly ConcurrentDictionary<string, Channel<Delivery>> _queues = new();
+    private readonly ConcurrentDictionary<string, DeliveryQueue> _queues = new();
     private readonly ConcurrentDictionary<string, ConcurrentQueue<DeadLetteredMessage>> _dead = new();
     private readonly ConcurrentDictionary<string, int> _delivered = new();
 
@@ -30,7 +31,7 @@ public sealed class InMemoryTransport : IMessageTransport, IRequestReplyTranspor
     /// <summary>Counts the messages waiting in a queue, not counting delayed ones and deliveries being handled.</summary>
     /// <param name="queue">The queue name.</param>
     /// <returns>How many messages are waiting.</returns>
-    public int Pending(string queue) => Queue(queue).Reader.Count;
+    public int Pending(string queue) => Queue(queue).Count;
 
     /// <summary>Counts the dead letters of a queue.</summary>
     /// <param name="queue">The source queue name.</param>
@@ -112,13 +113,15 @@ public sealed class InMemoryTransport : IMessageTransport, IRequestReplyTranspor
                 Enqueue(delivery with { DeliveryAttempt = delivery.DeliveryAttempt + 1 }, delay);
                 break;
             case DeadLetter deadLetter:
-                var message = deadLetter.Error.Message ?? "";
+                // The dead letter is read over the operations endpoints, so it is made safe to leave the process like the adapters' headers are.
+                var error = deadLetter.Error.Cause().ForTheWire();
+                var message = error.Message ?? "";
                 Dead(queue).Enqueue(new DeadLetteredMessage
                 {
                     Delivery = delivery,
                     OriginalQueue = queue,
                     Reason = deadLetter.Reason,
-                    ErrorType = deadLetter.Error.GetType().Name,
+                    ErrorType = error.GetType().Name,
                     ErrorMessage = message.Length <= 200 ? message : message[..200],
                     DeadLetteredAt = _time.GetUtcNow(),
                 });
@@ -132,12 +135,12 @@ public sealed class InMemoryTransport : IMessageTransport, IRequestReplyTranspor
     {
         var queue = Queue(delivery.Source);
         if (delay is { } wait && wait > TimeSpan.Zero)
-            _ = Task.Delay(wait, _time).ContinueWith(_ => queue.Writer.TryWrite(delivery), TaskScheduler.Default);
+            _ = Task.Delay(wait, _time).ContinueWith(_ => queue.Enqueue(delivery), TaskScheduler.Default);
         else
-            queue.Writer.TryWrite(delivery);
+            queue.Enqueue(delivery);
     }
 
-    private Channel<Delivery> Queue(string name) => _queues.GetOrAdd(name, _ => Channel.CreateUnbounded<Delivery>());
+    private DeliveryQueue Queue(string name) => _queues.GetOrAdd(name, _ => new DeliveryQueue());
 
     private ConcurrentQueue<DeadLetteredMessage> Dead(string name) => _dead.GetOrAdd(name, _ => new());
 
@@ -149,7 +152,7 @@ public sealed class InMemoryTransport : IMessageTransport, IRequestReplyTranspor
         private readonly CancellationTokenSource _stop = new();
         private readonly CancellationTokenSource _abandon = new();
         private readonly Lock _gate = new();
-        private readonly ConcurrentDictionary<string, Channel<Delivery>> _lanes = new();
+        private readonly Dictionary<string, int> _inFlight = [];
         private readonly ConcurrentDictionary<Task, byte> _laneWork = new();
         private readonly SemaphoreSlim _slots;
         private readonly Task[] _workers;
@@ -170,20 +173,20 @@ public sealed class InMemoryTransport : IMessageTransport, IRequestReplyTranspor
 
         public ConsumerHandleStatus Status => _status;
 
-        // Unordered: any worker takes the next delivery. Not ReadAllAsync: once the handle is stopped a worker must not take
-        // another delivery even when one is waiting, or a redelivery made during shutdown would spin forever.
+        // Unordered: any worker takes the next delivery. A worker that is stopping takes no further delivery, even when one is waiting.
         private async Task WorkAsync()
         {
-            var reader = _transport.Queue(_endpoint.Queue).Reader;
+            var queue = _transport.Queue(_endpoint.Queue);
             try
             {
                 while (!_stop.IsCancellationRequested)
                 {
                     await _open.Task.WaitAsync(_stop.Token);
-                    if (reader.TryRead(out var delivery))
-                        await DeliverAsync(delivery, inPlace: false);
+                    var changed = queue.Changed;
+                    if (queue.TryTake(static _ => true, out var envelope))
+                        await DeliverAsync(envelope, inPlace: false);
                     else
-                        await reader.WaitToReadAsync(_stop.Token);
+                        await changed.WaitAsync(_stop.Token);
                 }
             }
             catch (OperationCanceledException)
@@ -191,30 +194,34 @@ public sealed class InMemoryTransport : IMessageTransport, IRequestReplyTranspor
             }
         }
 
-        // Ordered: one lane per ordering key (the whole queue when there is none). A lane hands out its deliveries in publish
-        // order and keeps up to MaxInFlightPerKey of them in the processor at once.
+        // Ordered: one dispatcher takes, from the queue itself, the first message whose ordering key has room in its window (a key with
+        // nothing in flight, or fewer than MaxInFlightPerKey), so messages are never held anywhere but in the queue and a stop hands nothing
+        // back that it did not take. The message at the head of a busy key stays where it is and nothing of that key passes it.
         private async Task DispatchAsync()
         {
-            var reader = _transport.Queue(_endpoint.Queue).Reader;
+            var queue = _transport.Queue(_endpoint.Queue);
+            var window = Math.Max(1, _endpoint.MaxInFlightPerKey);
             try
             {
                 while (!_stop.IsCancellationRequested)
                 {
                     await _open.Task.WaitAsync(_stop.Token);
-                    if (!reader.TryRead(out var delivery))
+                    await _slots.WaitAsync(_stop.Token);
+
+                    var changed = queue.Changed;
+                    if (!queue.TryTake(delivery => HasRoom(delivery.OrderingKey ?? "", window), out var envelope))
                     {
-                        await reader.WaitToReadAsync(_stop.Token);
+                        _slots.Release();
+                        await changed.WaitAsync(_stop.Token);
                         continue;
                     }
 
-                    var lane = _lanes.GetOrAdd(delivery.OrderingKey ?? "", _ =>
-                    {
-                        var channel = Channel.CreateUnbounded<Delivery>();
-                        Track(Task.Run(() => LaneAsync(channel.Reader)));
-                        return channel;
-                    });
+                    var key = envelope.Delivery.OrderingKey ?? "";
+                    lock (_gate)
+                        _inFlight[key] = _inFlight.GetValueOrDefault(key) + 1;
 
-                    lane.Writer.TryWrite(delivery);
+                    // Started here, in order: the call reaches the processor before the next delivery of the key is taken.
+                    Track(DeliverInOrderAsync(envelope, key));
                 }
             }
             catch (OperationCanceledException)
@@ -222,38 +229,25 @@ public sealed class InMemoryTransport : IMessageTransport, IRequestReplyTranspor
             }
         }
 
-        private async Task LaneAsync(ChannelReader<Delivery> lane)
+        private bool HasRoom(string key, int window)
         {
-            // Not disposed: deliveries still in flight release it after the lane loop has ended. It holds no wait handle.
-            var window = new SemaphoreSlim(Math.Max(1, _endpoint.MaxInFlightPerKey));
-            try
-            {
-                while (!_stop.IsCancellationRequested)
-                {
-                    await _open.Task.WaitAsync(_stop.Token);
-                    var delivery = await lane.ReadAsync(_stop.Token);
-                    await window.WaitAsync(_stop.Token);
-                    await _slots.WaitAsync(_stop.Token);
-
-                    // Started here, in order: the call reaches the processor before the next delivery of the key is read.
-                    Track(DeliverInLaneAsync(delivery, window));
-                }
-            }
-            catch (OperationCanceledException)
-            {
-            }
+            lock (_gate)
+                return _inFlight.GetValueOrDefault(key) < window;
         }
 
-        private async Task DeliverInLaneAsync(Delivery delivery, SemaphoreSlim window)
+        private async Task DeliverInOrderAsync(Envelope envelope, string key)
         {
             try
             {
-                await DeliverAsync(delivery, inPlace: true);
+                await DeliverAsync(envelope, inPlace: true);
             }
             finally
             {
+                lock (_gate)
+                    _inFlight[key]--;
+
                 _slots.Release();
-                window.Release();
+                _transport.Queue(_endpoint.Queue).Pulse();
             }
         }
 
@@ -263,28 +257,59 @@ public sealed class InMemoryTransport : IMessageTransport, IRequestReplyTranspor
             _ = task.ContinueWith(finished => _laneWork.TryRemove(finished, out _), TaskScheduler.Default);
         }
 
-        // On an ordered endpoint a Redeliver is a handback: the delivery returns to its place in its lane, ahead of the next one.
-        private async Task DeliverAsync(Delivery delivery, bool inPlace)
+        // On an ordered endpoint a Redeliver is a handback: the delivery is tried again in place, ahead of the next one. A handle that is
+        // stopping hands the delivery back to its place in the queue instead, so that a consumer started later gets it again, in order.
+        private async Task DeliverAsync(Envelope envelope, bool inPlace)
         {
+            var queue = _transport.Queue(_endpoint.Queue);
+            var delivery = envelope.Delivery;
             while (true)
             {
                 _transport._delivered.AddOrUpdate(_endpoint.Queue, 1, (_, count) => count + 1);
 
-                // A processor that throws must not lose the message: it goes back, as a transport that never settled it would.
-                var disposition = await _process(delivery, _abandon.Token).ContinueWith(
-                    task => task.IsCompletedSuccessfully ? task.Result : new Redeliver(TimeSpan.FromMilliseconds(10)),
-                    TaskScheduler.Default);
+                // A processor that throws must not lose the message: it goes back, as a transport that never settled it would. The call is
+                // made inside the try so that a processor that throws before it returns a task is caught as well.
+                Disposition disposition;
+                try
+                {
+                    disposition = await _process(delivery, _abandon.Token);
+                }
+                catch (Exception)
+                {
+                    disposition = new Redeliver(TimeSpan.FromMilliseconds(10));
+                }
 
-                if (!inPlace || disposition is not Redeliver(var delay))
+                if (disposition is not Redeliver(var delay))
                 {
                     _transport.Apply(_endpoint.Queue, delivery, disposition);
                     return;
                 }
 
-                if (delay is { } wait && wait > TimeSpan.Zero)
-                    await Task.Delay(wait, _transport._time, _stop.Token);
+                var again = delivery with { DeliveryAttempt = delivery.DeliveryAttempt + 1 };
+                if (_stop.IsCancellationRequested)
+                {
+                    queue.Return(envelope with { Delivery = again });
+                    return;
+                }
 
-                delivery = delivery with { DeliveryAttempt = delivery.DeliveryAttempt + 1 };
+                if (!inPlace)
+                {
+                    _transport.Apply(_endpoint.Queue, delivery, disposition);
+                    return;
+                }
+
+                try
+                {
+                    // Never a hot loop: a processor that hands a delivery back at once is tried again a moment later.
+                    await Task.Delay(delay is { } wait && wait > TimeSpan.Zero ? wait : TimeSpan.FromMilliseconds(1), _transport._time, _stop.Token);
+                }
+                catch (OperationCanceledException)
+                {
+                    queue.Return(envelope with { Delivery = again });
+                    return;
+                }
+
+                delivery = again;
             }
         }
 
@@ -321,7 +346,9 @@ public sealed class InMemoryTransport : IMessageTransport, IRequestReplyTranspor
                 _status = new ConsumerHandleStatus(ConsumerState.Stopped, _transport._time.GetUtcNow());
             }
 
-            // Lane workers are tracked too and a delivery in flight is awaited through its own task: nothing is abandoned.
+            // The dispatcher or the workers end first (they only wait on the token), and a delivery in flight is awaited through its own task,
+            // so nothing is abandoned: whatever the processor hands back has been returned to the queue when this completes.
+            await Task.WhenAll(_workers).WaitAsync(cancellationToken);
             while (true)
             {
                 var running = _laneWork.Keys.ToArray();
@@ -330,8 +357,6 @@ public sealed class InMemoryTransport : IMessageTransport, IRequestReplyTranspor
 
                 await Task.WhenAll(running.Select(Settle)).WaitAsync(cancellationToken);
             }
-
-            await Task.WhenAll(_workers).WaitAsync(cancellationToken);
         }
 
         public async ValueTask DisposeAsync() => await StopAsync(CancellationToken.None);
