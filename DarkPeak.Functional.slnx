@@ -39,6 +39,8 @@
     <Project Path="tests/DarkPeak.Functional.Messaging.Kafka.Tests/DarkPeak.Functional.Messaging.Kafka.Tests.csproj" />
     <Project Path="tests/DarkPeak.Functional.Messaging.Dapper.Tests/DarkPeak.Functional.Messaging.Dapper.Tests.csproj" />
     <Project Path="tests/DarkPeak.Functional.Messaging.EntityFramework.Tests/DarkPeak.Functional.Messaging.EntityFramework.Tests.csproj" />
+    <Project Path="tests/DarkPeak.Functional.Messaging.HealthChecks.Tests/DarkPeak.Functional.Messaging.HealthChecks.Tests.csproj" />
+    <Project Path="tests/DarkPeak.Functional.Messaging.AspNet.Tests/DarkPeak.Functional.Messaging.AspNet.Tests.csproj" />
   </Folder>
   <Folder Name="/skill/">
     <Project Path="tests/DarkPeak.Functional.Skill.Tests/DarkPeak.Functional.Skill.Tests.csproj" />
