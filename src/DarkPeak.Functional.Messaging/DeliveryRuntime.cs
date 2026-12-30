@@ -52,7 +52,7 @@ internal sealed class DeliveryRuntime(ConsumerOptions options, string system, Co
             if (disposition is not Redeliver(var delay) || !(held || options.Ordered) || abort.IsCancellationRequested)
                 return disposition;
 
-            if (!await WaitInPlaceAsync(delay, abort))
+            if (!await WaitInPlaceAsync(delay, abort, uncounted: held))
                 return new Redeliver(null);
 
             if (!held)
@@ -74,12 +74,23 @@ internal sealed class DeliveryRuntime(ConsumerOptions options, string system, Co
         }
     }
 
-    /// <summary>Waits out a backoff, then for the gate; <c>false</c> when the consumer is stopping.</summary>
-    internal async Task<bool> WaitInPlaceAsync(TimeSpan? delay, CancellationToken abort)
+    /// <summary>
+    /// How long a held delivery waits at the very least before the handler sees it again. An outage that gives no delay (a circuit with no
+    /// <see cref="CircuitBreakerOpenError.RetryAfter"/> and no backoff) would otherwise retry with no await that really yields, so a handler that fails
+    /// synchronously would spin a thread for as long as the outage lasts, with nothing counting the attempts to stop it.
+    /// </summary>
+    internal static readonly TimeSpan HeldRetryFloor = TimeSpan.FromMilliseconds(10);
+
+    /// <summary>
+    /// Waits out a backoff, then for the gate; <c>false</c> when the consumer is stopping. A retry that no attempt counter bounds
+    /// (<paramref name="uncounted"/>, an outage that is held) waits at least <see cref="HeldRetryFloor"/>.
+    /// </summary>
+    internal async Task<bool> WaitInPlaceAsync(TimeSpan? delay, CancellationToken abort, bool uncounted)
     {
         try
         {
-            await Task.Delay(delay ?? TimeSpan.Zero, time, abort);
+            var wait = delay ?? TimeSpan.Zero;
+            await Task.Delay(uncounted && wait < HeldRetryFloor ? HeldRetryFloor : wait, time, abort);
             await gate.WaitUntilOpenAsync(abort);
             return true;
         }

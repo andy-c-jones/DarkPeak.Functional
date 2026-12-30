@@ -373,7 +373,7 @@ internal sealed class BatchConsumerHost<TMessage>(ConsumerServices services, Con
             {
                 case Redeliver(var delay):
                     // Retried in place after its backoff: the lane stays busy, so nothing overtakes it.
-                    if (!await Runtime.WaitInPlaceAsync(delay, batch[index].Abort))
+                    if (!await Runtime.WaitInPlaceAsync(delay, batch[index].Abort, uncounted: held))
                     {
                         HandBack(batch.GetRange(index, batch.Count - index));
                         return;
@@ -401,7 +401,7 @@ internal sealed class BatchConsumerHost<TMessage>(ConsumerServices services, Con
     // attempt number), waits for the gate and the delay, and joins the next batch. Only a consumer that is stopping hands it back.
     private async Task HoldAsync(Lane lane, Pending item, TimeSpan? delay)
     {
-        if (!await Runtime.WaitInPlaceAsync(delay, item.Abort))
+        if (!await Runtime.WaitInPlaceAsync(delay, item.Abort, uncounted: true))
         {
             item.Done.TrySetResult(new Redeliver(null));
             return;

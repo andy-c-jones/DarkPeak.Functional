@@ -54,6 +54,35 @@ public sealed class OutageShould
             services => services.AddSingleton(batches).AddSingleton(recorder));
 
     [Test]
+    public async Task Yield_between_the_retries_of_an_outage_that_asks_for_no_delay_and_stop_when_the_consumer_stops()
+    {
+        var calls = 0;
+        var script = new Script<OrderPlaced>
+        {
+            Handle = (_, _, _) =>
+            {
+                Interlocked.Increment(ref calls);
+                return Task.FromResult(Script<OrderPlaced>.Fail(Open(0)));
+            },
+        };
+        await using var host = await StartAsync(script, new Recorder());
+
+        await host.Publisher.PublishAsync(new OrderPlaced("a"));
+        await Task.Delay(300);
+        var whileOpen = Volatile.Read(ref calls);
+        var deadLettered = host.Transport.DeadLetterCount("orders");
+        await host.DisposeAsync();
+        var atStop = Volatile.Read(ref calls);
+        await Task.Delay(100);
+
+        // Without a floor the handler would have been called hundreds of thousands of times by a thread that never awaited anything real.
+        await Assert.That(whileOpen).IsGreaterThan(1);
+        await Assert.That(whileOpen).IsLessThan(100);
+        await Assert.That(Volatile.Read(ref calls)).IsEqualTo(atStop);
+        await Assert.That(deadLettered).IsEqualTo(0);
+    }
+
+    [Test]
     public async Task Not_dead_letter_the_first_ordinary_failure_after_an_outage_when_the_limit_is_two()
     {
         var recorder = new Recorder();
