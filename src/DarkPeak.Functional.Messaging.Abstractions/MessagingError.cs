@@ -30,6 +30,9 @@ public sealed record DeserializationError : MessagingError
 /// <summary>A message could not be handed to the broker: no route, a serialization failure, or a broker that refused it.</summary>
 public sealed record PublishError : MessagingError
 {
+    /// <summary>The <see cref="Error.Code"/> of the failure for a message with a delivery delay that the transport cannot honour.</summary>
+    public const string DeliverAfterUnsupportedCode = "DELIVER_AFTER_UNSUPPORTED";
+
     /// <summary>Gets the queue, topic or exchange the message was addressed to.</summary>
     public string? Destination { get; init; }
 }

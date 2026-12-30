@@ -20,9 +20,24 @@ public interface ITransportHarness : IAsyncDisposable
     /// <summary>Gets the transport's dead-letter capability. Every transport has one.</summary>
     IDeadLetterTransport DeadLetters { get; }
 
-    /// <summary>Declares an empty queue (or topic) that no other test uses and returns its name.</summary>
+    /// <summary>Declares an empty queue (or topic) that no other test uses and returns its name. It need not support ordering.</summary>
     /// <returns>The queue name.</returns>
     string NewQueue();
+
+    /// <summary>
+    /// Declares an empty queue (or topic) that supports ordering by key and returns its name: an SQS FIFO queue, a Service Bus queue with
+    /// sessions, a Kafka topic. Brokers where every queue orders return what <see cref="NewQueue"/> does.
+    /// </summary>
+    /// <returns>The queue name.</returns>
+    string NewOrderedQueue();
+
+    /// <summary>
+    /// Gets a value indicating whether the transport holds a message back for <see cref="OutboundMessage.DeliverAfter"/> on a queue from
+    /// <see cref="NewQueue"/>; <c>true</c> by default. A transport that cannot (RabbitMQ without a delay plugin, Kafka) says <c>false</c>, and
+    /// the suite then asserts that the send fails with <see cref="PublishError.DeliverAfterUnsupportedCode"/> and that nothing is delivered,
+    /// rather than skipping the test. A delay on an ordered queue is not part of the contract: a transport may refuse it with the same code.
+    /// </summary>
+    bool SupportsDeliverAfter => true;
 
     /// <summary>Gets a destination <see cref="IMessageTransport.SendAsync"/> must reject, or <c>null</c> when the broker creates destinations on demand.</summary>
     string? UnroutableDestination { get; }

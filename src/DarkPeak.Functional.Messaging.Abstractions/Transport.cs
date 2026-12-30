@@ -38,7 +38,13 @@ public sealed record OutboundMessage
     /// <summary>Gets the headers, including the W3C trace context. Names starting with <c>darkpeak-</c> belong to the library.</summary>
     public IReadOnlyDictionary<string, string> Headers { get; init; } = FrozenDictionary<string, string>.Empty;
 
-    /// <summary>Gets how long the broker holds the message back before delivering it.</summary>
+    /// <summary>
+    /// Gets how long the broker holds the message back before delivering it. A transport that cannot do that for this destination or this
+    /// delay (RabbitMQ without a delay mechanism, Kafka, an SQS FIFO queue, an SQS delay beyond 15 minutes) fails the send with a
+    /// <see cref="PublishError"/> whose <see cref="Error.Code"/> is <see cref="PublishError.DeliverAfterUnsupportedCode"/>; it never delivers
+    /// the message early or silently without the delay. The delay of a <see cref="Redeliver"/> is a different matter: every transport
+    /// supports it, because the runtime's retry backoff depends on it.
+    /// </summary>
     public TimeSpan? DeliverAfter { get; init; }
 
     /// <summary>Gets where a reply must be sent, for a request.</summary>

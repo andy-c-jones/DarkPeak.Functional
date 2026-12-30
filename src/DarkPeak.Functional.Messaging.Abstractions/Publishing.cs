@@ -18,7 +18,11 @@ public sealed record PublishOptions
     /// </summary>
     public string? OrderingKey { get; init; }
 
-    /// <summary>Gets how long the broker holds the message back before it is delivered.</summary>
+    /// <summary>
+    /// Gets how long the broker holds the message back before it is delivered. Not every broker can: a send to one that cannot fails with
+    /// a <see cref="PublishError"/> coded <see cref="PublishError.DeliverAfterUnsupportedCode"/> (the outbox does not carry it at all, so
+    /// staging a message with a delay fails the same way).
+    /// </summary>
     public TimeSpan? DeliverAfter { get; init; }
 }
 

@@ -29,6 +29,8 @@ public sealed class InMemoryTransportShould : TransportContract
 
         public string NewQueue() => $"queue-{Guid.NewGuid():N}";
 
+        public string NewOrderedQueue() => NewQueue();
+
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
 }

@@ -104,18 +104,28 @@ public abstract class TransportContract
     }
 
     [Test]
-    public async Task Hold_a_message_back_until_its_delivery_delay_has_passed()
+    public async Task Hold_a_message_back_until_its_delivery_delay_has_passed_or_refuse_it_explicitly()
     {
         await using var harness = await CreateHarnessAsync();
         var queue = harness.NewQueue();
         var probe = new Probe(harness);
         await using var consumer = await harness.StartAsync(Endpoint(queue), probe.Processor);
+        var message = ContractSupport.Message(queue, "m-1") with { DeliverAfter = harness.ShortDelay };
 
-        var sent = Stopwatch.StartNew();
-        await harness.SendAsync(ContractSupport.Message(queue, "m-1") with { DeliverAfter = harness.ShortDelay });
-        await probe.NextAsync();
+        if (harness.SupportsDeliverAfter)
+        {
+            var sent = Stopwatch.StartNew();
+            await harness.SendAsync(message);
+            await probe.NextAsync();
 
-        await Assert.That(sent.Elapsed).IsGreaterThanOrEqualTo(harness.ShortDelay * 0.8);
+            await Assert.That(sent.Elapsed).IsGreaterThanOrEqualTo(harness.ShortDelay * 0.8);
+            return;
+        }
+
+        var refused = await harness.Transport.SendAsync(message, CancellationToken.None);
+
+        await Assert.That(refused is Failure<Unit, Error>(PublishError { Code: PublishError.DeliverAfterUnsupportedCode })).IsTrue();
+        await Assert.That(await probe.ArrivesAsync()).IsFalse();
     }
 
     [Test]
@@ -312,7 +322,7 @@ public abstract class TransportContract
     public async Task Hand_the_messages_of_one_key_to_an_ordered_endpoint_one_at_a_time_in_publish_order()
     {
         await using var harness = await CreateHarnessAsync();
-        var queue = harness.NewQueue();
+        var queue = harness.NewOrderedQueue();
         var gate = new object();
         var inFlight = new Dictionary<string, int>();
         var overlapped = false;
@@ -351,23 +361,30 @@ public abstract class TransportContract
     public async Task Keep_a_window_of_one_key_in_flight_in_publish_order_on_an_ordered_endpoint()
     {
         await using var harness = await CreateHarnessAsync();
-        var queue = harness.NewQueue();
+        var queue = harness.NewOrderedQueue();
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var probe = new Probe(harness, async (_, _, _) =>
         {
             await release.Task;
             return new Acknowledge();
         });
-        await using var consumer = await harness.StartAsync(Endpoint(queue, concurrency: 6, ordered: true, window: 3), probe.Processor);
 
-        for (var i = 1; i <= 5; i++)
+        // The key's messages are waiting before the consumer starts: a FIFO broker hands out the next messages of a group together only
+        // when they are already there, so only a preloaded window shows that the transport really keeps several of one key in flight.
+        for (var i = 1; i <= 4; i++)
             await harness.SendAsync(ContractSupport.Message(queue, $"A{i}", orderingKey: "A"));
+
+        await using var consumer = await harness.StartAsync(Endpoint(queue, concurrency: 6, ordered: true, window: 3), probe.Processor);
 
         var window = new List<string>();
         for (var i = 0; i < 3; i++)
             window.Add((await probe.NextAsync()).MessageId);
 
         await Assert.That(window).IsEquivalentTo(["A1", "A2", "A3"], TUnit.Assertions.Enums.CollectionOrdering.Matching);
+        await Assert.That(await probe.ArrivesAsync()).IsFalse();
+
+        // A message that arrives while the window is full waits behind the one that is already queued.
+        await harness.SendAsync(ContractSupport.Message(queue, "A5", orderingKey: "A"));
         await Assert.That(await probe.ArrivesAsync()).IsFalse();
 
         release.SetResult();
