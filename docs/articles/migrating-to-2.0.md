@@ -7,7 +7,7 @@ DarkPeak.Functional 2.0 is a breaking release for .NET 11 and C# 15. C# 15 can n
 | Area | 1.x | 2.0 |
 |---|---|---|
 | Target framework | `net10.0` | `net11.0` (C# 15 is the default language version) |
-| Packages | All eight packages at 1.x | All eight packages move together to 2.0.0 |
+| Packages | Eight packages at 1.x | The same eight packages, versioned together on the 2.x line, plus the new `DarkPeak.Functional.Logging` |
 | `Option`, `Result`, `Validation`, `Either` | `abstract record` | `closed record`: switches over the cases are exhaustive, and other assemblies cannot add cases |
 | `Error` | Open base record | Unchanged: still open, so your own error types keep working |
 | `OneOf<T1, ..., T8>` and `OneOf.First(...)` etc. | Shipped | Removed: declare a C# `union` in your own assembly |

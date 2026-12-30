@@ -14,7 +14,14 @@ public sealed class ResultExceptionHandler<TMessage, T>
     : MessageExceptionHandler<TMessage, Result<T, Error>>
     where TMessage : notnull, IMessage
 {
-    /// <inheritdoc />
+    /// <summary>
+    /// Converts the exception into a failed result carrying an <see cref="InternalError"/>
+    /// instead of letting it escape the pipeline.
+    /// </summary>
+    /// <param name="message">The message whose handling threw.</param>
+    /// <param name="exception">The unhandled exception.</param>
+    /// <param name="cancellationToken">The cancellation token for the operation.</param>
+    /// <returns>A handled result containing a <see cref="Failure{T, TError}"/> with the <see cref="InternalError"/>.</returns>
     protected override ValueTask<ExceptionHandlingResult<Result<T, Error>>> Handle(
         TMessage message,
         Exception exception,

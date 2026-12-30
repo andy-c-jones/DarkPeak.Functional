@@ -4,5 +4,13 @@ Browse the full API documentation for DarkPeak.Functional, generated from XML do
 
 ## Namespaces
 
-- **DarkPeak.Functional** — Core monadic types: `Option<T>`, `Result<T, TError>`, `Either<TLeft, TRight>`, `Validation<T, TError>`, error types, retry policies, and memoization.
-- **DarkPeak.Functional.Extensions** — Extension methods for type conversions, LINQ-style operations on collections, and fluent async chaining via `Task<T>` extensions.
+- **DarkPeak.Functional** — Core monadic types: `Option<T>`, `Result<T, TError>`, `Either<TLeft, TRight>`, `Validation<T, TError>`, error types, resilience policies (retry, circuit breaker, timeout, bulkhead), memoization, and the `FunctionalTelemetry` names for OpenTelemetry-compatible metrics and traces.
+- **DarkPeak.Functional.Extensions** — Extension methods for type conversions, LINQ-style operations on collections, fluent async chaining via `Task<T>` extensions, and `RecordError`/`RecordFailure` for recording failed results on an `Activity`.
+- **DarkPeak.Functional.Http** — `HttpClient` extensions that return `Result<T, Error>`, plus `HttpError` and `HttpRequestError`.
+- **DarkPeak.Functional.AspNet** — Converts `Result<T, Error>` to `IResult` and `ProblemDetails`.
+- **DarkPeak.Functional.Redis** — Redis distributed cache provider for `Memoize` and `MemoizeResult`.
+- **DarkPeak.Functional.Dapper** — Dapper query and execute extensions that return `Result<T, Error>`, with transaction support and `DatabaseError`.
+- **DarkPeak.Functional.EntityFramework** — EF Core `DbContext` extensions that return `Result<T, Error>`, with transaction support and typed errors.
+- **DarkPeak.Functional.HealthChecks** — `IHealthCheck` implementations for circuit breakers and cache providers, with `IHealthChecksBuilder` registration.
+- **DarkPeak.Functional.Logging** — `ILogger` helpers for `Result`, `Option` and `Validation`, and `WithLogging` for the resilience policies.
+- **DarkPeak.Functional.Mediator** — `Result<T, Error>` integration for the [Mediator](https://github.com/martinothamar/Mediator) library: result command and query interfaces, validation and exception pipeline behaviors, and `ISender` extensions.
