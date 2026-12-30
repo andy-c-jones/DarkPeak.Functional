@@ -265,3 +265,69 @@ This project uses [Conventional Commits](https://www.conventionalcommits.org/) (
 - **Dependabot** monitors GitHub Actions weekly and NuGet production dependencies (ignoring minor/patch updates for ASP.NET and System.Net.Http)
 - **NuGet** packages published to nuget.org (requires `NUGET_API_KEY` secret)
 - **Directory.Build.props** at the repo root provides shared build configuration (target framework, nullable, NuGet metadata) for all projects
+
+## Maintaining the agent skill
+
+This repository also ships an opt-in agent skill, `darkpeak-functional`, that makes coding agents write strictly functional C# (immutable records, unions, LINQ) on top of these libraries. It triggers on all C# being written, so it is installed by consumers on purpose and must stay accurate as the libraries grow. Keep it in step with the code, in the same PR as the API change.
+
+### Layout
+
+```
+.github/plugin/marketplace.json        # Copilot CLI, Copilot app and VS Code catalog
+.claude-plugin/marketplace.json        # Claude Code catalog (same plugin entry)
+plugins/darkpeak-functional/
+├── plugin.json                        # Agent Plugins manifest (Copilot, VS Code)
+├── .claude-plugin/plugin.json         # Claude Code manifest
+└── skills/darkpeak-functional/
+    ├── SKILL.md                       # Compact router; loaded on every C# task (max 250 lines)
+    ├── references/*.md                # One file per package or topic, loaded on demand
+    └── examples/*.cs                  # Compiled code that the references quote
+tests/DarkPeak.Functional.Skill.Tests/ # Drift tests: examples, manifests and API coverage
+```
+
+The marketplace, plugin and skill are all named `darkpeak-functional` (install id `darkpeak-functional@darkpeak-functional`).
+
+### When the skill must change
+
+Update the skill whenever a change adds, renames, removes or deprecates a public type or extension method, adds or removes a package, or changes behaviour that the references describe (defaults, error mapping, ordering, thread safety). Describe what the code does now, and fix a reference that turns out to be wrong. Do not document behaviour you have not run.
+
+### Checklist: adding a package
+
+1. Add a `ProjectReference` to the new `src/*` project in `tests/DarkPeak.Functional.Skill.Tests/DarkPeak.Functional.Skill.Tests.csproj`.
+2. Write `references/<topic>.md`: what it is for, a table of needs and APIs, verbatim code excerpts, "Do not hand-roll", "Gotchas", and a final `API index:` line listing every public type and static or extension method name.
+3. Add the code to `examples/<Topic>.cs` (namespace `Examples.<Topic>`). Every ```` ```csharp ```` block in the skill must be a verbatim excerpt of an example; use ```` ```text ```` for anything that is not compiled.
+4. Add one row to the "Already exists, do not hand-roll" table in `SKILL.md` that names the package id and links the reference.
+5. Bump the skill version (below) and run the drift tests.
+
+### Drift tests
+
+```bash
+dotnet test --solution DarkPeak.Functional.slnx --filter "DarkPeak.Functional.Skill.Tests"
+```
+
+They fail the build when:
+
+- an example no longer compiles against the real packages (the examples are linked into the test project);
+- a ```` ```csharp ```` block in `SKILL.md` or `references/` is not a verbatim excerpt of an example;
+- a public type, or a public static or extension method, of any package is not mentioned in `SKILL.md` or `references/*.md` and is not in `api-coverage-allowlist.txt` (a stale entry also fails);
+- a project under `src/` is not referenced by the test project, or has no `SKILL.md` table row linking a reference;
+- the two catalogs and the two plugin manifests disagree on name or version, a link is broken, or `SKILL.md` exceeds its line limit or breaks the description rules.
+
+The coverage check matches names only: it cannot see overloads, instance methods or changed behaviour, so review the references by hand when behaviour changes. A name that is deliberately undocumented goes in `tests/DarkPeak.Functional.Skill.Tests/api-coverage-allowlist.txt` with a reason.
+
+### Versioning
+
+The plugin has its own SemVer, independent of the NuGet version. Set the same version in `plugins/darkpeak-functional/plugin.json`, `plugins/darkpeak-functional/.claude-plugin/plugin.json` and both marketplace catalogs. The tests only check that they agree, so remember to bump it with every skill change:
+
+- **patch** for content fixes and clarifications;
+- **minor** for coverage of a new package or feature;
+- **major** for changes to the style rules, because they change the code agents write.
+
+Skill-only changes use `docs:` or `chore:` commits, because no NuGet package changes. A PR that also changes public API keeps its own commit type.
+
+### Rules for the skill
+
+- It stays opt-in for consumers. Never place it under `.github/skills`, `.claude/skills` or `.agents/skills`, and never register the plugin in `.github/copilot/settings.json`: that would apply the strict functional style to every contributor and agent working in this repository.
+- The style rules apply to code that consumers write. The library's own internals may stay imperative where performance needs it.
+- Keep `SKILL.md` short, because it loads on every C# task. Put detail in `references/`, and keep the description's trigger conditions explicit (writing, editing, refactoring, testing and reviewing C#, not read-only explanation).
+- When you change the description or style rules, run through `tests/DarkPeak.Functional.Skill.Tests/trigger-prompts.md` by hand.

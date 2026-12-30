@@ -1,0 +1,83 @@
+# Entity Framework Core extensions
+
+Use when querying or saving through an EF Core `DbContext` and you want `Result<T, Error>` and `Option<T>` instead of exceptions and nulls. Always project or map EF entities to immutable records at the data-layer boundary (see `examples/Boundaries.cs`).
+
+Add: `dotnet add package DarkPeak.Functional.EntityFramework`
+
+| Need | API | Notes |
+|---|---|---|
+| Save | `SaveChangesResultAsync(ct)` | `Result<int, Error>` = rows written. `DbUpdateConcurrencyException` becomes `ConcurrencyError`, `DbUpdateException` becomes `SaveChangesError` |
+| Find by key | `FindResultAsync<T>(keys)` | `Result<Option<T>, Error>`, `T : class`. With a token: `FindResultAsync<T>([id], ct)` |
+| First or none | `FirstOrDefaultResultAsync()` | On `IQueryable<T>` (`T : class`), `Result<Option<T>, Error>` |
+| Single or none | `SingleOrDefaultResultAsync()` | Several rows: `EntityFrameworkError` with code `MULTIPLE_RESULTS` |
+| First, must exist | `FirstResultAsync()` | Empty: `EntityFrameworkError` with code `EMPTY_RESULT_SET` |
+| Single, must exist | `SingleResultAsync()` | Empty or several rows: code `INVALID_RESULT_SET` |
+| List | `ToListResultAsync()` | `Result<List<T>, Error>` |
+| Count / exists | `CountResultAsync()` / `AnyResultAsync()` | `Result<int, Error>` / `Result<bool, Error>` |
+| Transaction | `ExecuteInTransactionAsync(ctx => ..., ct)` | Delegate gets the `DbContext` and returns `Task<Result<T, Error>>`; Unit overload takes `Task<Result<Unit, Error>>` |
+| Missing row as 404 | `*OrDefault*` or `FindResultAsync`, then `.Bind(opt => opt.ToResult<T, Error>(new NotFoundError { ... }))` | `ToResult` is in `DarkPeak.Functional.Extensions` |
+
+Every query method takes `CancellationToken cancellationToken = default` except the `params` overload of `FindResultAsync`. Other exceptions: `OperationCanceledException` becomes `EntityFrameworkError` with code `CANCELLED`; anything else becomes `EntityFrameworkError` with code `UNKNOWN`. `ConcurrencyError.ConflictingEntries` and `SaveChangesError.AffectedEntries` are lists of entity type names; `SaveChangesError.SqlState` is `string?`.
+
+```csharp
+// Project into the record inside the query so entities are never materialized or tracked.
+private IQueryable<Product> Products => db.Products.AsNoTracking().Select(p => new Product(p.Id, p.Name, p.Price));
+
+public Task<Result<List<Product>, Error>> ListAsync(CancellationToken cancellationToken) =>
+    Products.OrderBy(p => p.Name).ToListResultAsync(cancellationToken);
+
+public Task<Result<Product, Error>> GetAsync(int id, CancellationToken cancellationToken) =>
+    Products
+        .Where(p => p.Id == id)
+        .FirstOrDefaultResultAsync(cancellationToken)
+        .Bind(product => product.ToResult<Product, Error>(
+            new NotFoundError { Message = $"Product {id} was not found", ResourceType = "Product", ResourceId = id.ToString() }));
+```
+
+```csharp
+public Task<Result<Product, Error>> AddAsync(NewProduct product, CancellationToken cancellationToken)
+{
+    var entity = new ProductEntity { Name = product.Name, Price = product.Price };
+    db.Products.Add(entity);
+    return db.SaveChangesResultAsync(cancellationToken)
+        .Map(_ => new Product(entity.Id, entity.Name, entity.Price));
+}
+
+// The delegate must save itself; the transaction commits on Success and rolls back on Failure or an exception.
+public Task<Result<int, Error>> AddAllAsync(IEnumerable<NewProduct> products, CancellationToken cancellationToken) =>
+    db.ExecuteInTransactionAsync(
+        context =>
+        {
+            context.Set<ProductEntity>().AddRange(products.Select(p => new ProductEntity { Name = p.Name, Price = p.Price }));
+            return context.SaveChangesResultAsync(cancellationToken);
+        },
+        cancellationToken);
+```
+
+```csharp
+public static string Describe(Error error) => error switch
+{
+    NotFoundError notFound => notFound.Message,
+    ConcurrencyError concurrency => $"Changed by someone else: {string.Join(", ", concurrency.ConflictingEntries)}",
+    SaveChangesError { SqlState: "23505" } => "That value already exists",
+    EntityFrameworkError { Code: "CANCELLED" } => "The request was cancelled",
+    Error other => other.Message,
+};
+```
+
+## Do not hand-roll
+
+- `try { await db.SaveChangesAsync() } catch (DbUpdateConcurrencyException)`; use `SaveChangesResultAsync` and switch on `ConcurrencyError` / `SaveChangesError`.
+- `await db.Set<T>().FindAsync(...)` returning null, or `FirstOrDefaultAsync` followed by a null check; use the `Result<Option<T>, Error>` methods.
+- `BeginTransactionAsync` / `CommitAsync` / `RollbackAsync` with try/catch; use `ExecuteInTransactionAsync`.
+- Returning entities from a repository; map to a record (project in the query, or map the entity right after loading).
+
+## Gotchas
+
+- The delegate in `ExecuteInTransactionAsync` receives a plain `DbContext`: use `context.Set<TEntity>()`, not your typed `DbSet` properties. It must call `SaveChangesResultAsync` itself; nothing is saved automatically.
+- `ExecuteInTransactionAsync` rolls back on `Failure` or an exception (converted to an error), commits only on `Success`. A failure to begin the transaction throws instead of returning `Failure`.
+- `FindResultAsync<T>([id], ct)` needs the array form to select the cancellation-token overload; `FindResultAsync<T>(id)` uses the `params` overload with no token.
+- `AddAsync` above reads `entity.Id` after the save, then maps to a record; the mutable entity never leaves the store.
+- The `Error` switch needs the final `Error other =>` arm because `Error` is open; do not use `_`. `ConcurrencyError` and `SaveChangesError` derive from `EntityFrameworkError`.
+
+API index: `EntityFrameworkError`, `ConcurrencyError`, `SaveChangesError`, `DbContextExtensions`, `DbContextTransactionExtensions`, `SaveChangesResultAsync`, `FindResultAsync`, `FirstOrDefaultResultAsync`, `SingleOrDefaultResultAsync`, `FirstResultAsync`, `SingleResultAsync`, `ToListResultAsync`, `CountResultAsync`, `AnyResultAsync`, `ExecuteInTransactionAsync`

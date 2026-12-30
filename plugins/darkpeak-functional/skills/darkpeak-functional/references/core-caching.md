@@ -1,0 +1,85 @@
+# Caching: Memoize and MemoizeResult
+
+Use when a pure or read-mostly function should be cached in memory (optionally with TTL, LRU size limit, or a distributed `ICacheProvider`). Use `MemoizeResult` for anything that returns `Result<T, Error>`; use `Memoize` only for functions that cannot fail in expected ways. Never keep a `Dictionary` cache by hand.
+
+Included in the core package: `DarkPeak.Functional` (namespace `DarkPeak.Functional`). The Redis provider is in `DarkPeak.Functional.Redis`: see `redis.md`.
+
+| Need | API | Notes |
+|---|---|---|
+| Cache a zero-argument value | `Memoize.Func(Func<TResult>)` | Computed once, lazily. A throwing function caches its exception and keeps throwing. |
+| Cache a one-argument function | `Memoize.Func<T, TResult>(func)` or `(func, options => ...)` | `T : notnull`. No options: unbounded, never expires, and the factory may run twice under a race. With options: lock-protected LRU/TTL cache; the sync factory runs under that lock, so keep it fast. |
+| Cache a two-argument function | `Memoize.Func<T1, T2, TResult>(func)` or `(func, options => ...)` | The key is the tuple `(T1, T2)`. |
+| Cache an async function | `Memoize.FuncAsync<T, TResult>(func)` or `(func, options => ...)` | Concurrent callers of one key share a single in-flight `Task`. There is no two-argument async overload (use a tuple or record key). |
+| Cache only successes | `MemoizeResult.FuncAsync<TKey, TValue, TError>(func, configure)` and `MemoizeResult.Func<TKey, TValue, TError>(func, configure)` | `func` takes one key and returns `Result<TValue, TError>`. Only `Success` is cached; a `Failure` is returned uncached and the next call recomputes. `configure` is optional. |
+| Expire entries | `options.WithExpiration(TimeSpan)` | Default: never expires. |
+| Bound the size | `options.WithMaxSize(int)` | Must be at least 1; evicts the least recently used entry. |
+| Plug in a store | `options.WithCacheProvider<TKey, TValue>(ICacheProvider<TKey, TValue>)` | `ICacheProvider` has `Get`, `GetAsync`, `Set(key, value, TimeSpan? expiration)`, `SetAsync`, `Remove`, `RemoveAsync`. A miss is `Option.None`. |
+
+```csharp
+    public static Func<Settings> LoadOnce(Func<Settings> load) =>
+        Memoize.Func(load);
+
+    public static Func<string, decimal> TaxRateFor(Func<string, decimal> lookup) =>
+        Memoize.Func<string, decimal>(
+            lookup,
+            options => options.WithExpiration(TimeSpan.FromHours(1)).WithMaxSize(200));
+
+    // Two arguments are cached under a (T1, T2) tuple key.
+    public static Func<string, int, decimal> ShippingFor(Func<string, int, decimal> quote) =>
+        Memoize.Func<string, int, decimal>(quote);
+
+    // Concurrent callers for the same key share one in-flight Task.
+    public static Func<string, Task<Settings>> RegionSettings(Func<string, Task<Settings>> load) =>
+        Memoize.FuncAsync<string, Settings>(
+            load,
+            options => options.WithExpiration(TimeSpan.FromMinutes(1)));
+```
+
+```csharp
+    public static Func<string, Task<Result<Product, Error>>> Cached(
+        Func<string, Task<Result<Product, Error>>> load) =>
+        MemoizeResult.FuncAsync<string, Product, Error>(
+            load,
+            options => options.WithExpiration(TimeSpan.FromMinutes(5)).WithMaxSize(1_000));
+
+    public static Func<string, Result<Product, Error>> CachedSync(
+        Func<string, Result<Product, Error>> find) =>
+        MemoizeResult.Func<string, Product, Error>(find);
+
+    // Retry goes inside the cache: a hit never retries and only a miss pays for the retries.
+    public static Func<string, Task<Result<Product, Error>>> CachedWithRetry(
+        RetryPolicy retry, Func<string, Task<Result<Product, Error>>> fetch) =>
+        MemoizeResult.FuncAsync<string, Product, Error>(
+            sku => retry.ExecuteAsync(() => fetch(sku)),
+            options => options.WithExpiration(TimeSpan.FromMinutes(5)));
+
+    // The provider is typed by the key and the success value, not by the Result.
+    public static Func<string, Task<Result<Product, Error>>> Shared(
+        Func<string, Task<Result<Product, Error>>> load,
+        ICacheProvider<string, Product> provider) =>
+        MemoizeResult.FuncAsync<string, Product, Error>(
+            load,
+            options => options
+                .WithMaxSize(500)
+                .WithExpiration(TimeSpan.FromMinutes(10))
+                .WithCacheProvider(provider));
+```
+
+## Do not hand-roll
+
+- `Dictionary` or `ConcurrentDictionary` caches, `Lazy<Task>` maps, or manual TTL timestamps: use `Memoize` or `MemoizeResult`.
+- "Cache unless it failed" `if (result.IsSuccess)` branches: use `MemoizeResult`.
+- Hand-written LRU eviction: use `WithMaxSize`.
+- A custom cache interface for Redis or other stores: implement `ICacheProvider<TKey, TValue>` (or use `DarkPeak.Functional.Redis`).
+
+## Gotchas
+
+- Only `MemoizeResult` skips failures. `Memoize.FuncAsync` over a `Result`-returning function caches the `Failure` too, and a faulted `Task` stays cached.
+- The cache lives as long as the returned delegate: create it once (field, singleton, DI), never per call.
+- With no `configure`, the cache is unbounded and never expires. Set `WithExpiration` and `WithMaxSize` for any growing key space or changing data.
+- `MemoizeResult` has one key parameter and no `CancellationToken`: the memoized function receives only the key. Use a record or tuple key for several arguments.
+- Provider type arguments must match exactly: `TKey` is the function key (a `(T1, T2)` tuple for two arguments) and `TValue` is the function result, or the success value for `MemoizeResult` (not the `Result`). A mismatched provider is silently ignored, and without `WithMaxSize` or `WithExpiration` nothing is cached at all.
+- A provider alone (no `WithMaxSize` or `WithExpiration`) has no in-memory layer: every call goes to the provider. With either option an in-memory layer sits in front and the expiration is passed to the provider as its TTL.
+- Concurrent misses are deduplicated only without a provider; with a provider each concurrent miss runs the function.
+
+API index: `Memoize`, `MemoizeResult`, `MemoizeOptions`, `ICacheProvider`, `Func`, `FuncAsync`, `WithExpiration`, `WithMaxSize`, `WithCacheProvider`, `Get`, `GetAsync`, `Set`, `SetAsync`, `Remove`, `RemoveAsync`
