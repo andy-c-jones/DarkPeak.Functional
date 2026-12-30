@@ -13,10 +13,10 @@ namespace DarkPeak.Functional.Dapper;
 /// These methods manage the full transaction lifecycle: opening the connection (if needed),
 /// beginning a transaction, executing the provided delegate, and committing or rolling back
 /// based on the result. If the delegate returns a <see cref="Failure{T, TError}"/>, the
-/// transaction is rolled back and the failure is propagated. If an exception is thrown,
-/// the transaction is rolled back and the exception is mapped to a typed <see cref="Error"/>,
-/// except for the caller's own cancellation, which rolls back and propagates as
-/// <see cref="OperationCanceledException"/>.
+/// transaction is rolled back and the failure is propagated. Exceptions, including failures
+/// to open the connection or begin the transaction, are mapped to <see cref="DatabaseError"/>
+/// except for caller cancellation, which propagates as <see cref="OperationCanceledException"/>.
+/// Only a transaction successfully started here is rolled back.
 /// </para>
 /// </remarks>
 /// <example>
@@ -54,7 +54,7 @@ public static class DbConnectionTransactionExtensions
     /// The isolation level for the transaction. Defaults to <see cref="IsolationLevel.ReadCommitted"/>.
     /// </param>
     /// <param name="cancellationToken">
-    /// A token to cancel opening the connection, beginning the transaction and committing it. Pass it to the
+    /// A token to cancel opening the connection, beginning the transaction and the work before commit. Pass it to the
     /// calls inside <paramref name="operation"/> too.
     /// </param>
     /// <returns>
@@ -98,36 +98,34 @@ public static class DbConnectionTransactionExtensions
         IsolationLevel isolationLevel = IsolationLevel.ReadCommitted,
         CancellationToken cancellationToken = default)
     {
-        if (connection.State != ConnectionState.Open)
-            await connection.OpenAsync(cancellationToken);
-
-        await using var transaction = await connection.BeginTransactionAsync(isolationLevel, cancellationToken);
-
+        cancellationToken.ThrowIfCancellationRequested();
         try
         {
-            var result = await operation(connection, transaction);
+            if (connection.State != ConnectionState.Open)
+                await connection.OpenAsync(cancellationToken);
 
-            return await result.MatchAsync<Result<T, Error>>(
-                success: async value =>
+            await using var transaction = await connection.BeginTransactionAsync(isolationLevel, cancellationToken);
+            var committed = false;
+            try
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var result = await operation(connection, transaction);
+                if (result.IsSuccess)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
                     await transaction.CommitAsync(CancellationToken.None);
-                    return Result.Success<T, Error>(value);
-                },
-                failure: async error =>
-                {
+                    committed = true;
+                }
+                return result;
+            }
+            finally
+            {
+                if (!committed)
                     await transaction.RollbackAsync(CancellationToken.None);
-                    return Result.Failure<T, Error>(error);
-                });
+            }
         }
-        catch (Exception ex) when (DatabaseExceptionMapper.IsCallerCancellation(ex, cancellationToken))
+        catch (Exception ex) when (!DatabaseExceptionMapper.IsCallerCancellation(ex, cancellationToken))
         {
-            await transaction.RollbackAsync(CancellationToken.None);
-            throw;
-        }
-        catch (Exception ex)
-        {
-            await transaction.RollbackAsync(CancellationToken.None);
             return Result.Failure<T, Error>(DatabaseExceptionMapper.Map(ex));
         }
     }

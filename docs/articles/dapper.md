@@ -129,6 +129,8 @@ var result = await connection.ExecuteInTransactionAsync(
     isolationLevel: IsolationLevel.Serializable);
 ```
 
+Both overloads open a closed connection and leave it open. You own the connection and must dispose it. If opening the connection or beginning the transaction fails, you get a `Failure` with a `DatabaseError` (except for caller cancellation). The delegate does not run, and the wrapper does not attempt a rollback or touch an existing transaction.
+
 ## Cancellation
 
 Every query and execute method takes an optional `CancellationToken` as its last parameter and passes it to Dapper in a `CommandDefinition`, so the provider can stop a running command:
@@ -158,7 +160,7 @@ var result = await connection.ExecuteInTransactionAsync(async (conn, tx) =>
 }, cancellationToken: cancellationToken);
 ```
 
-- Cancelled before the transaction begins: the connection is not opened (if it was closed), the delegate does not run, and `OperationCanceledException` is thrown.
+- Already cancelled at entry: the connection is not opened, the delegate does not run, and `OperationCanceledException` is thrown. If cancellation interrupts open or begin, the exception also propagates; a connection that was successfully opened stays open.
 - The delegate throws `OperationCanceledException` while the token is cancelled, or succeeds after the token is cancelled: the transaction is rolled back and `OperationCanceledException` is thrown.
 - The delegate returns a `Failure`: the transaction is rolled back and the failure is returned, whether or not the token is cancelled.
 
