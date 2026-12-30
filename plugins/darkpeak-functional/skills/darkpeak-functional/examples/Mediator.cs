@@ -85,6 +85,12 @@ public sealed class OrderService(ISender sender)
 
 public static class OrderRegistration
 {
+    // Register the behaviors per message, exception handler first so that it is the outermost one.
+    // AddDarkPeakMediatorBehaviors() registers open generics that throw at the first Send.
     public static IServiceCollection AddOrderBehaviors(this IServiceCollection services) =>
-        services.AddDarkPeakMediatorBehaviors();
+        services
+            .AddSingleton<IPipelineBehavior<PlaceOrder, Result<Order, Error>>, ResultExceptionHandler<PlaceOrder, Order>>()
+            .AddSingleton<IPipelineBehavior<PlaceOrder, Result<Order, Error>>, ResultValidationBehavior<PlaceOrder, Order>>()
+            .AddSingleton<IPipelineBehavior<GetOrder, Result<Order, Error>>, ResultExceptionHandler<GetOrder, Order>>()
+            .AddSingleton<IPipelineBehavior<CancelOrder, Result<Unit, Error>>, ResultExceptionHandler<CancelOrder, Unit>>();
 }

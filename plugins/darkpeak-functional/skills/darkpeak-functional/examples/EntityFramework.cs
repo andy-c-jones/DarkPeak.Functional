@@ -1,3 +1,4 @@
+using System.Linq.Expressions;
 using DarkPeak.Functional;
 using DarkPeak.Functional.EntityFramework;
 using DarkPeak.Functional.Extensions;
@@ -26,21 +27,25 @@ public sealed record NewProduct(string Name, decimal Price);
 
 public sealed class ProductStore(ShopContext db)
 {
-    // Project into the record inside the query so entities are never materialized or tracked.
-    private IQueryable<Product> Products => db.Products.AsNoTracking().Select(p => new Product(p.Id, p.Name, p.Price));
+    // Filter and order on the entity, and project into the record last. A Where or OrderBy written against the
+    // constructor projection does not translate and fails at run time ("could not be translated").
+    private static readonly Expression<Func<ProductEntity, Product>> ToProduct = p => new Product(p.Id, p.Name, p.Price);
+
+    private IQueryable<ProductEntity> Entities => db.Products.AsNoTracking();
 
     public Task<Result<List<Product>, Error>> ListAsync(CancellationToken cancellationToken) =>
-        Products.OrderBy(p => p.Name).ToListResultAsync(cancellationToken);
+        Entities.OrderBy(p => p.Name).Select(ToProduct).ToListResultAsync(cancellationToken);
 
     public Task<Result<Product, Error>> GetAsync(int id, CancellationToken cancellationToken) =>
-        Products
+        Entities
             .Where(p => p.Id == id)
+            .Select(ToProduct)
             .FirstOrDefaultResultAsync(cancellationToken)
             .Bind(product => product.ToResult<Product, Error>(
                 new NotFoundError { Message = $"Product {id} was not found", ResourceType = "Product", ResourceId = id.ToString() }));
 
     public Task<Result<bool, Error>> NameTakenAsync(string name, CancellationToken cancellationToken) =>
-        Products.Where(p => p.Name == name).AnyResultAsync(cancellationToken);
+        Entities.Where(p => p.Name == name).AnyResultAsync(cancellationToken);
 
     public Task<Result<Product, Error>> AddAsync(NewProduct product, CancellationToken cancellationToken)
     {
