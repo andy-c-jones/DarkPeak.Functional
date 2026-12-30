@@ -153,6 +153,17 @@ Non-success HTTP status codes are automatically mapped to the most specific `Err
 
 Transport-level failures (network errors, DNS failures, timeouts) are captured as `HttpRequestError`.
 
+### Error Messages
+
+Every mapped error has a message you can log or show, even when the server sent nothing useful:
+
+1. `Message` is the response body.
+2. When the body is empty, whitespace or could not be read, it is the reason phrase, for example `Not Found` or a custom `Order Missing`.
+3. When the reason phrase is blank too, it is the standard text for the status code, for example `Not Found`.
+4. For a status code without standard text, such as 418 or 599, it is `HTTP 418 with no response body or reason phrase.`
+
+`Code` is always the numeric status code as a string (`"404"`). The raw values stay untouched: `HttpError.ResponseBody` and `ExternalServiceError.InnerMessage` hold the body exactly as it was read (empty or whitespace included, `null` if it could not be read), and `HttpError.ReasonPhrase` holds the reason phrase exactly as the response reported it.
+
 ```csharp
 var result = await httpClient.GetResultAsync<Order>("/api/orders/123");
 

@@ -39,13 +39,14 @@ public sealed record HttpError : Error
     public required HttpStatusCode StatusCode { get; init; }
 
     /// <summary>
-    /// Gets the reason phrase from the HTTP response (e.g. "Not Found", "Internal Server Error").
+    /// Gets the reason phrase from the HTTP response (e.g. "Not Found", "Internal Server Error"), exactly as the
+    /// response reported it. It can be empty, or <see langword="null"/> for a status code without standard text.
     /// </summary>
     public string? ReasonPhrase { get; init; }
 
     /// <summary>
-    /// Gets the response body content, if it was readable.
-    /// This can be useful for extracting server-provided error details.
+    /// Gets the response body content exactly as it was read, which can be empty, or <see langword="null"/> if it
+    /// could not be read. <see cref="Error.Message"/> holds a description that is never blank.
     /// </summary>
     public string? ResponseBody { get; init; }
 }

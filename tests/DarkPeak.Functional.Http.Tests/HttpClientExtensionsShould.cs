@@ -42,6 +42,120 @@ public class HttpClientExtensionsShould
 
     #endregion
 
+    #region Blank Error Responses
+
+    private static HttpClient CreateBlankClient(HttpStatusCode statusCode, string? body, string? reasonPhrase, bool setReason = true) =>
+        new(new StubResponseHandler(() =>
+        {
+            var response = new HttpResponseMessage(statusCode);
+            if (setReason)
+            {
+                response.ReasonPhrase = reasonPhrase;
+            }
+
+            if (body is not null)
+            {
+                response.Content = new StringContent(body);
+            }
+
+            return response;
+        }))
+        { BaseAddress = new Uri("https://api.example.com") };
+
+    [Test]
+    [Arguments(400, "Bad Request")]
+    [Arguments(401, "Unauthorized")]
+    [Arguments(403, "Forbidden")]
+    [Arguments(404, "Not Found")]
+    [Arguments(409, "Conflict")]
+    [Arguments(422, "Unprocessable Entity")]
+    [Arguments(410, "Gone")]
+    [Arguments(429, "Too Many Requests")]
+    [Arguments(500, "Internal Server Error")]
+    [Arguments(503, "Service Unavailable")]
+    public async Task Describe_every_mapped_status_when_body_and_reason_are_blank(int status, string expected)
+    {
+        foreach (var (body, reason) in new[] { ("", ""), (" \r\n\t", "  "), ((string?)null, "") })
+        {
+            using var client = CreateBlankClient((HttpStatusCode)status, body, reason);
+
+            var result = await client.GetResultAsync<TestPayload>("/api/items/1");
+
+            var error = result.Match(_ => null!, e => e);
+            await Assert.That(error.Message).IsEqualTo(expected);
+            await Assert.That(error.Code).IsEqualTo(status.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        }
+    }
+
+    [Test]
+    public async Task Use_the_reason_phrase_when_the_body_is_blank()
+    {
+        using var client = CreateBlankClient(HttpStatusCode.NotFound, " ", "Order Missing");
+
+        var result = await client.GetResultAsync<TestPayload>("/api/orders/7");
+
+        await Assert.That(result is Failure<TestPayload, Error>(NotFoundError { Message: "Order Missing" })).IsTrue();
+    }
+
+    [Test]
+    public async Task Keep_the_raw_body_and_reason_phrase_when_the_message_falls_back()
+    {
+        using var gone = CreateBlankClient(HttpStatusCode.Gone, " \n", "");
+        using var unavailable = CreateBlankClient(HttpStatusCode.ServiceUnavailable, " \n", "");
+
+        var goneError = (await gone.GetResultAsync<TestPayload>("/api/items/1")).Match(_ => null!, e => e);
+        var unavailableError = (await unavailable.GetResultAsync<TestPayload>("/api/items/1")).Match(_ => null!, e => e);
+
+        await Assert.That(goneError is HttpError { Message: "Gone", ResponseBody: " \n", ReasonPhrase: "" }).IsTrue();
+        await Assert.That(unavailableError is ExternalServiceError { Message: "Service Unavailable", InnerMessage: " \n" }).IsTrue();
+    }
+
+    [Test]
+    public async Task Describe_a_status_without_standard_text_by_its_code()
+    {
+        using var teapot = CreateBlankClient((HttpStatusCode)418, "", reasonPhrase: null, setReason: false);
+        using var custom = CreateBlankClient((HttpStatusCode)599, "", "");
+
+        var teapotError = (await teapot.GetResultAsync<TestPayload>("/brew")).Match(_ => null!, e => e);
+        var customError = (await custom.GetResultAsync<TestPayload>("/brew")).Match(_ => null!, e => e);
+
+        await Assert.That(teapotError is HttpError
+        {
+            Message: "HTTP 418 with no response body or reason phrase.",
+            ReasonPhrase: null,
+            ResponseBody: "",
+        }).IsTrue();
+        await Assert.That(customError is ExternalServiceError
+        {
+            Message: "HTTP 599 with no response body or reason phrase.",
+            InnerMessage: "",
+        }).IsTrue();
+    }
+
+    [Test]
+    public async Task Describe_a_blank_404_from_every_entry_point()
+    {
+        using var client = CreateBlankClient(HttpStatusCode.NotFound, "", "");
+        using var request = new HttpRequestMessage(HttpMethod.Get, "/api/items/1");
+
+        Error[] errors =
+        [
+            (await client.GetStringResultAsync("/api/items/1")).Match(_ => null!, e => e),
+            (await client.GetBytesResultAsync("/api/items/1")).Match(_ => null!, e => e),
+            (await client.GetStreamResultAsync("/api/items/1")).Match(_ => null!, e => e),
+            (await client.DeleteResultAsync("/api/items/1")).Match(_ => null!, e => e),
+            (await client.PostResultAsync<TestPayload>("/api/items", new TestPayload(1, "Widget"))).Match(_ => null!, e => e),
+            (await client.SendResultAsync(request)).Match(_ => null!, e => e),
+        ];
+
+        foreach (var error in errors)
+        {
+            await Assert.That(error is NotFoundError { Message: "Not Found", Code: "404" }).IsTrue();
+        }
+    }
+
+    #endregion
+
     #region GetResultAsync Tests
 
     [Test]
@@ -921,6 +1035,17 @@ internal class FakeHttpMessageHandler : HttpMessageHandler
 
         return response;
     }
+}
+
+/// <summary>
+/// A fake <see cref="HttpMessageHandler"/> that returns the response a test builds, for shaping
+/// reason phrases and bodies that <see cref="FakeHttpMessageHandler"/> cannot.
+/// </summary>
+internal sealed class StubResponseHandler(Func<HttpResponseMessage> respond) : HttpMessageHandler
+{
+    protected override Task<HttpResponseMessage> SendAsync(
+        HttpRequestMessage request, CancellationToken cancellationToken) =>
+        Task.FromResult(respond());
 }
 
 /// <summary>

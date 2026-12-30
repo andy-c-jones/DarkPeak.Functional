@@ -19,6 +19,7 @@ DarkPeak.Functional 2.0 is a breaking release for .NET 11 and C# 15. C# 15 can n
 | `TimeoutError` in `ToIResult` and `ToProblemDetails` | 500 Internal Server Error | 504 Gateway Timeout |
 | `CircuitBreakerOpenError`, `BulkheadRejectedError` in `ToIResult` and `ToProblemDetails` | 500 Internal Server Error | 503 Service Unavailable, with `Retry-After` from the open circuit's `RetryAfter` |
 | `HttpClientExtensions` without `JsonSerializerOptions` | `JsonSerializerOptions.Default` for reads and for `PostResultAsync` / `PutResultAsync` bodies (case-sensitive, PascalCase) | `JsonSerializerOptions.Web` everywhere (case-insensitive reads, camelCase bodies) |
+| `HttpClientExtensions` error for a response with an empty body | `Message` was the empty body | `Message` falls back to the reason phrase or the standard status text; `HttpError.ReasonPhrase` is the response's own value |
 | Dapper query, execute and transaction methods | No `CancellationToken` | Optional `cancellationToken` last parameter; caller cancellation throws `OperationCanceledException` instead of returning a `DatabaseError` |
 | `Memoize.FuncAsync` with a cache provider, `MemoizeResult.FuncAsync` | Concurrent misses could each run the function; `MemoizeResult` called the provider's synchronous `Get` and `Set` | One computation per key at a time, shared by concurrent callers; `GetAsync` and `SetAsync` |
 | `Join` on `Task<Result<T, TError>>` | Waited for every task, then returned the first failure in argument order | Returns the first failure, or throws the first exception, as soon as it happens; the other tasks keep running |
@@ -473,6 +474,26 @@ await httpClient.PostResultAsync<Item>("/api/items", new Item(7, "Widget"));
 ```
 
 If you already pass options, nothing changes. If you call an API that requires PascalCase request bodies, pass `JsonSerializerOptions.Default` (or your own options) to the call.
+
+### Error messages are never blank
+
+The errors built from a non-success response used the body as `Message` and meant to fall back to the reason phrase, but an empty body reads as `""`, not `null`, so the fallback never applied. A 404 with no body became `NotFoundError { Message = "" }`, which logged and rendered as a blank error. In 2.0 a body that is empty, whitespace or unreadable falls back to the reason phrase, then to the standard text for the status code (`Not Found`), and for a status code without standard text to `HTTP 418 with no response body or reason phrase.`. This applies to every mapped status code.
+
+Before:
+
+```csharp
+var result = await httpClient.GetResultAsync<Item>("/api/items/7");
+// 1.x with 404 and no body: Failure(NotFoundError { Message = "", Code = "404" })
+```
+
+After:
+
+```csharp
+var result = await httpClient.GetResultAsync<Item>("/api/items/7");
+// 2.0 with 404 and no body: Failure(NotFoundError { Message = "Not Found", Code = "404" })
+```
+
+The raw values do not change: `HttpError.ResponseBody` and `ExternalServiceError.InnerMessage` are still the body exactly as read. `HttpError.ReasonPhrase` is now exactly the reason phrase the response reported. In 1.x a status code without standard text and no reason phrase, such as 418, got the status number (`"418"`); now it is `null`. Read the numeric status from `StatusCode` or `Code`.
 
 ## Dapper
 

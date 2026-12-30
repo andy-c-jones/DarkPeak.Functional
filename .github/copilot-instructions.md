@@ -235,6 +235,7 @@ One small key-based contract for whole objects, with streaming reads and writes,
 - **`HttpError`** — Error type for HTTP responses with `StatusCode`, `ReasonPhrase`, `ResponseBody`
 - **`HttpRequestError`** — Error type for transport-level failures (network errors, timeouts)
 - **Status code mapping**: 400→BadRequestError, 401→UnauthorizedError, 403→ForbiddenError, 404→NotFoundError, 409→ConflictError, 422→ValidationError, 5xx→ExternalServiceError, other (including remote 429)→HttpError
+- **Error messages**: `Message` is the body, else (empty, whitespace or unreadable body) the reason phrase, else the standard status text, else `HTTP {code} with no response body or reason phrase.` (private `DescribeFailure`), so it is never blank. `HttpError.ResponseBody`, `HttpError.ReasonPhrase` and `ExternalServiceError.InnerMessage` stay raw.
 - **`HttpJsonSerializerOptionsExtensions.AddHttpErrorTypes()`** — Registers `HttpError` (`http`) and `HttpRequestError` (`httpRequest`) for JSON.
 
 ### ASP.NET Integration (DarkPeak.Functional.AspNet)
