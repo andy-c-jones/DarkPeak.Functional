@@ -30,7 +30,10 @@ internal sealed class BatchConsumerHost<TMessage>(ConsumerServices services, Con
 
     protected override async Task<Disposition> ProcessAsync(Delivery delivery, DeliveryRuntime runtime, CancellationToken abort)
     {
-        var pending = Prepare(delivery);
+        var pending = Prepare(delivery, abort);
+
+        // The token also fires when the transport abandons this one delivery (partition revoked, lock lost). The item is then handed back at once
+        // and never reaches a handler, however far its batch has got; its batch mates carry on.
         await using var registration = abort.Register(() => pending.Done.TrySetResult(new Redeliver(null)));
 
         lock (_gate)
@@ -45,18 +48,18 @@ internal sealed class BatchConsumerHost<TMessage>(ConsumerServices services, Con
 
     // An item that cannot be handled (unreadable, or of a type this consumer does not handle) keeps its place in the lane as a failure,
     // so that it is settled in order and never lets later messages overtake it.
-    private Pending Prepare(Delivery delivery)
+    private Pending Prepare(Delivery delivery, CancellationToken abort)
     {
         if (Services.Types.Mismatch(delivery, typeof(TMessage)) is { } unknown)
         {
             MessagingLogMessages.UnknownMessageType(Logger, delivery.MessageId, delivery.Source, unknown.TypeName, delivery.DeliveryAttempt);
-            return new Pending(delivery, default, unknown);
+            return new Pending(delivery, default, unknown, abort);
         }
 
         return Services.Serializer.Deserialize<TMessage>(delivery.Body) switch
         {
-            Success<TMessage, Error>(var message) => new Pending(delivery, message, null),
-            Failure<TMessage, Error>(var malformed) => new Pending(delivery, default, malformed),
+            Success<TMessage, Error>(var message) => new Pending(delivery, message, null, abort),
+            Failure<TMessage, Error>(var malformed) => new Pending(delivery, default, malformed, abort),
         };
     }
 
@@ -170,12 +173,16 @@ internal sealed class BatchConsumerHost<TMessage>(ConsumerServices services, Con
 
     private async Task ExecuteBatchAsync(Lane lane, List<Pending> batch)
     {
-        // Items that were handed back by shutdown before the handler started are not run.
-        batch = [.. batch.Where(item => !item.Done.Task.IsCompleted)];
+        // Items that were abandoned (shutdown, or the transport took the delivery away) before the handler started are not run.
+        batch = Live(lane, batch);
         if (batch.Count == 0)
             return;
 
-        if (!await Runtime.WaitUntilOpenAsync(GraceExceeded))
+        // Cancelled when the grace period is exceeded or when every item of the batch has been given up, so that the waits below and the
+        // handler stop for a batch nobody owns any more.
+        using var gone = AbandonedWhenAllGone(batch);
+
+        if (!await Runtime.WaitUntilOpenAsync(gone.Token))
         {
             HandBack(batch);
             return;
@@ -186,13 +193,17 @@ internal sealed class BatchConsumerHost<TMessage>(ConsumerServices services, Con
         IReadOnlyList<Result<Unit, Error>> results;
         if (batch[0].Failure is { } failure)
         {
+            batch = Live(lane, batch);
+            if (batch.Count == 0)
+                return;
+
             results = [Result.Failure<Unit, Error>(failure)];
         }
         else
         {
             try
             {
-                await _slots.WaitAsync(GraceExceeded);
+                await _slots.WaitAsync(gone.Token);
             }
             catch (OperationCanceledException)
             {
@@ -202,12 +213,18 @@ internal sealed class BatchConsumerHost<TMessage>(ConsumerServices services, Con
 
             try
             {
+                // The wait for a slot or for the gate can be long: drop what was abandoned meanwhile before the handler sees it.
+                batch = Live(lane, batch);
+                if (batch.Count == 0)
+                    return;
+
                 activity = MessagingTelemetry.StartBatch(Transport.System, Options.Queue, batch.Select(item => item.Delivery));
                 activity?.SetTag("messaging.batch.message_count", batch.Count);
-                results = await CallHandlerAsync(batch);
+                results = await CallHandlerAsync(batch, gone.Token);
             }
-            catch (OperationCanceledException) when (GraceExceeded.IsCancellationRequested)
+            catch (OperationCanceledException) when (gone.IsCancellationRequested)
             {
+                activity?.Dispose();
                 HandBack(batch);
                 return;
             }
@@ -229,7 +246,49 @@ internal sealed class BatchConsumerHost<TMessage>(ConsumerServices services, Con
         }
     }
 
-    private async Task<IReadOnlyList<Result<Unit, Error>>> CallHandlerAsync(List<Pending> batch)
+    // Drops the items that were abandoned. A sequential lane stops at the first one, because the items behind it must not be handled without
+    // it: they go back to the broker, which redelivers them in order.
+    private static List<Pending> Live(Lane lane, List<Pending> batch)
+    {
+        if (!lane.Sequential)
+            return [.. batch.Where(item => !item.Abandoned)];
+
+        var gone = batch.FindIndex(item => item.Abandoned);
+        if (gone < 0)
+            return batch;
+
+        HandBack(batch.Skip(gone + 1));
+        return batch.GetRange(0, gone);
+    }
+
+    private CancellationTokenSource AbandonedWhenAllGone(List<Pending> batch)
+    {
+        var source = CancellationTokenSource.CreateLinkedTokenSource(GraceExceeded);
+        var remaining = batch.Count;
+        foreach (var item in batch)
+        {
+            _ = item.Done.Task.ContinueWith(
+                _ =>
+                {
+                    if (Interlocked.Decrement(ref remaining) > 0)
+                        return;
+
+                    try
+                    {
+                        source.Cancel();
+                    }
+                    catch (ObjectDisposedException)
+                    {
+                        // The batch has finished: nothing is left to cancel.
+                    }
+                },
+                TaskScheduler.Default);
+        }
+
+        return source;
+    }
+
+    private async Task<IReadOnlyList<Result<Unit, Error>>> CallHandlerAsync(List<Pending> batch, CancellationToken abort)
     {
         await using var scope = Services.Scopes.CreateAsyncScope();
         var handler = scope.ServiceProvider.GetRequiredService<IBatchMessageHandler<TMessage>>();
@@ -237,7 +296,7 @@ internal sealed class BatchConsumerHost<TMessage>(ConsumerServices services, Con
         var outcome = await Guarded.RunAsync(
             Options.Resilience,
             async ct => Result.Success<IReadOnlyList<Result<Unit, Error>>, Error>(await handler.HandleAsync(items, ct)),
-            GraceExceeded,
+            abort,
             exception => MessagingLogMessages.HandlerThrew(Logger, exception, batch[0].Delivery.MessageId, Options.Queue, exception.GetType().Name));
 
         return outcome switch
@@ -257,7 +316,13 @@ internal sealed class BatchConsumerHost<TMessage>(ConsumerServices services, Con
         if (!lane.Sequential)
         {
             for (var index = 0; index < batch.Count; index++)
+            {
+                // An item given up while the handler ran belongs to another consumer now: its result is not settled here.
+                if (batch[index].Abandoned)
+                    continue;
+
                 batch[index].Done.TrySetResult(await Runtime.ConcludeAsync(batch[index].Context, results[index], activity));
+            }
 
             return;
         }
@@ -265,6 +330,12 @@ internal sealed class BatchConsumerHost<TMessage>(ConsumerServices services, Con
         // A sequence: the successes before the first failure are acknowledged, the failure is settled on its own, the rest is ignored.
         for (var index = 0; index < batch.Count; index++)
         {
+            if (batch[index].Abandoned)
+            {
+                HandBack(batch.Skip(index + 1));
+                return;
+            }
+
             var disposition = await Runtime.ConcludeAsync(batch[index].Context, results[index], activity);
             if (disposition is Acknowledge)
             {
@@ -277,7 +348,7 @@ internal sealed class BatchConsumerHost<TMessage>(ConsumerServices services, Con
             {
                 case Redeliver(var delay):
                     // Retried in place after its backoff: the lane stays busy, so nothing overtakes it.
-                    if (!await Runtime.WaitInPlaceAsync(delay, GraceExceeded))
+                    if (!await Runtime.WaitInPlaceAsync(delay, batch[index].Abort))
                     {
                         HandBack(batch.GetRange(index, batch.Count - index));
                         return;
@@ -316,7 +387,7 @@ internal sealed class BatchConsumerHost<TMessage>(ConsumerServices services, Con
     private static IReadOnlyList<Result<Unit, Error>> Same(int count, Error error) =>
         [.. Enumerable.Repeat(Result.Failure<Unit, Error>(error), count)];
 
-    private sealed class Pending(Delivery delivery, TMessage? message, Error? failure)
+    private sealed class Pending(Delivery delivery, TMessage? message, Error? failure, CancellationToken abort)
     {
         public Delivery Delivery { get; set; } = delivery;
 
@@ -324,7 +395,14 @@ internal sealed class BatchConsumerHost<TMessage>(ConsumerServices services, Con
 
         public Error? Failure { get; } = failure;
 
+        /// <summary>Gets the token that fires when the shutdown grace period is exceeded or the transport abandons this delivery.</summary>
+        public CancellationToken Abort { get; } = abort;
+
         public TaskCompletionSource<Disposition> Done { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        // Only the batch host settles a pending item besides the abort registration, and it does so after checking this, so an item that is
+        // already complete when the host looks at it was given up (handed back by the abort) and must not be handled or settled.
+        public bool Abandoned => Done.Task.IsCompleted;
 
         // A message that has failed before is handled alone: a poison message must not drag healthy ones with it.
         public bool Alone => Failure is not null || Delivery.DeliveryAttempt > 1;

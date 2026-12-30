@@ -163,7 +163,8 @@ public interface IMessageTransport
     Task<Result<Unit, Error>> SendAsync(OutboundMessage message, CancellationToken cancellationToken);
 
     /// <summary>
-    /// Sends several messages, one result each. Providers with a native batch send override this; the outbox dispatcher and the replayer use it.
+    /// Sends several messages, one result each. Providers with a native batch send override this. It is for bulk senders: the outbox
+    /// dispatcher and the replayer send one message at a time, so that every send runs under the resilience policy and settles on its own.
     /// </summary>
     /// <param name="messages">The messages.</param>
     /// <param name="cancellationToken">Cancels the send.</param>
