@@ -239,7 +239,7 @@ public class TelemetryShould
 
         var started = new SemaphoreSlim(0, 1);
         var release = new TaskCompletionSource();
-        var first = bulkhead.ExecuteAsync<int, Error>(async _ =>
+        var first = bulkhead.ExecuteAsync<int>(async _ =>
         {
             started.Release();
             await release.Task;
@@ -247,7 +247,7 @@ public class TelemetryShould
         });
         await started.WaitAsync();
 
-        await bulkhead.ExecuteAsync<int, Error>(_ => Task.FromResult(Result.Success<int, Error>(2)));
+        await bulkhead.ExecuteAsync<int>(_ => Task.FromResult(Result.Success<int, Error>(2)));
 
         release.SetResult();
         await first;
@@ -274,7 +274,7 @@ public class TelemetryShould
 
         var result = await TimeoutPolicy.Create()
             .WithTimeout(TimeSpan.FromMilliseconds(20))
-            .ExecuteAsync<int, Error>(async ct =>
+            .ExecuteAsync<int>(async ct =>
             {
                 await Task.Delay(TimeSpan.FromSeconds(5), ct);
                 return Result.Success<int, Error>(1);
@@ -295,7 +295,7 @@ public class TelemetryShould
         using var capture = new TelemetryCapture();
 
         await TimeoutPolicy.Create().WithTimeout(TimeSpan.FromSeconds(5))
-            .ExecuteAsync<int, Error>(_ => Task.FromResult(Result.Success<int, Error>(1)));
+            .ExecuteAsync<int>(_ => Task.FromResult(Result.Success<int, Error>(1)));
 
         await Assert.That(capture.For("darkpeak.functional.timeout.expirations")).IsEmpty();
         await Assert.That(capture.Span("timeout").Status).IsEqualTo(ActivityStatusCode.Unset);

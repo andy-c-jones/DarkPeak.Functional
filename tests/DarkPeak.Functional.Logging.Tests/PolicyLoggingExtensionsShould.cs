@@ -169,7 +169,7 @@ public class PolicyLoggingExtensionsShould
         var started = new SemaphoreSlim(0, 1);
         var release = new TaskCompletionSource();
 
-        var first = bulkhead.ExecuteAsync<int, Error>(async _ =>
+        var first = bulkhead.ExecuteAsync<int>(async _ =>
         {
             started.Release();
             await release.Task;
@@ -177,7 +177,7 @@ public class PolicyLoggingExtensionsShould
         });
         await started.WaitAsync();
 
-        await bulkhead.ExecuteAsync<int, Error>(_ => Task.FromResult(Result.Success<int, Error>(2)));
+        await bulkhead.ExecuteAsync<int>(_ => Task.FromResult(Result.Success<int, Error>(2)));
 
         release.SetResult();
         await first;

@@ -31,7 +31,7 @@ var policy = ResiliencePolicy.Create<Error>()
     .Build();
 
 var result = await policy.ExecuteAsync(
-    async ct => await httpClient.GetResultAsync<Data>("/api/data", ct));
+    async ct => await httpClient.GetResultAsync<Data>("/api/data", cancellationToken: ct));
 ```
 
 ## Policy Ordering
@@ -249,7 +249,7 @@ var result = await policy.ExecuteAsync(
         // - cts is cancelled
         // - Overall timeout is reached
         // - Per-attempt timeout is reached (if configured)
-        await httpClient.GetResultAsync<Data>("/api/data", ct);
+        return await httpClient.GetResultAsync<Data>("/api/data", cancellationToken: ct);
     },
     cts.Token);
 ```
@@ -281,7 +281,7 @@ var policy = ResiliencePolicy.Create<Error>()
 
 ## Plain Value Overload
 
-For operations that don't return `Result<T, TError>`:
+For operations that don't return `Result<T, Error>`:
 
 ```csharp
 var policy = ResiliencePolicy.Create<Error>()
@@ -289,13 +289,20 @@ var policy = ResiliencePolicy.Create<Error>()
     .WithRetry(r => r.WithMaxAttempts(3))
     .Build();
 
-var result = await policy.ExecuteAsync<string>(
-    async ct =>
-    {
-        // Returns plain value, wrapped in Result automatically
-        return await File.ReadAllTextAsync("data.json", ct);
-    });
+// The plain value is wrapped in Success automatically
+var result = await policy.ExecuteAsync(ct => File.ReadAllTextAsync("data.json", ct));
 // Returns Success<string> or Failure with appropriate error
+```
+
+## Error Type
+
+Build composites with `ResiliencePolicy.Create<Error>()`. Every policy except retry can return its own error, so `WithTimeout`, `WithRetry`, `WithRateLimit`, `WithCircuitBreaker` and `WithBulkhead` are extension methods on `ResiliencePolicyBuilder<Error>` only. A builder for a narrower error type, such as `ResiliencePolicy.Create<NotFoundError>()`, has no configuration methods, so the compiler rejects the call (`CS1929`) instead of the policy throwing an `InvalidCastException` the first time it times out.
+
+Widen operations that return a narrower error with `MapError`. Without it, the call is a compile error rather than a plain value wrapped in `Success`:
+
+```csharp
+// FindOrderAsync returns Task<Result<Order, NotFoundError>>
+Result<Order, Error> order = await policy.ExecuteAsync(ct => FindOrderAsync(id, ct).MapError(error => (Error)error));
 ```
 
 ## Error Handling Across Policies
@@ -428,7 +435,7 @@ public class InstrumentedPaymentClient
 
 ## Thread Safety
 
-Resilience policies are thread-safe. The policy configuration is immutable. Internal state (circuit breaker state, bulkhead concurrency) is managed by shared state trackers protected by locks. A single `ResiliencePolicy<TError>` instance can be safely shared across multiple threads and concurrent calls to `ExecuteAsync`.
+Resilience policies are thread-safe. The policy configuration is immutable. Internal state (circuit breaker state, bulkhead concurrency) is managed by shared state trackers protected by locks. A single `ResiliencePolicy<Error>` instance can be safely shared across multiple threads and concurrent calls to `ExecuteAsync`.
 
 ## Performance Considerations
 

@@ -12,7 +12,7 @@ public class TimeoutPolicyShould
         var timeout = TimeoutPolicy.Create()
             .WithTimeout(TimeSpan.FromSeconds(1));
 
-        var result = await timeout.ExecuteAsync<int, Error>(
+        var result = await timeout.ExecuteAsync<int>(
             async ct =>
             {
                 await Task.Delay(10, ct);
@@ -29,7 +29,7 @@ public class TimeoutPolicyShould
         var timeout = TimeoutPolicy.Create()
             .WithTimeout(TimeSpan.FromMilliseconds(200));
 
-        var result = await timeout.ExecuteAsync<int, Error>(
+        var result = await timeout.ExecuteAsync<int>(
             async ct =>
             {
                 await Task.Delay(5000, ct);
@@ -56,7 +56,7 @@ public class TimeoutPolicyShould
                 Elapsed = elapsed
             });
 
-        var result = await timeout.ExecuteAsync<int, Error>(
+        var result = await timeout.ExecuteAsync<int>(
             async ct =>
             {
                 await Task.Delay(5000, ct);
@@ -76,7 +76,7 @@ public class TimeoutPolicyShould
 
         var wasCancelled = false;
 
-        var result = await timeout.ExecuteAsync<int, Error>(
+        var result = await timeout.ExecuteAsync<int>(
             async ct =>
             {
                 try
@@ -105,7 +105,7 @@ public class TimeoutPolicyShould
         var timeout = TimeoutPolicy.Create()
             .WithTimeout(TimeSpan.FromSeconds(1));
 
-        var result = await timeout.ExecuteAsync<int, Error>(
+        var result = await timeout.ExecuteAsync<int>(
             async ct =>
             {
                 await Task.Delay(10, ct);
@@ -122,7 +122,7 @@ public class TimeoutPolicyShould
         var timeout = TimeoutPolicy.Create()
             .WithTimeout(TimeSpan.FromMilliseconds(200));
 
-        var result = await timeout.ExecuteAsync<int, Error>(
+        var result = await timeout.ExecuteAsync<int>(
             async ct =>
             {
                 await Task.Delay(5000, ct);
@@ -149,7 +149,7 @@ public class TimeoutPolicyShould
 
         await Assert.That(async () =>
         {
-            await timeout.ExecuteAsync<int, Error>(
+            await timeout.ExecuteAsync<int>(
                 async ct =>
                 {
                     await Task.Delay(5000, ct);
@@ -167,7 +167,7 @@ public class TimeoutPolicyShould
 
         var cts = new CancellationTokenSource();
 
-        var result = await timeout.ExecuteAsync<int, Error>(
+        var result = await timeout.ExecuteAsync<int>(
             async ct =>
             {
                 await Task.Delay(System.Threading.Timeout.InfiniteTimeSpan, ct);
@@ -214,7 +214,7 @@ public class TimeoutPolicyShould
                 ServiceName = "TestService"
             });
 
-        var result = await timeout.ExecuteAsync<int, Error>(
+        var result = await timeout.ExecuteAsync<int>(
             async ct =>
             {
                 await Task.Delay(System.Threading.Timeout.InfiniteTimeSpan, ct);
@@ -239,7 +239,7 @@ public class TimeoutPolicyShould
 
         var attempts = 0;
 
-        var result = await timeout.ExecuteAsync<string, Error>(
+        var result = await timeout.ExecuteAsync<string>(
             async ct =>
             {
                 attempts++;

@@ -110,10 +110,15 @@ public static class SinglePolicies
         BulkheadPolicy limiter, FetchQuote fetch, string sku, CancellationToken cancellationToken) =>
         limiter.ExecuteAsync(ct => fetch(sku, ct), cancellationToken);
 
-    // A plain-value operation needs explicit type arguments; the policy wraps its value in Success.
+    // A plain-value operation is wrapped in Success; an operation returning a narrower Result does not compile.
     public static Task<Result<string, Error>> ReadWithDeadline(
         TimeoutPolicy deadline, Func<CancellationToken, Task<string>> read, CancellationToken cancellationToken) =>
-        deadline.ExecuteAsync<string, Error>(read, cancellationToken);
+        deadline.ExecuteAsync(read, cancellationToken);
+
+    // Policies that add their own errors run Result<T, Error> operations: widen a narrower error first.
+    public static Task<Result<Quote, Error>> Widened(
+        TimeoutPolicy deadline, Func<CancellationToken, Task<Result<Quote, NotFoundError>>> find, CancellationToken cancellationToken) =>
+        deadline.ExecuteAsync(ct => find(ct).MapError(error => (Error)error), cancellationToken);
 }
 
 public sealed class PricingGateway(FetchQuote fetch, ResiliencePolicy<Error> policy, Action<Error> log)

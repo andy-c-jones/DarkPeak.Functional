@@ -1,6 +1,6 @@
 # Circuit Breaker
 
-The `CircuitBreaker` module prevents cascading failures by short-circuiting requests to a failing dependency. It integrates with `Result<T, TError>` — the circuit tracks failures and rejects requests when a threshold is reached.
+The `CircuitBreaker` module prevents cascading failures by short-circuiting requests to a failing dependency. It integrates with `Result<T, Error>` — the circuit tracks failures and rejects requests when a threshold is reached.
 
 ## Basic Usage
 
@@ -69,6 +69,15 @@ Result<Data, Error> result = breaker.Execute(() => LoadData());
 
 // Asynchronous
 Result<Data, Error> result = await breaker.ExecuteAsync(() => LoadDataAsync());
+```
+
+## Error Type
+
+Operations must return `Result<T, Error>`, because the breaker adds its own `CircuitBreakerOpenError`. Widen an operation that returns a narrower error first. Passing it unchanged is a compile error, not an `InvalidCastException` when the circuit opens:
+
+```csharp
+// FindOrderAsync returns Task<Result<Order, NotFoundError>>
+Result<Order, Error> order = await breaker.ExecuteAsync(() => FindOrderAsync(id).MapError(error => (Error)error));
 ```
 
 ## Selective Breaking

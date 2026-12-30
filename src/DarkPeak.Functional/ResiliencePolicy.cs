@@ -1,10 +1,22 @@
+using System.ComponentModel;
+
 namespace DarkPeak.Functional;
 
-// The composite can wrap arbitrary success types, but only an Error builder can accept a rate limit.
+// Policies that create their own errors run Result<T, Error> operations only, so only an Error builder can hold them.
 internal interface IAttemptPolicy<TError> where TError : Error
 {
     Task<Result<T, TError>> ExecuteAsync<T>(
         Func<CancellationToken, Task<Result<T, TError>>> func, CancellationToken cancellationToken);
+}
+
+// A hidden overload that binds a narrower Result before the plain-value overload can wrap it as a value.
+internal static class NarrowErrorGuard
+{
+    internal const string Message =
+        "This policy creates its own errors, so the operation must return Result<T, Error>. " +
+        "Widen a narrower error with MapError<Error>(error => error) and pass one type argument at most.";
+
+    internal static NotSupportedException Rejected() => new(Message);
 }
 
 /// <summary>
@@ -29,6 +41,13 @@ internal interface IAttemptPolicy<TError> where TError : Error
 /// - Circuit breaker prevents cascading failures even during retries
 /// - Bulkhead protects resources at the innermost level
 /// </para>
+/// <para>
+/// Every policy except retry can return its own error (<see cref="TimeoutError"/>, <see cref="RateLimitError"/>,
+/// <see cref="CircuitBreakerOpenError"/>, <see cref="BulkheadRejectedError"/>), so the builder methods exist only on
+/// <see cref="ResiliencePolicyBuilder{TError}"/> for <see cref="Error"/>. Create the builder with
+/// <c>ResiliencePolicy.Create&lt;Error&gt;()</c> and widen narrower operation errors with
+/// <c>MapError&lt;Error&gt;(error =&gt; error)</c>.
+/// </para>
 /// </remarks>
 /// <example>
 /// <code>
@@ -50,23 +69,23 @@ internal interface IAttemptPolicy<TError> where TError : Error
 ///     async ct => await httpClient.GetResultAsync&lt;Data&gt;("/api/data", ct));
 /// </code>
 /// </example>
-/// <typeparam name="TError">The error type constraint.</typeparam>
+/// <typeparam name="TError">The error type of the operations. Only <see cref="Error"/> can be configured with policies.</typeparam>
 public sealed class ResiliencePolicy<TError> where TError : Error
 {
-    private readonly TimeoutPolicy? _overallTimeout;
+    private readonly IAttemptPolicy<TError>? _overallTimeout;
     private readonly RetryPolicy? _retry;
-    private readonly TimeoutPolicy? _perAttemptTimeout;
+    private readonly IAttemptPolicy<TError>? _perAttemptTimeout;
     private readonly IAttemptPolicy<TError>? _rateLimit;
-    private readonly CircuitBreakerPolicy? _circuitBreaker;
-    private readonly BulkheadPolicy? _bulkhead;
+    private readonly IAttemptPolicy<TError>? _circuitBreaker;
+    private readonly IAttemptPolicy<TError>? _bulkhead;
 
     internal ResiliencePolicy(
-        TimeoutPolicy? overallTimeout,
+        IAttemptPolicy<TError>? overallTimeout,
         RetryPolicy? retry,
-        TimeoutPolicy? perAttemptTimeout,
+        IAttemptPolicy<TError>? perAttemptTimeout,
         IAttemptPolicy<TError>? rateLimit,
-        CircuitBreakerPolicy? circuitBreaker,
-        BulkheadPolicy? bulkhead)
+        IAttemptPolicy<TError>? circuitBreaker,
+        IAttemptPolicy<TError>? bulkhead)
     {
         _overallTimeout = overallTimeout;
         _retry = retry;
@@ -81,168 +100,48 @@ public sealed class ResiliencePolicy<TError> where TError : Error
     /// </summary>
     /// <param name="func">The async function to execute. Receives a <see cref="CancellationToken"/>.</param>
     /// <param name="cancellationToken">Optional cancellation token to cancel the operation externally.</param>
-    public async Task<Result<T, TError>> ExecuteAsync<T>(
+    public Task<Result<T, TError>> ExecuteAsync<T>(
         Func<CancellationToken, Task<Result<T, TError>>> func,
         CancellationToken cancellationToken = default)
     {
-        // Build the execution pipeline from innermost to outermost
-        Func<CancellationToken, Task<Result<T, TError>>> pipeline = func;
+        // Built from the innermost policy outwards. A local rate limit denial sits outside the circuit breaker,
+        // so it never counts as a downstream failure, and the per-attempt timeout includes the wait for a permit.
+        var attempt = Wrap(_perAttemptTimeout, Wrap(_rateLimit, Wrap(_circuitBreaker, Wrap(_bulkhead, func))));
+        var retried = _retry is { } retry
+            ? ct => retry.ExecuteAsync(attempt, ct)
+            : attempt;
 
-        // Bulkhead (innermost - limits concurrency)
-        if (_bulkhead is not null)
-        {
-            var capturedBulkhead = _bulkhead;
-            var capturedPipeline = pipeline;
-            pipeline = ct => capturedBulkhead.ExecuteAsync(capturedPipeline, ct);
-        }
-
-        // Circuit Breaker (protects downstream)
-        if (_circuitBreaker is not null)
-        {
-            var capturedBreaker = _circuitBreaker;
-            var capturedPipeline = pipeline;
-            pipeline = ct => capturedBreaker.ExecuteAsync(capturedPipeline, ct);
-        }
-
-        // A local denial must not count as a downstream circuit breaker failure.
-        if (_rateLimit is not null)
-        {
-            var capturedPipeline = pipeline;
-            pipeline = ct => _rateLimit.ExecuteAsync(capturedPipeline, ct);
-        }
-
-        // Per-attempt timeout (includes time spent waiting for a permit)
-        if (_perAttemptTimeout is not null)
-        {
-            var capturedTimeout = _perAttemptTimeout;
-            var capturedPipeline = pipeline;
-            pipeline = ct => capturedTimeout.ExecuteAsync(capturedPipeline, ct);
-        }
-
-        // Retry
-        if (_retry is not null)
-        {
-            var capturedRetry = _retry;
-            var capturedPipeline = pipeline;
-            pipeline = ct => capturedRetry.ExecuteAsync(capturedPipeline, ct);
-        }
-
-        // Overall timeout (outermost - wraps everything)
-        if (_overallTimeout is not null)
-        {
-            return await _overallTimeout.ExecuteAsync(pipeline, cancellationToken);
-        }
-
-        return await pipeline(cancellationToken);
+        return Wrap(_overallTimeout, retried)(cancellationToken);
     }
 
-    /// <summary>
-    /// Executes an async function that returns a plain value (not wrapped in Result) through all configured resilience policies.
-    /// </summary>
-    /// <param name="func">The async function to execute. Receives a <see cref="CancellationToken"/>.</param>
-    /// <param name="cancellationToken">Optional cancellation token to cancel the operation externally.</param>
-    public async Task<Result<T, TError>> ExecuteAsync<T>(
-        Func<CancellationToken, Task<T>> func,
-        CancellationToken cancellationToken = default)
-    {
-        return await ExecuteAsync<T>(
-            async ct =>
-            {
-                var value = await func(ct);
-                return Result.Success<T, TError>(value);
-            },
-            cancellationToken);
-    }
+    private static Func<CancellationToken, Task<Result<T, TError>>> Wrap<T>(
+        IAttemptPolicy<TError>? policy, Func<CancellationToken, Task<Result<T, TError>>> inner) =>
+        policy is null ? inner : ct => policy.ExecuteAsync(inner, ct);
 }
 
 /// <summary>
 /// Builder for constructing composite resilience policies.
 /// </summary>
-/// <typeparam name="TError">The error type constraint.</typeparam>
+/// <remarks>
+/// The configuration methods (<c>WithTimeout</c>, <c>WithRetry</c>, <c>WithRateLimit</c>, <c>WithCircuitBreaker</c>
+/// and <c>WithBulkhead</c>) are extension methods on <c>ResiliencePolicyBuilder&lt;Error&gt;</c> in
+/// <see cref="ResiliencePolicy"/>, because each of those policies can return its own error.
+/// </remarks>
+/// <typeparam name="TError">The error type of the operations.</typeparam>
 public sealed class ResiliencePolicyBuilder<TError> where TError : Error
 {
-    private TimeoutPolicy? _overallTimeout;
-    private RetryPolicy? _retry;
-    private TimeoutPolicy? _perAttemptTimeout;
-    private CircuitBreakerPolicy? _circuitBreaker;
-    private BulkheadPolicy? _bulkhead;
+    internal IAttemptPolicy<TError>? OverallTimeout { get; set; }
+    internal RetryPolicy? Retries { get; set; }
+    internal IAttemptPolicy<TError>? AttemptTimeout { get; set; }
     internal IAttemptPolicy<TError>? RateLimit { get; set; }
-
-    /// <summary>
-    /// Configures an overall timeout that wraps the entire operation.
-    /// This timeout applies across all retry attempts.
-    /// </summary>
-    /// <param name="timeout">The maximum duration for the entire operation.</param>
-    public ResiliencePolicyBuilder<TError> WithTimeout(TimeSpan timeout)
-    {
-        _overallTimeout = TimeoutPolicy.Create().WithTimeout(timeout);
-        return this;
-    }
-
-    /// <summary>
-    /// Configures an overall timeout with a custom error factory.
-    /// </summary>
-    /// <param name="timeout">The maximum duration for the entire operation.</param>
-    /// <param name="errorFactory">A function to create the timeout error.</param>
-    public ResiliencePolicyBuilder<TError> WithTimeout(TimeSpan timeout, Func<TimeSpan, Error> errorFactory)
-    {
-        _overallTimeout = TimeoutPolicy.Create().WithTimeout(timeout).WithTimeoutError(errorFactory);
-        return this;
-    }
-
-    /// <summary>
-    /// Configures a retry policy with an optional per-attempt timeout.
-    /// The retry policy wraps the rate limit, circuit breaker and bulkhead.
-    /// </summary>
-    /// <param name="configure">A function to configure the retry policy.</param>
-    public ResiliencePolicyBuilder<TError> WithRetry(Func<RetryPolicyBuilder, RetryPolicyBuilder> configure)
-    {
-        var builder = new RetryPolicyBuilder();
-        builder = configure(builder);
-        _retry = builder.Build();
-        _perAttemptTimeout = builder.PerAttemptTimeout;
-        return this;
-    }
-
-    /// <summary>
-    /// Configures a circuit breaker policy.
-    /// The circuit breaker sits inside the rate limit and outside the bulkhead.
-    /// </summary>
-    /// <param name="configure">A function to configure the circuit breaker starting with a default configuration.</param>
-    public ResiliencePolicyBuilder<TError> WithCircuitBreaker(Func<CircuitBreakerPolicyBuilder, CircuitBreakerPolicyBuilder> configure)
-    {
-        var builder = new CircuitBreakerPolicyBuilder();
-        builder = configure(builder);
-        _circuitBreaker = builder.Build();
-        return this;
-    }
-
-    /// <summary>
-    /// Configures a bulkhead policy to limit concurrency.
-    /// The bulkhead is the innermost policy, closest to the actual operation.
-    /// </summary>
-    /// <param name="configure">A function to configure the bulkhead starting with a default configuration.</param>
-    public ResiliencePolicyBuilder<TError> WithBulkhead(Func<BulkheadPolicyBuilder, BulkheadPolicyBuilder> configure)
-    {
-        var builder = new BulkheadPolicyBuilder();
-        builder = configure(builder);
-        _bulkhead = builder.Build();
-        return this;
-    }
+    internal IAttemptPolicy<TError>? Breaker { get; set; }
+    internal IAttemptPolicy<TError>? Concurrency { get; set; }
 
     /// <summary>
     /// Builds the composite resilience policy.
     /// </summary>
-    public ResiliencePolicy<TError> Build()
-    {
-        return new ResiliencePolicy<TError>(
-            _overallTimeout,
-            _retry,
-            _perAttemptTimeout,
-            RateLimit,
-            _circuitBreaker,
-            _bulkhead);
-    }
+    public ResiliencePolicy<TError> Build() =>
+        new(OverallTimeout, Retries, AttemptTimeout, RateLimit, Breaker, Concurrency);
 }
 
 /// <summary>
@@ -428,10 +327,98 @@ public sealed class BulkheadPolicyBuilder
 }
 
 /// <summary>
-/// Entry point for building composite resilience policies.
+/// Entry point for building composite resilience policies, and the configuration methods of its builder.
 /// </summary>
+/// <remarks>
+/// The configuration methods extend <c>ResiliencePolicyBuilder&lt;Error&gt;</c> only. Timeout, rate limit, circuit breaker
+/// and bulkhead policies return their own errors, so a builder for a narrower error type cannot add them, and the
+/// compiler rejects the call instead of the policy failing with an <see cref="InvalidCastException"/> at run time.
+/// </remarks>
 public static class ResiliencePolicy
 {
+    /// <summary>
+    /// Creates a new resilience policy builder.
+    /// </summary>
+    /// <remarks>
+    /// Use <see cref="Error"/> as <typeparamref name="TError"/>: the configuration methods are only defined for
+    /// <c>ResiliencePolicyBuilder&lt;Error&gt;</c>. Widen operations that return a narrower error with
+    /// <c>MapError&lt;Error&gt;(error =&gt; error)</c>.
+    /// </remarks>
+    /// <typeparam name="TError">The error type of the operations.</typeparam>
+    public static ResiliencePolicyBuilder<TError> Create<TError>() where TError : Error => new();
+
+    /// <summary>
+    /// Executes an async function that returns a plain value (not wrapped in Result) through all configured resilience policies.
+    /// </summary>
+    /// <param name="policy">The composite policy.</param>
+    /// <param name="func">The async function to execute. Receives a <see cref="CancellationToken"/>.</param>
+    /// <param name="cancellationToken">Optional cancellation token to cancel the operation externally.</param>
+    public static Task<Result<T, Error>> ExecuteAsync<T>(
+        this ResiliencePolicy<Error> policy,
+        Func<CancellationToken, Task<T>> func,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(policy);
+        ArgumentNullException.ThrowIfNull(func);
+        return policy.ExecuteAsync<T>(async ct => Result.Success<T, Error>(await func(ct)), cancellationToken);
+    }
+
+    /// <summary>
+    /// Not supported: an operation returning a narrower error type would otherwise be wrapped as a plain value.
+    /// </summary>
+    [Obsolete(NarrowErrorGuard.Message, error: true)]
+    [EditorBrowsable(EditorBrowsableState.Never)]
+    public static Task<Result<T, Error>> ExecuteAsync<T, TError>(
+        this ResiliencePolicy<Error> policy,
+        Func<CancellationToken, Task<Result<T, TError>>> func,
+        CancellationToken cancellationToken = default)
+        where TError : Error =>
+        throw NarrowErrorGuard.Rejected();
+
+    /// <summary>
+    /// Configures an overall timeout that wraps the entire operation.
+    /// This timeout applies across all retry attempts.
+    /// </summary>
+    /// <param name="builder">The builder to configure.</param>
+    /// <param name="timeout">The maximum duration for the entire operation.</param>
+    public static ResiliencePolicyBuilder<Error> WithTimeout(this ResiliencePolicyBuilder<Error> builder, TimeSpan timeout)
+    {
+        ArgumentNullException.ThrowIfNull(builder);
+        builder.OverallTimeout = TimeoutPolicy.Create().WithTimeout(timeout);
+        return builder;
+    }
+
+    /// <summary>
+    /// Configures an overall timeout with a custom error factory.
+    /// </summary>
+    /// <param name="builder">The builder to configure.</param>
+    /// <param name="timeout">The maximum duration for the entire operation.</param>
+    /// <param name="errorFactory">A function to create the timeout error.</param>
+    public static ResiliencePolicyBuilder<Error> WithTimeout(
+        this ResiliencePolicyBuilder<Error> builder, TimeSpan timeout, Func<TimeSpan, Error> errorFactory)
+    {
+        ArgumentNullException.ThrowIfNull(builder);
+        builder.OverallTimeout = TimeoutPolicy.Create().WithTimeout(timeout).WithTimeoutError(errorFactory);
+        return builder;
+    }
+
+    /// <summary>
+    /// Configures a retry policy with an optional per-attempt timeout.
+    /// The retry policy wraps the rate limit, circuit breaker and bulkhead.
+    /// </summary>
+    /// <param name="builder">The builder to configure.</param>
+    /// <param name="configure">A function to configure the retry policy.</param>
+    public static ResiliencePolicyBuilder<Error> WithRetry(
+        this ResiliencePolicyBuilder<Error> builder, Func<RetryPolicyBuilder, RetryPolicyBuilder> configure)
+    {
+        ArgumentNullException.ThrowIfNull(builder);
+        ArgumentNullException.ThrowIfNull(configure);
+        var retry = configure(new RetryPolicyBuilder());
+        builder.Retries = retry.Build();
+        builder.AttemptTimeout = retry.PerAttemptTimeout;
+        return builder;
+    }
+
     /// <summary>
     /// Borrows a shared rate limit for each attempt, inside both timeouts and outside the circuit breaker.
     /// The caller retains ownership. Use <see cref="RetryPolicyBuilder.WithRetryWhen"/> to exclude local denials.
@@ -445,11 +432,32 @@ public static class ResiliencePolicy
     }
 
     /// <summary>
-    /// Creates a new resilience policy builder.
+    /// Configures a circuit breaker policy.
+    /// The circuit breaker sits inside the rate limit and outside the bulkhead.
     /// </summary>
-    /// <typeparam name="TError">The error type that all policies will use.</typeparam>
-    public static ResiliencePolicyBuilder<TError> Create<TError>() where TError : Error
+    /// <param name="builder">The builder to configure.</param>
+    /// <param name="configure">A function to configure the circuit breaker starting with a default configuration.</param>
+    public static ResiliencePolicyBuilder<Error> WithCircuitBreaker(
+        this ResiliencePolicyBuilder<Error> builder, Func<CircuitBreakerPolicyBuilder, CircuitBreakerPolicyBuilder> configure)
     {
-        return new ResiliencePolicyBuilder<TError>();
+        ArgumentNullException.ThrowIfNull(builder);
+        ArgumentNullException.ThrowIfNull(configure);
+        builder.Breaker = configure(new CircuitBreakerPolicyBuilder()).Build();
+        return builder;
+    }
+
+    /// <summary>
+    /// Configures a bulkhead policy to limit concurrency.
+    /// The bulkhead is the innermost policy, closest to the actual operation.
+    /// </summary>
+    /// <param name="builder">The builder to configure.</param>
+    /// <param name="configure">A function to configure the bulkhead starting with a default configuration.</param>
+    public static ResiliencePolicyBuilder<Error> WithBulkhead(
+        this ResiliencePolicyBuilder<Error> builder, Func<BulkheadPolicyBuilder, BulkheadPolicyBuilder> configure)
+    {
+        ArgumentNullException.ThrowIfNull(builder);
+        ArgumentNullException.ThrowIfNull(configure);
+        builder.Concurrency = configure(new BulkheadPolicyBuilder()).Build();
+        return builder;
     }
 }

@@ -1,3 +1,5 @@
+using System.ComponentModel;
+
 namespace DarkPeak.Functional;
 
 /// <summary>
@@ -24,7 +26,7 @@ namespace DarkPeak.Functional;
 ///     async ct => await httpClient.GetResultAsync&lt;Data&gt;("/api/data", ct));
 /// </code>
 /// </example>
-public sealed record TimeoutPolicy
+public sealed record TimeoutPolicy : IAttemptPolicy<Error>
 {
     internal TimeSpan Timeout { get; init; } = TimeSpan.FromSeconds(30);
     internal Func<TimeSpan, Error>? TimeoutErrorFactory { get; init; }
@@ -65,13 +67,16 @@ public sealed record TimeoutPolicy
     /// Returns the function's result if it completes within the timeout,
     /// or a <see cref="TimeoutError"/> if the timeout is exceeded.
     /// </summary>
-    /// <param name="func">The async function to execute. Receives a <see cref="CancellationToken"/> 
+    /// <remarks>
+    /// The operation must return <c>Result&lt;T, Error&gt;</c>, because the policy adds its own error.
+    /// Widen a narrower error with <c>MapError&lt;Error&gt;(error =&gt; error)</c>.
+    /// </remarks>
+    /// <param name="func">The async function to execute. Receives a <see cref="CancellationToken"/>
     /// that will be cancelled when the timeout is reached.</param>
     /// <param name="cancellationToken">Optional cancellation token to cancel the operation externally.</param>
-    public async Task<Result<T, TError>> ExecuteAsync<T, TError>(
-        Func<CancellationToken, Task<Result<T, TError>>> func,
+    public async Task<Result<T, Error>> ExecuteAsync<T>(
+        Func<CancellationToken, Task<Result<T, Error>>> func,
         CancellationToken cancellationToken = default)
-        where TError : Error
     {
         using var timeoutCts = new CancellationTokenSource();
         using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeoutCts.Token);
@@ -98,7 +103,7 @@ public sealed record TimeoutPolicy
                         };
 
             PolicyTelemetry.RecordTimeout();
-            return PolicyTelemetry.Complete(activity, Result.Failure<T, TError>((TError)error));
+            return PolicyTelemetry.Complete(activity, Result.Failure<T, Error>(error));
         }
     }
 
@@ -107,40 +112,22 @@ public sealed record TimeoutPolicy
     /// Returns a Success result if it completes within the timeout,
     /// or a Failure with <see cref="TimeoutError"/> if the timeout is exceeded.
     /// </summary>
-    /// <param name="func">The async function to execute. Receives a <see cref="CancellationToken"/> 
+    /// <param name="func">The async function to execute. Receives a <see cref="CancellationToken"/>
     /// that will be cancelled when the timeout is reached.</param>
     /// <param name="cancellationToken">Optional cancellation token to cancel the operation externally.</param>
-    public async Task<Result<T, TError>> ExecuteAsync<T, TError>(
+    public Task<Result<T, Error>> ExecuteAsync<T>(
         Func<CancellationToken, Task<T>> func,
+        CancellationToken cancellationToken = default) =>
+        ExecuteAsync<T>(async ct => Result.Success<T, Error>(await func(ct)), cancellationToken);
+
+    /// <summary>
+    /// Not supported: an operation returning a narrower error type would otherwise be wrapped as a plain value.
+    /// </summary>
+    [Obsolete(NarrowErrorGuard.Message, error: true)]
+    [EditorBrowsable(EditorBrowsableState.Never)]
+    public Task<Result<T, Error>> ExecuteAsync<T, TError>(
+        Func<CancellationToken, Task<Result<T, TError>>> func,
         CancellationToken cancellationToken = default)
-        where TError : Error
-    {
-        using var timeoutCts = new CancellationTokenSource();
-        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeoutCts.Token);
-        using var activity = PolicyTelemetry.StartTimeout();
-
-        var stopwatch = System.Diagnostics.Stopwatch.StartNew();
-
-        try
-        {
-            timeoutCts.CancelAfter(Timeout);
-            var value = await func(linkedCts.Token);
-            return Result.Success<T, TError>(value);
-        }
-        catch (OperationCanceledException) when (timeoutCts.Token.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
-        {
-            // Timeout occurred (not external cancellation)
-            stopwatch.Stop();
-            var error = TimeoutErrorFactory?.Invoke(stopwatch.Elapsed) ??
-                        new TimeoutError
-                        {
-                            Message = $"Operation timed out after {stopwatch.Elapsed.TotalSeconds:F2} seconds.",
-                            Timeout = Timeout,
-                            Elapsed = stopwatch.Elapsed
-                        };
-
-            PolicyTelemetry.RecordTimeout();
-            return PolicyTelemetry.Complete(activity, Result.Failure<T, TError>((TError)error));
-        }
-    }
+        where TError : Error =>
+        throw NarrowErrorGuard.Rejected();
 }

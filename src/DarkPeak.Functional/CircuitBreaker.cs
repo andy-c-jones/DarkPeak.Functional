@@ -81,7 +81,7 @@ public sealed record CircuitBreakerSnapshot(
 ///     () => httpClient.GetResultAsync&lt;Data&gt;("/api/data"));
 /// </code>
 /// </example>
-public sealed record CircuitBreakerPolicy
+public sealed record CircuitBreakerPolicy : IAttemptPolicy<Error>
 {
     internal int FailureThreshold { get; init; } = 5;
     internal TimeSpan ResetTimeout { get; init; } = TimeSpan.FromSeconds(30);
@@ -154,14 +154,18 @@ public sealed record CircuitBreakerPolicy
     /// Returns the function's result if the circuit is closed or half-open,
     /// or a <see cref="CircuitBreakerOpenError"/> if the circuit is open.
     /// </summary>
-    public Result<T, TError> Execute<T, TError>(Func<Result<T, TError>> func) where TError : Error
+    /// <remarks>
+    /// The operation must return <c>Result&lt;T, Error&gt;</c>, because the policy adds its own error.
+    /// Widen a narrower error with <c>MapError&lt;Error&gt;(error =&gt; error)</c>.
+    /// </remarks>
+    public Result<T, Error> Execute<T>(Func<Result<T, Error>> func)
     {
         using var activity = PolicyTelemetry.StartCircuitBreaker();
         var (state, retryAfter) = GetEffectiveState();
         PolicyTelemetry.RecordCircuitState(activity, state);
 
         if (state == CircuitBreakerState.Open)
-            return PolicyTelemetry.Complete(activity, Rejected<T, TError>(retryAfter));
+            return PolicyTelemetry.Complete(activity, Rejected<T>(retryAfter));
 
         return PolicyTelemetry.Complete(activity, RecordOutcome(func()));
     }
@@ -171,15 +175,14 @@ public sealed record CircuitBreakerPolicy
     /// Returns the function's result if the circuit is closed or half-open,
     /// or a <see cref="CircuitBreakerOpenError"/> if the circuit is open.
     /// </summary>
-    public async Task<Result<T, TError>> ExecuteAsync<T, TError>(Func<Task<Result<T, TError>>> func)
-        where TError : Error
+    public async Task<Result<T, Error>> ExecuteAsync<T>(Func<Task<Result<T, Error>>> func)
     {
         using var activity = PolicyTelemetry.StartCircuitBreaker();
         var (state, retryAfter) = GetEffectiveState();
         PolicyTelemetry.RecordCircuitState(activity, state);
 
         if (state == CircuitBreakerState.Open)
-            return PolicyTelemetry.Complete(activity, Rejected<T, TError>(retryAfter));
+            return PolicyTelemetry.Complete(activity, Rejected<T>(retryAfter));
 
         return PolicyTelemetry.Complete(activity, RecordOutcome(await func()));
     }
@@ -191,36 +194,35 @@ public sealed record CircuitBreakerPolicy
     /// </summary>
     /// <param name="func">The async function to execute. Receives a <see cref="CancellationToken"/>.</param>
     /// <param name="cancellationToken">Cancellation token to cancel the operation.</param>
-    public async Task<Result<T, TError>> ExecuteAsync<T, TError>(
-        Func<CancellationToken, Task<Result<T, TError>>> func,
+    public async Task<Result<T, Error>> ExecuteAsync<T>(
+        Func<CancellationToken, Task<Result<T, Error>>> func,
         CancellationToken cancellationToken = default)
-        where TError : Error
     {
         using var activity = PolicyTelemetry.StartCircuitBreaker();
         var (state, retryAfter) = GetEffectiveState();
         PolicyTelemetry.RecordCircuitState(activity, state);
 
         if (state == CircuitBreakerState.Open)
-            return PolicyTelemetry.Complete(activity, Rejected<T, TError>(retryAfter));
+            return PolicyTelemetry.Complete(activity, Rejected<T>(retryAfter));
 
         return PolicyTelemetry.Complete(activity, RecordOutcome(await func(cancellationToken)));
     }
 
-    private static Result<T, TError> Rejected<T, TError>(TimeSpan? retryAfter) where TError : Error =>
-        Result.Failure<T, TError>((TError)(Error)new CircuitBreakerOpenError
+    private static Result<T, Error> Rejected<T>(TimeSpan? retryAfter) =>
+        Result.Failure<T, Error>(new CircuitBreakerOpenError
         {
             Message = "Circuit breaker is open. Requests are being rejected.",
             RetryAfter = retryAfter
         });
 
-    private Result<T, TError> RecordOutcome<T, TError>(Result<T, TError> result) where TError : Error
+    private Result<T, Error> RecordOutcome<T>(Result<T, Error> result)
     {
         switch (result)
         {
-            case Success<T, TError>:
+            case Success<T, Error>:
                 OnSuccess();
                 break;
-            case Failure<T, TError>(var error):
+            case Failure<T, Error>(var error):
                 OnFailure(error);
                 break;
             case null:

@@ -14,6 +14,7 @@ DarkPeak.Functional 2.0 is a breaking release for .NET 11 and C# 15. C# 15 can n
 | `either.ToOneOf()` / `oneOf.ToEither()` | Shipped | Removed: every other Option, Result and Either conversion is unchanged |
 | `Map`, `Filter`, `Bind` on `IAsyncEnumerable<T>` with synchronous delegates | Aliases for `Select`, `Where`, `SelectMany` | Removed: call `Select`, `Where`, `SelectMany` |
 | `Timeout.Create()` | Entry point for timeout policies | Removed: call `TimeoutPolicy.Create()` |
+| `TimeoutPolicy`, `CircuitBreakerPolicy`, `BulkheadPolicy`, `ResiliencePolicy` builder methods | Generic over `TError`, cast their own errors at run time | `Result<T, Error>` only: a narrower error is a compile error, so widen it with `MapError` |
 
 Everything else stays: `Match`, `MatchAsync`, LINQ support, `Unit`, pipelines, validation, resilience policies, caching and all integration packages.
 
@@ -299,6 +300,46 @@ var deadline = TimeoutPolicy.Create().WithTimeout(TimeSpan.FromSeconds(5));
 ```
 
 Remove any `using Timeout = DarkPeak.Functional.Timeout;` alias you added to work around the clash.
+
+### Policies that add their own errors take `Result<T, Error>`
+
+`TimeoutPolicy`, `CircuitBreakerPolicy` and `BulkheadPolicy` now run operations that return `Result<T, Error>`, and return `Result<T, Error>`, like the new `RateLimitPolicy`. The `ResiliencePolicy` builder methods (`WithTimeout`, `WithRetry`, `WithRateLimit`, `WithCircuitBreaker` and `WithBulkhead`) are now extension methods on `ResiliencePolicyBuilder<Error>`, so `ResiliencePolicy.Create<Error>()` is the builder to use.
+
+In 1.x these policies accepted any `TError` and cast their own error (`TimeoutError`, `CircuitBreakerOpenError` or `BulkheadRejectedError`) to it. With a narrower error type, such as `Result<Order, NotFoundError>`, the code compiled and then threw `InvalidCastException` the first time the policy timed out, opened or rejected a call. In 2.0 the same code does not compile. `RetryPolicy` never creates an error, so it still accepts any `TError`.
+
+The composite had a second problem: `ResiliencePolicy<Error>.ExecuteAsync` accepted an operation returning `Result<Order, NotFoundError>` through its plain-value overload and returned it as a successful value, `Success(Failure(...))`, so the failure was lost. That call is now a compile error (`CS0619`) that tells you to widen the error.
+
+Widen a narrower error with `MapError`:
+
+Before:
+
+```csharp
+// FindOrderAsync returns Task<Result<Order, NotFoundError>>
+var order = await timeout.ExecuteAsync(ct => FindOrderAsync(id, ct));
+// 1.x: InvalidCastException when the timeout expires
+```
+
+After:
+
+```csharp
+Result<Order, Error> order = await timeout.ExecuteAsync(ct => FindOrderAsync(id, ct).MapError(error => (Error)error));
+```
+
+Drop the error type from explicit type arguments. The plain-value overloads now infer their type arguments, so you rarely need any:
+
+Before:
+
+```csharp
+var text = await timeout.ExecuteAsync<string, Error>(ct => File.ReadAllTextAsync("data.json", ct));
+```
+
+After:
+
+```csharp
+var text = await timeout.ExecuteAsync(ct => File.ReadAllTextAsync("data.json", ct));
+```
+
+The alternative, an overload taking a `Func<Error, TError>` to map the policy's own error into your error type, was rejected: it would double every `ExecuteAsync` overload and make you squeeze `TimeoutError` or `CircuitBreakerOpenError` (with its `RetryAfter`) into a domain error that cannot hold them. Widening keeps every error intact and matches `RateLimitPolicy`.
 
 ## Behavior Notes
 

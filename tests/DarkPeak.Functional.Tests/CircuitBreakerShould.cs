@@ -350,7 +350,7 @@ public class CircuitBreakerShould
     {
         var breaker = CircuitBreaker.WithFailureThreshold(1);
 
-        await Assert.That(() => breaker.Execute<int, Error>(() => null!))
+        await Assert.That(() => breaker.Execute<int>(() => null!))
             .Throws<InvalidOperationException>();
         await Assert.That(breaker.GetSnapshot().State).IsEqualTo(CircuitBreakerState.Closed);
         await Assert.That(breaker.GetSnapshot().ConsecutiveFailures).IsEqualTo(0);
