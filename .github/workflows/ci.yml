@@ -51,6 +51,39 @@ jobs:
           --coverage --coverage-output-format cobertura
           --report-trx --results-directory "${{ github.workspace }}/TestResults"
 
+      # The broker and PostgreSQL suites run through Testcontainers, and a suite that never started would not be noticed by a
+      # summary line. The TRX proves that each class ran, with no skipped case and the expected number of passes. One call per
+      # class: the script adds the minimum over the classes it is given, and a later success must not hide an earlier failure.
+      - name: Check that the broker and database contract suites ran and passed
+        shell: pwsh
+        run: |
+          $transport = @(
+            'Deliver_a_sent_message_with_everything_the_publisher_set',
+            'Hand_the_messages_of_one_key_to_an_ordered_endpoint_one_at_a_time_in_publish_order',
+            'Wait_for_the_redelivery_delay_before_delivering_again',
+            'Dead_letter_with_the_reason_and_the_error_and_never_deliver_again',
+            'Route_a_reply_to_the_requester_by_its_address_and_correlation_id'
+          )
+          $store = @(
+            'Never_claim_the_same_entry_for_two_dispatchers_at_once',
+            'Reject_the_settlement_of_an_earlier_claim_and_let_the_current_owner_settle'
+          )
+          $suites = @(
+            @{ Class = 'RabbitMqTransportShould'; Minimum = 18; Required = $transport },
+            @{ Class = 'KafkaTransportShould'; Minimum = 21; Required = $transport },
+            @{ Class = 'SqsTransportShould'; Minimum = 18; Required = $transport },
+            @{ Class = 'DapperOutboxStoreShould'; Minimum = 21; Required = $store + 'Roll_back_inbox_outbox_and_business_effect_on_a_failed_result' },
+            @{ Class = 'EntityFrameworkOutboxStoreShould'; Minimum = 23; Required = $store + 'Roll_back_business_writes_inbox_and_outbox_on_a_failed_result' }
+          )
+          $failed = $false
+          foreach ($suite in $suites) {
+            $global:LASTEXITCODE = 0
+            ./.github/scripts/Assert-TestResults.ps1 -ResultsDirectory "${{ github.workspace }}/TestResults" `
+              -Class $suite.Class -MinimumPassed $suite.Minimum -NoSkips -RequireTest $suite.Required
+            if ($LASTEXITCODE -ne 0) { $failed = $true }
+          }
+          if ($failed) { exit 1 }
+
       - name: Publish test results
         if: always()
         uses: EnricoMi/publish-unit-test-result-action@v2
