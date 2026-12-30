@@ -1,12 +1,14 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <PackageId>DarkPeak.Functional</PackageId>
-    <Description>A functional programming library for .NET 11 providing monadic types (Option, Result, Either, Validation) as C# 15 closed records for exhaustive pattern matching, with railway-oriented programming, retry policies, circuit breaker, memoization, MemoizeResult for caching successful results, and System.Text.Json serialization with no setup.</Description>
-    <PackageTags>functional;monad;option;result;either;validation;railway;retry;memoize;circuit-breaker;memoize-result;pattern-matching;closed-records;json</PackageTags>
+    <Description>A functional programming library for .NET 11 providing monadic types (Option, Result, Either, Validation) as C# 15 closed records for exhaustive pattern matching, with railway-oriented programming, retry policies, rate limiting, circuit breaker, memoization, MemoizeResult for caching successful results, and System.Text.Json serialization with no setup.</Description>
+    <PackageTags>functional;monad;option;result;either;validation;railway;retry;rate-limiting;memoize;circuit-breaker;memoize-result;pattern-matching;closed-records;json</PackageTags>
     <PackageReadmeFile>README.md</PackageReadmeFile>
   </PropertyGroup>
   <ItemGroup>
     <None Include="../../README.md" Pack="true" PackagePath="/" />
+    <PackageReference Include="System.Threading.RateLimiting" Version="7.0.0" />
+    <InternalsVisibleTo Include="DarkPeak.Functional.Tests" />
   </ItemGroup>
   <Target Name="Husky" AfterTargets="Restore" Condition="'$(HUSKY)' != 0" Inputs="../../.config/dotnet-tools.json" Outputs="../../.husky/_/install.stamp">
     <Exec Command="dotnet tool restore" StandardOutputImportance="Low" StandardErrorImportance="High" />

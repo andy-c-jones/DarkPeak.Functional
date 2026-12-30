@@ -1,7 +1,9 @@
+using System.Text.Json;
 using DarkPeak.Functional.AspNet;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.DependencyInjection;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -49,6 +51,36 @@ public class ResultExtensionsShould
     #endregion
 
     #region ToIResult Error Mapping Tests
+
+    [Test]
+    [Arguments(1201, "2")]
+    [Arguments(1000, "1")]
+    [Arguments(0, "0")]
+    [Arguments(-1, null)]
+    [Arguments(null, null)]
+    public async Task Execute_rate_limit_problem_with_optional_retry_after(int? milliseconds, string? expected)
+    {
+        var error = new RateLimitError
+        {
+            Message = "Too many calls",
+            Code = "RATE_LIMITED",
+            RetryAfter = milliseconds is { } value ? TimeSpan.FromMilliseconds(value) : null
+        };
+        using var services = new ServiceCollection().AddLogging().BuildServiceProvider();
+        var context = new DefaultHttpContext { RequestServices = services };
+        using var body = new MemoryStream();
+        context.Response.Body = body;
+        var result = Result.Failure<int, Error>(error).ToIResult();
+
+        await result.ExecuteAsync(context);
+
+        await Assert.That(context.Response.StatusCode).IsEqualTo(429);
+        await Assert.That(context.Response.Headers.RetryAfter.SingleOrDefault()).IsEqualTo(expected);
+        using var json = JsonDocument.Parse(body.ToArray());
+        await Assert.That(json.RootElement.GetProperty("status").GetInt32()).IsEqualTo(429);
+        await Assert.That(json.RootElement.GetProperty("title").GetString()).IsEqualTo("Too Many Requests");
+        await Assert.That(json.RootElement.GetProperty("errorCode").GetString()).IsEqualTo("RATE_LIMITED");
+    }
 
     [Test]
     public async Task ToIResult_returns_ValidationProblem_on_ValidationError()

@@ -93,6 +93,8 @@ Meter `DarkPeak.Functional`.
 | `darkpeak.functional.retry.attempts` | Counter | `{attempt}` | Retries started after a failed attempt | `error.type` |
 | `darkpeak.functional.circuit_breaker.state_transitions` | Counter | `{transition}` | Circuit breaker state changes | `darkpeak.functional.circuit_breaker.state.from`, `darkpeak.functional.circuit_breaker.state.to` (`closed`, `open`, `half_open`) |
 | `darkpeak.functional.bulkhead.rejections` | Counter | `{rejection}` | Requests rejected because the bulkhead was full | none |
+| `darkpeak.functional.rate_limit.acquisitions` | Counter | `{attempt}` | Every attempt to acquire a permit | `darkpeak.functional.rate_limit.strategy`, `darkpeak.functional.rate_limit.outcome` |
+| `darkpeak.functional.rate_limit.queue.duration` | Histogram | `s` | Pending waits only, excluding operation time | `darkpeak.functional.rate_limit.strategy`, `darkpeak.functional.rate_limit.outcome` |
 | `darkpeak.functional.timeout.expirations` | Counter | `{timeout}` | Operations that exceeded their timeout | none |
 | `darkpeak.functional.pipeline.step.duration` | Histogram | `s` | Duration of pipeline steps | `darkpeak.functional.pipeline.step.name`, `darkpeak.functional.pipeline.name` (named pipelines only), `error.type` (failed steps only) |
 | `darkpeak.functional.cache.requests` | Counter | `{request}` | Lookups in a memoized function, split into hits and misses | `darkpeak.functional.cache.result` (`hit`, `miss`), `darkpeak.functional.cache.layer` (`memory`, `provider`; hits only), `darkpeak.functional.cache.name` (named caches only) |
@@ -104,6 +106,10 @@ Every tag is low cardinality: `error.type` names an `Error` subtype or an except
 The meter reports the retries that were *started*, so a call that succeeds on its first attempt adds nothing, and a call that fails after three attempts adds two. The final failure is visible on the span (see below).
 
 The pipeline histogram has no separate failure counter: the count of measurements that carry `error.type` is the number of failed steps. The histogram suggests second-scale bucket boundaries (1 ms to 10 s) to the SDK through `InstrumentAdvice`, because the SDK's default boundaries are tuned for milliseconds.
+
+### Rate limits
+
+Group [rate limit](rate-limiting.md) attempts by strategy (`fixed_window`, `sliding_window`, `token_bucket`) and outcome. Sum `rejected` and `queue_timeout` for the refusal count. `cancelled` and `disposed` are not refusals. `acquired` describes admission, not success: the operation can still fail. No client keys are recorded.
 
 ### Caches
 
@@ -131,6 +137,7 @@ Activity source `DarkPeak.Functional`. Each execution through a policy or a pipe
 | `circuit_breaker` | `CircuitBreakerPolicy` | `darkpeak.functional.circuit_breaker.state` (the state when the call arrived) |
 | `timeout` | `TimeoutPolicy` | none |
 | `bulkhead` | `BulkheadPolicy` | none |
+| `rate_limit` | `RateLimitPolicy`, including wait and admitted work | `darkpeak.functional.rate_limit.strategy`, `darkpeak.functional.rate_limit.outcome` |
 | `pipeline` | A built [`Pipeline`](pipeline.md) | `darkpeak.functional.pipeline.name` (named pipelines only) |
 | `pipeline.step` | One step of a pipeline | `darkpeak.functional.pipeline.step.name`, `darkpeak.functional.pipeline.step.index`, `darkpeak.functional.pipeline.name` (named pipelines only) |
 | `mediator.request` | A Mediator request that returns a `Result`, from `ResultTelemetryBehavior` | `darkpeak.functional.mediator.message.type` |
@@ -143,8 +150,9 @@ Policies composed with [`ResiliencePolicy`](resilience-policy.md) nest in the or
 timeout                      overall timeout
 └── retry                    attempt_count = 2
     └── timeout              per-attempt timeout
-        └── circuit_breaker  state = closed
-            └── bulkhead
+        └── rate_limit       outcome = acquired
+            └── circuit_breaker  state = closed
+                └── bulkhead
 ```
 
 Spans are children of whatever activity is current when the policy runs, so they appear under your HTTP request or message handler span automatically.

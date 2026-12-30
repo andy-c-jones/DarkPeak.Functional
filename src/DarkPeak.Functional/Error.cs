@@ -25,6 +25,7 @@ namespace DarkPeak.Functional;
 [JsonDerivedType(typeof(InternalError), "internal")]
 [JsonDerivedType(typeof(TimeoutError), "timeout")]
 [JsonDerivedType(typeof(BulkheadRejectedError), "bulkheadRejected")]
+[JsonDerivedType(typeof(RateLimitError), "rateLimit")]
 [JsonDerivedType(typeof(CircuitBreakerOpenError), "circuitBreakerOpen")]
 [JsonDerivedType(typeof(UnrecognizedError), "unrecognized")]
 public abstract record Error
@@ -175,6 +176,15 @@ public sealed record BulkheadRejectedError : Error
     /// Gets or sets the maximum queue size.
     /// </summary>
     public int? MaxQueueSize { get; init; }
+}
+
+/// <summary>
+/// The local quota was exhausted or a queued request reached its deadline.
+/// </summary>
+public sealed record RateLimitError : Error
+{
+    /// <summary>An estimated delay before retrying, when supplied by the limiter.</summary>
+    public TimeSpan? RetryAfter { get; init; }
 }
 
 /// <summary>

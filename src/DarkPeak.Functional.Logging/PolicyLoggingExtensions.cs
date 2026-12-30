@@ -4,7 +4,7 @@ namespace DarkPeak.Functional.Logging;
 
 /// <summary>
 /// <c>WithLogging</c> extensions that log retry attempts, circuit breaker state transitions and
-/// bulkhead rejections through an <see cref="ILogger"/>.
+/// bulkhead and rate limit rejections through an <see cref="ILogger"/>.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -14,7 +14,8 @@ namespace DarkPeak.Functional.Logging;
 /// <para>
 /// Every event has a stable <see cref="EventId"/> and name so it can be filtered or alerted on:
 /// 1 <c>RetryAttemptFailed</c> (Warning), 2 <c>CircuitBreakerStateChanged</c>
-/// (Warning when the circuit opens, Information otherwise) and 3 <c>BulkheadRejected</c> (Warning).
+/// (Warning when the circuit opens, Information otherwise), 3 <c>BulkheadRejected</c> (Warning)
+/// and 10 <c>RateLimitRejected</c> (Warning).
 /// </para>
 /// </remarks>
 public static class PolicyLoggingExtensions
@@ -101,6 +102,15 @@ public static class PolicyLoggingExtensions
         ArgumentNullException.ThrowIfNull(logger);
 
         return builder.OnRejected(RejectionLogger(logger));
+    }
+
+    /// <summary>Adds a warning for rate limit denials and queue timeouts before building the policy.</summary>
+    public static RateLimitPolicyBuilder WithLogging(this RateLimitPolicyBuilder builder, ILogger logger)
+    {
+        ArgumentNullException.ThrowIfNull(builder);
+        ArgumentNullException.ThrowIfNull(logger);
+        return builder.OnRejected(error =>
+            LogMessages.RateLimitRejected(logger, error.Code, error.RetryAfter?.TotalMilliseconds));
     }
 
     private static Action<int, Error, TimeSpan> RetryLogger(ILogger logger) =>

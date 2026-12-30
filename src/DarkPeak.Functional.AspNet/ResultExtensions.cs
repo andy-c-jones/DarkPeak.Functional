@@ -1,3 +1,4 @@
+using System.Globalization;
 using Microsoft.AspNetCore.Http;
 
 namespace DarkPeak.Functional.AspNet;
@@ -25,6 +26,7 @@ namespace DarkPeak.Functional.AspNet;
 ///   <item><term><see cref="UnauthorizedError"/></term><description>401 Unauthorized</description></item>
 ///   <item><term><see cref="ForbiddenError"/></term><description>403 Forbidden with problem details</description></item>
 ///   <item><term><see cref="ConflictError"/></term><description>409 Conflict with problem details</description></item>
+///   <item><term><see cref="RateLimitError"/></term><description>429 Too Many Requests with an optional Retry-After header</description></item>
 ///   <item><term><see cref="ExternalServiceError"/></term><description>502 Bad Gateway with problem details</description></item>
 ///   <item><term><see cref="InternalError"/></term><description>500 Internal Server Error with problem details</description></item>
 ///   <item><term>Other <see cref="Error"/></term><description>500 Internal Server Error with problem details</description></item>
@@ -205,6 +207,8 @@ public static class ResultExtensions
 
         UnauthorizedError => Results.Unauthorized(),
 
+        RateLimitError limited => new RateLimitResult(limited),
+
         ForbiddenError forbidden => Results.Problem(
             detail: forbidden.Message,
             title: "Forbidden",
@@ -230,4 +234,21 @@ public static class ResultExtensions
             title: "Internal Server Error",
             statusCode: StatusCodes.Status500InternalServerError)
     };
+
+    private sealed class RateLimitResult(RateLimitError error) : IResult, IStatusCodeHttpResult
+    {
+        public int? StatusCode => StatusCodes.Status429TooManyRequests;
+
+        public Task ExecuteAsync(HttpContext httpContext)
+        {
+            if (error.RetryAfter is { } delay && delay >= TimeSpan.Zero)
+            {
+                var seconds = Math.DivRem(delay.Ticks, TimeSpan.TicksPerSecond, out var remainder);
+                httpContext.Response.Headers.RetryAfter =
+                    (remainder == 0 ? seconds : seconds + 1).ToString(CultureInfo.InvariantCulture);
+            }
+
+            return Results.Problem(error.ToProblemDetails()).ExecuteAsync(httpContext);
+        }
+    }
 }

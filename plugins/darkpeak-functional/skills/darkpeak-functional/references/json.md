@@ -68,6 +68,8 @@ internal partial class AppJsonContext : JsonSerializerContext;
 
 ## Gotchas
 
+- Local `RateLimitError` is a core error (`$type` = `rateLimit`). Its optional `RetryAfter` round-trips without `AddErrorType`.
+
 - Writing an unregistered error type throws `NotSupportedException`. Register every error you can write, and add a round-trip test for each.
 - Reading uses the same registrations: a payload declared as your own error base (for example `OrderError`) must carry one of its registered discriminators. The `UnrecognizedError` fallback applies to `Error` itself only.
 - `$type` must be the first property. For stores that reorder keys (PostgreSQL `jsonb`), set `AllowOutOfOrderMetadataProperties = true`.

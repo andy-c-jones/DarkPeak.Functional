@@ -32,6 +32,20 @@ internal static class PolicyTelemetry
         unit: "{timeout}",
         description: "Number of operations that exceeded their timeout.");
 
+    private static readonly Counter<long> RateAcquisitions = TelemetryHub.Meter.CreateCounter<long>(
+        "darkpeak.functional.rate_limit.acquisitions", unit: "{attempt}",
+        description: "Number of rate limit acquisition attempts, by outcome.");
+
+    private static readonly Histogram<double> RateQueueDuration = TelemetryHub.Meter.CreateHistogram<double>(
+        "darkpeak.functional.rate_limit.queue.duration", unit: "s",
+        description: "Time spent waiting for a rate limit permit.",
+        advice: new InstrumentAdvice<double>
+        {
+            HistogramBucketBoundaries = [0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10],
+        });
+
+    private const string RateStrategyTag = "darkpeak.functional.rate_limit.strategy";
+    private const string RateOutcomeTag = "darkpeak.functional.rate_limit.outcome";
     private const string MaxAttemptsTag = "darkpeak.functional.retry.max_attempts";
     private const string AttemptCountTag = "darkpeak.functional.retry.attempt_count";
     private const string CircuitStateTag = "darkpeak.functional.circuit_breaker.state";
@@ -50,6 +64,25 @@ internal static class PolicyTelemetry
     internal static Activity? StartTimeout() => Source.StartActivity("timeout");
 
     internal static Activity? StartBulkhead() => Source.StartActivity("bulkhead");
+
+    internal static Activity? StartRateLimit() => Source.StartActivity("rate_limit");
+
+    internal static long? StartRateQueue(TimeProvider clock) =>
+        RateQueueDuration.Enabled ? clock.GetTimestamp() : null;
+
+    internal static void RecordRateAcquisition(Activity? activity, string strategy, string outcome,
+        TimeProvider clock, long? queuedAt)
+    {
+        activity?.SetTag(RateStrategyTag, strategy).SetTag(RateOutcomeTag, outcome);
+        if (RateAcquisitions.Enabled)
+            RateAcquisitions.Add(1, new KeyValuePair<string, object?>(RateStrategyTag, strategy),
+                new KeyValuePair<string, object?>(RateOutcomeTag, outcome));
+
+        if (queuedAt is { } start && RateQueueDuration.Enabled)
+            RateQueueDuration.Record(clock.GetElapsedTime(start).TotalSeconds,
+                new KeyValuePair<string, object?>(RateStrategyTag, strategy),
+                new KeyValuePair<string, object?>(RateOutcomeTag, outcome));
+    }
 
     internal static void RecordCircuitState(Activity? activity, CircuitBreakerState state) =>
         activity?.SetTag(CircuitStateTag, StateName(state));

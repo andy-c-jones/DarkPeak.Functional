@@ -176,7 +176,23 @@ public class JsonSerializationShould
         yield return () => (new InternalError { Message = "m", ExceptionType = "System.Exception" }, "internal");
         yield return () => (new TimeoutError { Message = "m", Timeout = TimeSpan.FromSeconds(1), Elapsed = TimeSpan.FromSeconds(2) }, "timeout");
         yield return () => (new BulkheadRejectedError { Message = "m", MaxConcurrency = 2, MaxQueueSize = 3 }, "bulkheadRejected");
+        yield return () => (new RateLimitError { Message = "m", Code = "RATE_LIMITED", RetryAfter = TimeSpan.FromSeconds(2) }, "rateLimit");
+        yield return () => (new RateLimitError { Message = "m", Code = "RATE_LIMIT_QUEUE_TIMEOUT" }, "rateLimit");
         yield return () => (new CircuitBreakerOpenError { Message = "m", Code = "OPEN", RetryAfter = TimeSpan.FromSeconds(30) }, "circuitBreakerOpen");
+    }
+
+    [Test]
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task Round_trip_a_rate_limited_result(bool withHint)
+    {
+        var result = Result.Failure<int, Error>(new RateLimitError
+        {
+            Message = "limited",
+            RetryAfter = withHint ? TimeSpan.FromMilliseconds(1200) : null
+        });
+        var json = JsonSerializer.Serialize(result, Web);
+        await Assert.That(JsonSerializer.Deserialize<Result<int, Error>>(json, Web)).IsEqualTo(result);
     }
 
     [Test]

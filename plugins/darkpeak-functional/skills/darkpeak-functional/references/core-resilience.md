@@ -1,4 +1,4 @@
-# Resilience: Retry, CircuitBreaker, Bulkhead, Timeout, ResiliencePolicy
+# Resilience: Retry, RateLimit, CircuitBreaker, Bulkhead, Timeout, ResiliencePolicy
 
 Use when a call to a flaky dependency (HTTP, database, queue) needs retries, a circuit breaker, a concurrency limit, a deadline, or all of them composed. Every policy returns `Result<T, TError>` for expected failures; never write retry loops, semaphores or `Task.WhenAny` timeouts by hand.
 
@@ -12,9 +12,10 @@ Included in the core package: `DarkPeak.Functional` (namespace `DarkPeak.Functio
 | Inspect breaker | `GetSnapshot()` returns `CircuitBreakerSnapshot(State, ConsecutiveFailures, LastFailureTime, ResetTimeout)` | `State` is `CircuitBreakerState.Closed`, `Open` or `HalfOpen`. Reading it does not change state. |
 | Bulkhead | `Bulkhead.WithMaxConcurrency(n)` then `.WithMaxQueueSize(m)`, `.OnRejected(Action)` or `.OnRejected(Action<BulkheadRejectedError>)`, `.ExecuteAsync(...)` | Defaults: concurrency 10, queue 0. When concurrency and queue are full it returns `BulkheadRejectedError` (`MaxConcurrency`, `MaxQueueSize`). There is no sync `Execute`. |
 | Deadline | `Timeout.Create()` then `.WithTimeout(TimeSpan)`, `.WithTimeoutError(Func<TimeSpan, Error>)`, `.ExecuteAsync(...)` | Default 30s. Returns `TimeoutError` (`Timeout`, `Elapsed`). The operation only stops early if it honours the `CancellationToken` it receives. The entry point is `Timeout`, not `TimeoutPolicy`. |
-| Compose | `ResiliencePolicy.Create<Error>()` then `.WithTimeout`, `.WithRetry`, `.WithCircuitBreaker`, `.WithBulkhead`, `.Build()` | Order is fixed: overall Timeout, Retry (with optional per-attempt `.WithTimeout`), CircuitBreaker, Bulkhead, operation. Callback arguments are lambdas over `RetryPolicyBuilder`, `CircuitBreakerPolicyBuilder` and `BulkheadPolicyBuilder`. Only `ExecuteAsync` exists. |
+| Local rate limit | `RateLimit.WithFixedWindow(permits, window)`, `WithSlidingWindow(permits, window, segments)` or `WithTokenBucket(bucketSize, tokensPerPeriod, replenishmentPeriod)` then `.Build()` | Immutable `RateLimitPolicyBuilder`; optional `WithQueueing(maxQueueSize, queueTimeout)`, `OnRejected(Action)` or `OnRejected(Action<RateLimitError>)` and `WithLogging` before building. Sync `Execute` never waits. Async `ExecuteAsync` defaults to immediate rejection. Both require `Result<T, Error>` operations. |
+| Compose | `ResiliencePolicy.Create<Error>()` then `.WithTimeout`, `.WithRetry`, `.WithRateLimit(quota)`, `.WithCircuitBreaker`, `.WithBulkhead`, `.Build()` | Fixed order: overall Timeout, Retry (optional per-attempt timeout), RateLimit, CircuitBreaker, Bulkhead, operation. `WithRateLimit` borrows a built policy; other policies use builders. Async only. |
 | Run an operation | `policy.ExecuteAsync(ct => op(ct), cancellationToken)` | A `Result`-returning delegate infers its type arguments. A plain-value delegate needs explicit ones: `deadline.ExecuteAsync<string, Error>(read, ct)`; the policy wraps the value in `Success`. |
-| Observe a policy | `OnRetry`, `OnStateChange`, `OnRejected` on the policies and their builders; logging and telemetry in [observability](observability.md) | The hooks are additive: each call adds a callback, and all run in registration order. `Timeout` has no hook. Every policy also emits a span and a counter with no setup |
+| Observe a policy | `OnRetry`, `OnStateChange`, `OnRejected` on the policies and their builders (builder only for rate limits); logging and telemetry in [observability](observability.md) | The hooks are additive: each call adds a callback, and all run in registration order. `Timeout` has no hook. Every policy also emits a span and a counter with no setup |
 
 ```csharp
     public static RetryPolicy TransientRetry(Action<int, Error> onRetry) =>
@@ -46,7 +47,7 @@ Included in the core package: `DarkPeak.Functional` (namespace `DarkPeak.Functio
 ```
 
 ```csharp
-    // The composite always applies Timeout, then Retry (with a per-attempt timeout), then CircuitBreaker, then Bulkhead.
+    // This composite applies Timeout, Retry (with a per-attempt timeout), CircuitBreaker, then Bulkhead.
     public static ResiliencePolicy<Error> Composite(
         Action<int, Error> onRetry,
         Action<CircuitBreakerState, CircuitBreakerState> onStateChange,
@@ -71,6 +72,32 @@ Included in the core package: `DarkPeak.Functional` (namespace `DarkPeak.Functio
             .Build();
 ```
 
+Use one `RateLimitPolicy` per known client and dispose it when the owner shuts down. For outbound calls, `WithRateLimit` charges every attempt, including one stopped by an open breaker. Use `WithRetryWhen` to avoid retrying `RateLimitError`. For inbound requests, wrap the whole handler once instead.
+
+```csharp
+public static class QuoteQuotas
+{
+    public static RateLimitPolicy Create(Action<RateLimitError> onRejected) =>
+        RateLimit.WithTokenBucket(10, 2, TimeSpan.FromSeconds(1))
+            .WithQueueing(20, TimeSpan.FromMilliseconds(750))
+            .OnRejected(onRejected)
+            .Build();
+
+    public static ResiliencePolicy<Error> Outbound(RateLimitPolicy quota) =>
+        ResiliencePolicy.Create<Error>()
+            .WithRetry(r => r.WithMaxAttempts(3)
+                .WithTimeout(TimeSpan.FromSeconds(2))
+                .WithRetryWhen(e => e is ExternalServiceError))
+            .WithRateLimit(quota)
+            .WithCircuitBreaker(b => b.WithFailureThreshold(5))
+            .Build();
+
+    public static Task<Result<Quote, Error>> Inbound(
+        RateLimitPolicy quota, FetchQuote fetch, string sku, CancellationToken token) =>
+        quota.ExecuteAsync(ct => fetch(sku, ct), token);
+}
+```
+
 ```csharp
 public static class ObservedPolicies
 {
@@ -91,6 +118,7 @@ public static class ObservedPolicies
         CircuitBreakerOpenError { RetryAfter: { } wait } => $"Pricing paused, retry in {wait.TotalSeconds:F0}s",
         CircuitBreakerOpenError => "Pricing paused",
         TimeoutError => "Pricing timed out",
+        RateLimitError => "Pricing quota reached",
         BulkheadRejectedError => "Pricing is busy",
         Error other => other.Message,
     };
@@ -100,14 +128,16 @@ public static class ObservedPolicies
 
 - Retry loops, `Thread.Sleep` or `Task.Delay` backoff, try/catch around an `HttpClient` call: use `RetryPolicy`.
 - `SemaphoreSlim` limiters or queue counters: use `BulkheadPolicy`.
+- Requests per time interval: use `RateLimit`, not a concurrency cap or reset timer.
 - `Task.WhenAny` plus `Task.Delay`, or `CancelAfter` to build deadlines: use `TimeoutPolicy`.
 - Failure counters and open/closed flags: use `CircuitBreakerPolicy` and read `GetSnapshot()`.
-- Nesting four policies by hand in the wrong order: use `ResiliencePolicy`.
+- Nesting policies by hand in the wrong order: use `ResiliencePolicy`.
 
 ## Gotchas
 
 - Policy state is shared and thread-safe. Build each policy once per dependency (singleton or DI), never per request; derived policies (`cb.WithResetTimeout(...)`) share state with their source.
 - Policies never turn exceptions into `Failure`; they propagate and do not count as breaker failures. A bulkhead slot is still released.
+- `RateLimit` spends a permit even on failures and exceptions. Denials have code `RATE_LIMITED` with an optional `TimeSpan? RetryAfter` estimate. FIFO queue expiry is `RATE_LIMIT_QUEUE_TIMEOUT` without a hint. Caller cancellation throws `OperationCanceledException`; shutdown wakes waiters with `ObjectDisposedException`. Neither is a rejection.
 - External cancellation of `Timeout` or `Retry` (`CancellationToken` overloads) throws `OperationCanceledException`. Cancelling while queued in a bulkhead returns a `BulkheadRejectedError` failure instead, and it counts as a rejection: the `bulkhead.rejections` counter, `OnRejected` and `WithLogging` all fire even though the queue was not full. `ExecuteAsync` without a token cannot be cancelled; sync `Retry.Execute` blocks the thread.
 - Use `Error` as `TError` for Timeout, CircuitBreaker, Bulkhead and composite policies. A narrower `TError` (for example `ExternalServiceError`) throws `InvalidCastException` when the policy produces its own error. `RetryPolicy` alone is safe with a narrow `TError`.
 - Under ImplicitUsings `Timeout` clashes with `System.Threading.Timeout`: add `using Timeout = DarkPeak.Functional.Timeout;`.
@@ -115,4 +145,4 @@ public static class ObservedPolicies
 - HalfOpen does not limit probes to one: concurrent calls all execute. `OnStateChange` runs under the breaker's lock, so keep it fast.
 - `ResiliencePolicyBuilder<TError>` and its nested builders are mutable classes; configure and `Build()` once.
 
-API index: `RetryPolicy`, `Retry`, `Backoff`, `CircuitBreakerPolicy`, `CircuitBreaker`, `CircuitBreakerState`, `CircuitBreakerOpenError`, `CircuitBreakerSnapshot`, `BulkheadPolicy`, `Bulkhead`, `BulkheadRejectedError`, `TimeoutPolicy`, `Timeout`, `TimeoutError`, `ResiliencePolicy`, `ResiliencePolicyBuilder`, `RetryPolicyBuilder`, `CircuitBreakerPolicyBuilder`, `BulkheadPolicyBuilder`, `Create`, `Build`, `Execute`, `ExecuteAsync`, `GetSnapshot`, `WithMaxAttempts`, `WithBackoff`, `WithRetryWhen`, `OnRetry`, `None`, `Constant`, `Linear`, `Exponential`, `WithFailureThreshold`, `WithResetTimeout`, `WithBreakWhen`, `OnStateChange`, `WithMaxConcurrency`, `WithMaxQueueSize`, `OnRejected`, `WithTimeout`, `WithTimeoutError`, `WithRetry`, `WithCircuitBreaker`, `WithBulkhead`
+API index: `RateLimit`, `RateLimitPolicy`, `RateLimitPolicyBuilder`, `RateLimitError`, `WithFixedWindow`, `WithSlidingWindow`, `WithTokenBucket`, `WithQueueing`, `WithRateLimit`, `Dispose`, `RetryPolicy`, `Retry`, `Backoff`, `CircuitBreakerPolicy`, `CircuitBreaker`, `CircuitBreakerState`, `CircuitBreakerOpenError`, `CircuitBreakerSnapshot`, `BulkheadPolicy`, `Bulkhead`, `BulkheadRejectedError`, `TimeoutPolicy`, `Timeout`, `TimeoutError`, `ResiliencePolicy`, `ResiliencePolicyBuilder`, `RetryPolicyBuilder`, `CircuitBreakerPolicyBuilder`, `BulkheadPolicyBuilder`, `Create`, `Build`, `Execute`, `ExecuteAsync`, `GetSnapshot`, `WithMaxAttempts`, `WithBackoff`, `WithRetryWhen`, `OnRetry`, `None`, `Constant`, `Linear`, `Exponential`, `WithFailureThreshold`, `WithResetTimeout`, `WithBreakWhen`, `OnStateChange`, `WithMaxConcurrency`, `WithMaxQueueSize`, `OnRejected`, `WithTimeout`, `WithTimeoutError`, `WithRetry`, `WithCircuitBreaker`, `WithBulkhead`

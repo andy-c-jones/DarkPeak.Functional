@@ -14,6 +14,7 @@ Packages and what they are:
 | Log an empty `Option` | `LogOnNone(...)` on `Option` and `Task<Option>` | `Information` by default |
 | Log an invalid `Validation` | `LogOnInvalid(...)` on `Validation` and `Task<Validation>` | `Warning` by default; every accumulated error is included |
 | Log retries, breaker state, rejections | `WithLogging(logger)` on `RetryPolicy`, `CircuitBreakerPolicy`, `BulkheadPolicy` and on their builders inside `ResiliencePolicy` | Event IDs 1 to 3. Adds to the existing hooks; yours still run |
+| Log rate limit denials and queue expiry | `WithLogging(logger)` on `RateLimitPolicyBuilder` before `Build()` | `RateLimitRejected` (10, Warning) with `ErrorCode` and `RetryAfterMs`, never caller cancellation or shutdown |
 | Log pipeline steps | `WithLogging(logger)` on `Pipeline.IPipelineBuilder<,,>` and `Pipeline.IAsyncPipelineBuilder<,,>` | Step started and succeeded at `Debug`, failed at `Warning` (IDs 4 to 6). Name the pipeline and steps |
 | Log cache activity | `WithLogging(logger)` on `MemoizeOptions` (inside the `configure` callback) | Hit and miss at `Debug`, dropped entry at `Information` (IDs 7 to 9). Keys and values are never logged |
 | Export the library's telemetry | `WithDarkPeakFunctional()` on `IOpenTelemetryBuilder` | Works before or after `WithMetrics` and `WithTracing`. Or `AddDarkPeakFunctional()` on `MeterProviderBuilder` and on `TracerProviderBuilder` |
@@ -121,10 +122,11 @@ builder.Services.AddOpenTelemetry()
 
 | Signal | Name | Tags |
 |---|---|---|
-| Spans | `retry`, `circuit_breaker`, `bulkhead`, `timeout`, `pipeline`, `pipeline.step`, `mediator.request` | Policy and pipeline attributes under `darkpeak.functional.*`; a failed result sets the status to `Error` and `error.type` |
+| Spans | `retry`, `rate_limit`, `circuit_breaker`, `bulkhead`, `timeout`, `pipeline`, `pipeline.step`, `mediator.request` | Policy and pipeline attributes under `darkpeak.functional.*`; a failed result sets the status to `Error` and `error.type` |
 | Counter | `darkpeak.functional.retry.attempts` | `error.type` |
 | Counter | `darkpeak.functional.circuit_breaker.state_transitions` | `darkpeak.functional.circuit_breaker.state.from`, `...state.to` |
 | Counters | `darkpeak.functional.bulkhead.rejections`, `darkpeak.functional.timeout.expirations` | none |
+| Counter and histogram | `darkpeak.functional.rate_limit.acquisitions`, `darkpeak.functional.rate_limit.queue.duration` (seconds, pending waits only) | `darkpeak.functional.rate_limit.strategy` and `darkpeak.functional.rate_limit.outcome`; count `rejected` and `queue_timeout` as refusals, not `cancelled` or `disposed` |
 | Histogram (`s`) | `darkpeak.functional.pipeline.step.duration` | step name, pipeline name (named pipelines), `error.type` (failures) |
 | Counters | `darkpeak.functional.cache.requests`, `darkpeak.functional.cache.evictions` | `...cache.result`, `...cache.layer`, `...cache.eviction.reason`, `...cache.name` (named caches) |
 | Histogram (`s`) | `darkpeak.functional.mediator.request.duration` | `darkpeak.functional.mediator.message.type`, `error.type` (failed results, exceptions and cancellations) |

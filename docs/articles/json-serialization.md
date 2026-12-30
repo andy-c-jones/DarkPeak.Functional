@@ -53,6 +53,7 @@ The error types in the core package are registered automatically. Their discrimi
 | `InternalError` | `internal` |
 | `TimeoutError` | `timeout` |
 | `BulkheadRejectedError` | `bulkheadRejected` |
+| `RateLimitError` | `rateLimit` |
 | `CircuitBreakerOpenError` | `circuitBreakerOpen` |
 | `UnrecognizedError` | `unrecognized` |
 

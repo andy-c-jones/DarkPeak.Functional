@@ -37,7 +37,7 @@ DarkPeak.Functional/
 ├── Directory.Build.props           # Shared build properties (TFM, nullable, NuGet metadata)
 ├── GitVersion.yml                  # Version calculation from conventional commits
 ├── src/
-│   ├── DarkPeak.Functional/        # Core library: monadic types, resilience policies, and extensions
+│   ├── DarkPeak.Functional/        # Core: monadic types, resilience policies including local rate limits, and extensions
 │   ├── DarkPeak.Functional.Http/   # HTTP client extensions wrapping HttpClient in Result<T, Error>
 │   ├── DarkPeak.Functional.AspNet/ # ASP.NET integration (ToIResult, ProblemDetails)
 │   ├── DarkPeak.Functional.HealthChecks/ # Health check integration for resilience policies
@@ -63,7 +63,7 @@ DarkPeak.Functional/
 
 ### Package Dependencies
 
-- **DarkPeak.Functional** — No external dependencies. The core library.
+- **DarkPeak.Functional** — Depends only on `System.Threading.RateLimiting` (7.0.0, the first stable release, no transitive packages on net11.0). It is not in `Microsoft.NETCore.App`; do not require the ASP.NET shared framework in core.
 - **DarkPeak.Functional.Http** — Depends on `DarkPeak.Functional`. Provides `HttpClientExtensions` for wrapping `HttpClient` operations in `Result<T, Error>`.
 - **DarkPeak.Functional.AspNet** — Depends on `DarkPeak.Functional`. References `Microsoft.AspNetCore.App` shared framework. Provides `ToIResult()`, `ToCreatedResult()`, `ToNoContentResult()`, and `ToProblemDetails()` extensions.
 - **DarkPeak.Functional.Redis** — Depends on `DarkPeak.Functional` and `StackExchange.Redis`. Provides `RedisCacheProvider<TKey, TValue>` implementing `ICacheProvider<TKey, TValue>` for distributed caching with `Memoize` and `MemoizeResult`. Supports key prefixes, configurable JSON serialization, and TTL.
@@ -83,14 +83,15 @@ All packages are versioned together and released simultaneously via the manual R
 - **`Result<T, TError>`** — Represents an operation that can succeed with a value or fail with a typed error. Implementations: `Success<T, TError>`, `Failure<T, TError>`
 - **`Either<TLeft, TRight>`** — Represents a value that can be one of two types (both valid states, not success/failure). Implementations: `Left<TLeft, TRight>`, `Right<TLeft, TRight>`
 - **`Validation<T, TError>`** — Accumulates multiple errors instead of short-circuiting. Implementations: `Valid<T, TError>`, `Invalid<T, TError>`
-- **`Error`** — Abstract base record for typed errors with subtypes: `ValidationError`, `NotFoundError`, `UnauthorizedError`, `ForbiddenError`, `ConflictError`, `ExternalServiceError`, `BadRequestError`, `InternalError`, `TimeoutError`, `BulkheadRejectedError`, `UnrecognizedError`. `Error` stays open (not `closed`) so other packages and consumers can derive their own errors.
+- **`Error`** — Abstract base record for typed errors with subtypes: `ValidationError`, `NotFoundError`, `UnauthorizedError`, `ForbiddenError`, `ConflictError`, `ExternalServiceError`, `BadRequestError`, `InternalError`, `TimeoutError`, `BulkheadRejectedError`, `RateLimitError`, `UnrecognizedError`. `Error` stays open (not `closed`) so other packages and consumers can derive their own errors.
 - **`RetryPolicy`** — Configurable retry with backoff strategies (None, Constant, Linear, Exponential). Entry point: `Retry.WithMaxAttempts()`. `OnRetry` has two overloads, `(attempt, error)` and `(attempt, error, delay)`.
 - **`CircuitBreakerPolicy`** — Circuit breaker that tracks consecutive failures and transitions between Closed, Open, and HalfOpen states to prevent cascading failures. Entry point: `CircuitBreaker.WithFailureThreshold()`. Uses a shared `CircuitBreakerStateTracker` for mutable state with `Lock`-based thread safety. Exposes current state via `GetSnapshot()`.
 - **`CircuitBreakerSnapshot`** — Point-in-time read-only snapshot of circuit breaker state: `State`, `ConsecutiveFailures`, `LastFailureTime`, `ResetTimeout`.
 - **`CircuitBreakerOpenError`** — Error returned when the circuit is open, with a `RetryAfter` property indicating time until half-open.
 - **`TimeoutPolicy`** — Wraps async operations and returns `TimeoutError` if the configured duration is exceeded. Entry point: `TimeoutPolicy.Create()`. Fluent API: `WithTimeout()`, `WithTimeoutError()`.
 - **`BulkheadPolicy`** — Limits concurrent operations with optional queue to prevent resource exhaustion. Entry point: `Bulkhead.WithMaxConcurrency()`. Fluent API: `WithMaxQueueSize()`, `OnRejected()` (parameterless, or receiving the `BulkheadRejectedError`). Rejects with `BulkheadRejectedError` when full.
-- **`ResiliencePolicy<TError>`** — Composite policy chaining Timeout → Retry → CircuitBreaker → Bulkhead. Entry point: `ResiliencePolicy.Create<TError>()`. Built via `ResiliencePolicyBuilder<TError>` with `WithTimeout()`, `WithRetry()`, `WithCircuitBreaker()`, `WithBulkhead()`, then `.Build()`.
+- **`RateLimitPolicy`** — `RateLimit.WithFixedWindow`, `WithSlidingWindow` or `WithTokenBucket` returns an immutable `RateLimitPolicyBuilder`. Add FIFO `WithQueueing` and additive `OnRejected` hooks before `Build()`. Reuse one disposable policy per quota. `Execute` never waits; `ExecuteAsync` can queue. Both use `Result<T, Error>` only. A denial or queue timeout yields `RateLimitError` (`rateLimit`, optional `RetryAfter`). Cancellation propagates, disposal wakes waiters without rejections and spent permits are never refunded. Tests control admission and the queue deadline via the internal limiter and `TimeProvider` constructor.
+- **`ResiliencePolicy<TError>`** — Fixed order: Timeout → Retry → optional per-attempt Timeout → RateLimit → CircuitBreaker → Bulkhead. Use `ResiliencePolicy.Create<TError>()`, `WithTimeout()`, `WithRetry()`, `WithCircuitBreaker()`, `WithBulkhead()`, then `.Build()`. `WithRateLimit(policy)` is an extension on `ResiliencePolicyBuilder<Error>` only, borrowing the caller's policy via `IAttemptPolicy<TError>` without a cast. Filter out local denials with `WithRetryWhen`.
 - **Policy hooks are additive** — `OnRetry`, `OnStateChange` and `OnRejected` (on the policies and on the `ResiliencePolicy` builders) combine delegates, so each call adds a callback that runs in registration order rather than replacing the previous one. Keep new hooks additive so integration packages such as Logging never overwrite a user's callback.
 - **`FunctionalTelemetry`** — Public name constants (`MeterName`, `ActivitySourceName`, both `"DarkPeak.Functional"`) for the OpenTelemetry-compatible instrumentation built into the core library. Instrumentation uses only the BCL `System.Diagnostics.Metrics` and `System.Diagnostics` APIs, so core has no OpenTelemetry package reference; the thin `DarkPeak.Functional.OpenTelemetry` package only subscribes OpenTelemetry builders to these names. See "Telemetry" below.
 - **`Memoize`** — Function caching with TTL, LRU eviction, and pluggable distributed cache via `ICacheProvider<TKey, TValue>`. `MemoizeOptions.WithName` names the cache and `OnCacheEvent` adds an additive `Action<CacheEvent>` handler (`CacheEventKind`: `MemoryHit`, `ProviderHit`, `Miss`, `Expiration`, `Eviction`). Handlers are raised after the cache lock is released: `MemoizeCache` records what happened in a `CacheOutcome` while locked and reports it afterwards.
@@ -185,7 +186,7 @@ Integrates with the [Mediator](https://github.com/martinothamar/Mediator) source
   - All methods above (except `SendResultAsync`) have an overload accepting `Action<HttpRequestMessage> configure` for per-request header/auth customization
 - **`HttpError`** — Error type for HTTP responses with `StatusCode`, `ReasonPhrase`, `ResponseBody`
 - **`HttpRequestError`** — Error type for transport-level failures (network errors, timeouts)
-- **Status code mapping**: 400→BadRequestError, 401→UnauthorizedError, 403→ForbiddenError, 404→NotFoundError, 409→ConflictError, 422→ValidationError, 5xx→ExternalServiceError, other→HttpError
+- **Status code mapping**: 400→BadRequestError, 401→UnauthorizedError, 403→ForbiddenError, 404→NotFoundError, 409→ConflictError, 422→ValidationError, 5xx→ExternalServiceError, other (including remote 429)→HttpError
 - **`HttpJsonSerializerOptionsExtensions.AddHttpErrorTypes()`** — Registers `HttpError` (`http`) and `HttpRequestError` (`httpRequest`) for JSON.
 
 ### ASP.NET Integration (DarkPeak.Functional.AspNet)
@@ -197,6 +198,7 @@ Integrates with the [Mediator](https://github.com/martinothamar/Mediator) source
   - Async overloads for all methods accepting `Task<Result<T, Error>>`
 - **`ProblemDetailsExtensions`** — Extension methods for converting `Error` to RFC 9457 ProblemDetails:
   - `ToProblemDetails()` — Converts any `Error` to `ProblemDetails` with correct status code
+  - `RateLimitError` maps to 429 in both paths. Only the executing `IResult` sets `Retry-After` for a nonnegative hint rounded up to seconds.
   - `ToValidationProblemDetails()` — Converts `ValidationError` to `HttpValidationProblemDetails` preserving field errors
   - Metadata and error codes are included in `ProblemDetails.Extensions`
 
@@ -212,14 +214,14 @@ Integrates with the [Mediator](https://github.com/martinothamar/Mediator) source
 ### Logging Integration (DarkPeak.Functional.Logging)
 
 - **`ResultLoggingExtensions`** / **`OptionLoggingExtensions`** / **`ValidationLoggingExtensions`** — `LogOnFailure`, `LogOnNone` and `LogOnInvalid` on the plain types and on their `Task` variants, each with and without a `LogLevel`. They log only when the case matches and the level is enabled, then return the original value. Defaults: `Warning` for failures and invalid, `Information` for none. The error is appended to the caller's message template as structured properties (`ErrorType`, `ErrorMessage`, `ErrorCode`, or `ErrorCount`/`Errors` for validations).
-- **`PolicyLoggingExtensions`** — `WithLogging(logger)` on `RetryPolicy`, `CircuitBreakerPolicy`, `BulkheadPolicy` and their builders, using the additive hooks. Uses `[LoggerMessage]` source generation with event IDs 1 (`RetryAttemptFailed`), 2 (`CircuitBreakerStateChanged`) and 3 (`BulkheadRejected`).
+- **`PolicyLoggingExtensions`** — `WithLogging(logger)` on `RetryPolicy`, `CircuitBreakerPolicy`, `BulkheadPolicy`, their builders and `RateLimitPolicyBuilder`, using the additive hooks. Uses `[LoggerMessage]` source generation with event IDs 1 (`RetryAttemptFailed`), 2 (`CircuitBreakerStateChanged`), 3 (`BulkheadRejected`) and 10 (`RateLimitRejected`).
 - **`PipelineLoggingExtensions`** — `WithLogging(logger)` on `Pipeline.IPipelineBuilder` and `Pipeline.IAsyncPipelineBuilder`, implemented as a private `IPipelineObserver` registered through `Observe`. Event IDs 4 (`PipelineStepStarted`, Debug), 5 (`PipelineStepSucceeded`, Debug) and 6 (`PipelineStepFailed`, Warning).
 - **`MemoizeLoggingExtensions`** — `WithLogging(logger)` on `MemoizeOptions`, registered through `OnCacheEvent`. Event IDs 7 (`CacheHit`, Debug), 8 (`CacheMiss`, Debug) and 9 (`CacheEntryDropped`, Information). Cache keys and values are never logged. The overloads without a `configure` callback have no options, so they are not logged.
 
 ### Telemetry (core, `DarkPeak.Functional`)
 
 - **`TelemetryHub`** (internal) — Owns the single `ActivitySource` and `Meter`, both named `DarkPeak.Functional`. Every instrumented feature uses it; do not create other sources or meters in core.
-- **`PolicyTelemetry`** (internal) — Retry, circuit breaker, bulkhead and timeout call `Start*` for a span (`retry`, `circuit_breaker`, `bulkhead`, `timeout`), `Record*` for counters and `Complete`/`CompleteRetry` for the result. New policy events should be instrumented here.
+- **`PolicyTelemetry`** (internal) — Policies call `Start*` for a span (`retry`, `circuit_breaker`, `bulkhead`, `timeout`, `rate_limit`), `Record*` for measurements and `Complete`/`CompleteRetry` for the result. `darkpeak.functional.rate_limit.acquisitions` counts admission outcomes and `darkpeak.functional.rate_limit.queue.duration` measures pending waits in seconds, tagged by strategy and outcome, never client key.
 - **`PipelineTelemetry`** (internal) — Wraps pipeline steps and whole pipelines with a `pipeline` span, a `pipeline.step` span per step, the `darkpeak.functional.pipeline.step.duration` histogram and `IPipelineObserver` notifications. Steps are composed twice at `Build()`, once plain and once measured, and each run picks one through `IsIdle` (no observer, no listener, histogram disabled), so an unobserved pipeline has no per-step cost. Start activities inside the async method, not before it, so `Activity.Current` is restored for the caller.
 - **Instruments** — Counters `darkpeak.functional.retry.attempts` (tag `error.type`), `darkpeak.functional.circuit_breaker.state_transitions` (tags `...state.from`/`...state.to`), `darkpeak.functional.bulkhead.rejections` and `darkpeak.functional.timeout.expirations`, and the histogram `darkpeak.functional.pipeline.step.duration` (unit `s`, tags step name, pipeline name, `error.type`), plus the cache counters `darkpeak.functional.cache.requests` (tags `...cache.result`, `...cache.layer`, `...cache.name`) and `darkpeak.functional.cache.evictions` (tags `...cache.eviction.reason`, `...cache.name`), emitted by the internal `CacheTelemetry` from `MemoizeCache` and the dictionary fast paths (which look up with `TryGetValue` first so a hit costs no extra lookup), and the Mediator histogram `darkpeak.functional.mediator.request.duration` (unit `s`, tags `...mediator.message.type`, `error.type`) from `ResultTelemetryBehavior`. Keep tags low cardinality, name instruments in lower-case dotted OpenTelemetry style and use UCUM-style units such as `{attempt}`.
 - **Zero cost when unobserved** — Instruments are guarded by `Instrument.Enabled` and tag values are computed lazily, so nothing is computed or allocated while no listener is subscribed.
@@ -297,7 +299,7 @@ This project uses [Conventional Commits](https://www.conventionalcommits.org/) (
 - **Release workflow** (`release.yml`) is triggered manually via `workflow_dispatch`. It builds, tests, packs all libraries (iterates `src/*/`) with the same version, publishes to NuGet, creates a git tag, and creates a GitHub Release. A `prerelease` input controls whether the release is marked as a prerelease.
 - **Docs workflow** (`docs.yml`) builds and deploys DocFX API documentation to GitHub Pages
 - **PR Labeler workflow** (`pr-labeler.yml`) auto-labels PRs based on conventional commit title prefixes (e.g., `feat:` → `enhancement`, `fix:` → `bug`, `docs:` → `documentation`, `!` suffix → `breaking`)
-- **Dependabot** monitors GitHub Actions weekly and NuGet production dependencies (ignoring minor/patch updates for ASP.NET, System.Net.Http and `OpenTelemetry.Api.ProviderBuilderExtensions`, whose version is the package's minimum)
+- **Dependabot** monitors GitHub Actions weekly and NuGet production dependencies (ignoring minor/patch updates for ASP.NET, System.Net.Http, `System.Threading.RateLimiting` and `OpenTelemetry.Api.ProviderBuilderExtensions` to preserve package floors)
 - **NuGet** packages published to nuget.org (requires `NUGET_API_KEY` secret)
 - **Directory.Build.props** at the repo root provides shared build configuration (target framework, nullable, NuGet metadata) for all projects
 

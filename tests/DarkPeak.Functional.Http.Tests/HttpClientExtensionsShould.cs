@@ -45,6 +45,17 @@ public class HttpClientExtensionsShould
     #region GetResultAsync Tests
 
     [Test]
+    public async Task Keep_remote_429_as_an_HttpError_with_the_response_body()
+    {
+        using var client = CreateClient(HttpStatusCode.TooManyRequests, "remote quota");
+        var result = await client.GetResultAsync<TestPayload>("/api/items/1");
+        await Assert.That(result is Failure<TestPayload, Error>(HttpError
+        {
+            StatusCode: HttpStatusCode.TooManyRequests, ResponseBody: "remote quota"
+        })).IsTrue();
+    }
+
+    [Test]
     public async Task GetResultAsync_returns_success_on_200()
     {
         var json = """{"Id":1,"Name":"Widget"}""";

@@ -78,7 +78,7 @@ public sealed record OutOfStock : Error
 
 - Return a `Failure` for expected outcomes (not found, invalid input, conflict, upstream failure). Throw only for programmer errors and unrecoverable states.
 - Wrap a throwing third-party call once at the edge: `ResultExtensions.ToResult(() => ...)` and `ToResultAsync` (static methods, not extension methods) turn any exception into an `InternalError` carrying `ExceptionType`.
-- Built-in errors: `ValidationError`, `NotFoundError`, `UnauthorizedError`, `ForbiddenError`, `ConflictError`, `ExternalServiceError`, `BadRequestError`, `InternalError`, `TimeoutError`, `BulkheadRejectedError`. Every error has `Message` (required), `Code`, `Metadata`.
+- Built-in errors: `ValidationError`, `NotFoundError`, `UnauthorizedError`, `ForbiddenError`, `ConflictError`, `ExternalServiceError`, `BadRequestError`, `InternalError`, `TimeoutError`, `BulkheadRejectedError`, `RateLimitError`. Every error has `Message` (required), `Code`, `Metadata`.
 - Derive domain errors from `Error` (it stays open). Add context as `required`/`init` members.
 - `IFailable<TSelf, TError>` is implemented by `Result<T, TError>` only: `TSelf.Fail(error)` builds a failed result and `TryGetError(out error)` reads the error without throwing. It exists so generic code (Mediator behaviors) can handle every `Result<T, Error>` without knowing `T`, through a `TResponse : IFailable<TResponse, Error>` constraint. A custom behavior is in `mediator.md`; application code rarely needs it.
 

@@ -1,6 +1,6 @@
 # Resilience Policy
 
-The `ResiliencePolicy` module provides a unified way to compose multiple resilience strategies (Timeout, Retry, Circuit Breaker, Bulkhead) into a single policy. Instead of manually nesting policies, use the fluent builder API to create a robust resilience stack.
+`ResiliencePolicy` combines Timeout, Retry, Rate Limit, Circuit Breaker and Bulkhead into one reusable policy.
 
 ## Why Compose Policies?
 
@@ -9,6 +9,7 @@ In cloud-native applications, resilience policies are rarely used in isolation. 
 - **Overall Timeout** — Prevent operations from running indefinitely
 - **Retry** — Handle transient failures automatically
 - **Per-Attempt Timeout** — Limit each retry attempt
+- **Rate Limit** — Charge each attempt to a shared quota
 - **Circuit Breaker** — Stop calling failing dependencies
 - **Bulkhead** — Limit concurrency to prevent resource exhaustion
 
@@ -41,16 +42,18 @@ Policies are applied in this order (outermost to innermost):
 Overall Timeout
     └─> Retry
             └─> Per-Attempt Timeout
-                    └─> Circuit Breaker
-                            └─> Bulkhead
-                                    └─> Your Operation
+                    └─> Rate Limit
+                            └─> Circuit Breaker
+                                    └─> Bulkhead
+                                            └─> Your Operation
 ```
 
 This ensures:
 1. Overall timeout prevents infinite retries
 2. Each retry attempt can have its own timeout
-3. Circuit breaker protects downstream even during retries
-4. Bulkhead limits concurrency at the innermost level
+3. Rate limit waiting counts against both deadlines, and denials do not trip the breaker
+4. Circuit breaker protects downstream even during retries
+5. Bulkhead limits concurrency at the innermost level
 
 ## Builder API
 
@@ -83,6 +86,10 @@ This ensures:
     // Optional per-attempt timeout
     .WithTimeout(TimeSpan.FromSeconds(5)))
 ```
+
+### Rate Limit Configuration
+
+On `ResiliencePolicy.Create<Error>()`, `.WithRateLimit(quota)` borrows a built [rate limit](rate-limiting.md). Dispose it separately at shutdown. Use `WithRetryWhen` to exclude local rate limits. To charge one permit per request rather than per attempt, wrap the composite in a rate limit instead.
 
 ### Circuit Breaker Configuration
 
@@ -298,6 +305,7 @@ Each policy can produce its own error type:
 - `TimeoutError` — From timeout policy
 - `TimeoutError` — From per-attempt timeout in retry
 - `CircuitBreakerOpenError` — From circuit breaker
+- `RateLimitError` — Local quota or queue deadline exceeded
 - `BulkheadRejectedError` — From bulkhead
 
 Configure retry to handle specific errors:

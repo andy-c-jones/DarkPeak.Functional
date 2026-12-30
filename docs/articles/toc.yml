@@ -30,6 +30,8 @@
   href: circuit-breaker.md
 - name: Bulkhead
   href: bulkhead.md
+- name: Rate Limiting
+  href: rate-limiting.md
 - name: Resilience Policy
   href: resilience-policy.md
 - name: Memoize

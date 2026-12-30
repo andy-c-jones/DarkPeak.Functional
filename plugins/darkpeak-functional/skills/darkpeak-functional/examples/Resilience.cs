@@ -38,7 +38,7 @@ public static class QuotePolicies
                 Elapsed = elapsed,
             });
 
-    // The composite always applies Timeout, then Retry (with a per-attempt timeout), then CircuitBreaker, then Bulkhead.
+    // This composite applies Timeout, Retry (with a per-attempt timeout), CircuitBreaker, then Bulkhead.
     public static ResiliencePolicy<Error> Composite(
         Action<int, Error> onRetry,
         Action<CircuitBreakerState, CircuitBreakerState> onStateChange,
@@ -61,6 +61,28 @@ public static class QuotePolicies
                 .WithMaxQueueSize(16)
                 .OnRejected(onRejected))
             .Build();
+}
+
+public static class QuoteQuotas
+{
+    public static RateLimitPolicy Create(Action<RateLimitError> onRejected) =>
+        RateLimit.WithTokenBucket(10, 2, TimeSpan.FromSeconds(1))
+            .WithQueueing(20, TimeSpan.FromMilliseconds(750))
+            .OnRejected(onRejected)
+            .Build();
+
+    public static ResiliencePolicy<Error> Outbound(RateLimitPolicy quota) =>
+        ResiliencePolicy.Create<Error>()
+            .WithRetry(r => r.WithMaxAttempts(3)
+                .WithTimeout(TimeSpan.FromSeconds(2))
+                .WithRetryWhen(e => e is ExternalServiceError))
+            .WithRateLimit(quota)
+            .WithCircuitBreaker(b => b.WithFailureThreshold(5))
+            .Build();
+
+    public static Task<Result<Quote, Error>> Inbound(
+        RateLimitPolicy quota, FetchQuote fetch, string sku, CancellationToken token) =>
+        quota.ExecuteAsync(ct => fetch(sku, ct), token);
 }
 
 public static class ObservedPolicies
@@ -114,6 +136,7 @@ public static class Messages
         CircuitBreakerOpenError { RetryAfter: { } wait } => $"Pricing paused, retry in {wait.TotalSeconds:F0}s",
         CircuitBreakerOpenError => "Pricing paused",
         TimeoutError => "Pricing timed out",
+        RateLimitError => "Pricing quota reached",
         BulkheadRejectedError => "Pricing is busy",
         Error other => other.Message,
     };
