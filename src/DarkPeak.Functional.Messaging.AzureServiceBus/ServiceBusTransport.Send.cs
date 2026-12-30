@@ -34,9 +34,12 @@ public sealed partial class ServiceBusTransport
     /// batches (a new batch starts when one is full, and a message too large for an empty batch, or with headers over the broker's limits, fails on its
     /// own); a batch is accepted or refused as a whole, except that a batch the broker refuses for what one of its messages can contain is sent again message
     /// by message, so that only the message at fault fails. A native batch never mixes ordering keys: a partitioned entity routes a message by its session id
-    /// and refuses a batch whose messages belong to different sessions, so a batch of many keys costs one send per key. The messages of one key are sent in
-    /// order and stop at the first failure (the rest fail with the code <c>ORDER_BLOCKED</c>), so that a retry cannot put a newer message ahead of an older
-    /// one. Messages with a <see cref="OutboundMessage.DeliverAfter"/> are scheduled one by one.
+    /// and refuses a batch whose messages belong to different sessions, so a batch of many keys costs one send per key. The messages of one key (on one destination)
+    /// are sent in order and stop at the first failure, whoever refuses the message: the broker, or this transport before sending (headers over the limits, no
+    /// message id, a delay on a message with an ordering key). The first failure is reported as it is and every later message of that key fails with the code
+    /// <c>ORDER_BLOCKED</c> and is not sent, so that a retry cannot put a newer message ahead of an older one; the messages before it are sent, and the other
+    /// keys, the same key on other destinations and the messages without a key are not held back. Messages with a <see cref="OutboundMessage.DeliverAfter"/> are
+    /// scheduled one by one.
     /// </summary>
     /// <param name="messages">The messages.</param>
     /// <param name="cancellationToken">Cancels the send.</param>
@@ -48,28 +51,39 @@ public sealed partial class ServiceBusTransport
         cancellationToken.ThrowIfCancellationRequested();
 
         var results = new Result<Unit, Error>[messages.Count];
-        var groups = new List<(string Destination, List<Pending> Members)>();
-        var groupOf = new Dictionary<(string Destination, string? Session), List<Pending>>();
+        var groups = new List<(string Destination, List<Candidate> Members)>();
+        var groupOf = new Dictionary<(string Destination, string? Session), List<Candidate>>();
         var scheduled = new List<Pending>();
+
+        List<Candidate> GroupFor(OutboundMessage message)
+        {
+            if (!groupOf.TryGetValue((message.Destination, message.OrderingKey), out var group))
+            {
+                groupOf[(message.Destination, message.OrderingKey)] = group = [];
+                groups.Add((message.Destination, group));
+            }
+
+            return group;
+        }
+
         for (var i = 0; i < messages.Count; i++)
         {
             var message = messages[i];
             switch (Prepare(message))
             {
-                case Failure<ServiceBusMessage, Error>(var error):
+                // A message the transport refuses before sending fails alone, unless it has an ordering key: it then keeps its place in the group of its key,
+                // because it is the first failure of that key and the newer messages of the key must not be sent past it.
+                case Failure<ServiceBusMessage, Error>(var error) when message.OrderingKey is null:
                     results[i] = Result.Failure<Unit, Error>(error);
+                    break;
+                case Failure<ServiceBusMessage, Error> refused:
+                    GroupFor(message).Add(new Candidate(i, message, refused));
                     break;
                 case Success<ServiceBusMessage, Error>(var outgoing) when IsScheduled(message):
                     scheduled.Add(new Pending(i, message, outgoing));
                     break;
-                case Success<ServiceBusMessage, Error>(var outgoing):
-                    if (!groupOf.TryGetValue((message.Destination, outgoing.SessionId), out var group))
-                    {
-                        groupOf[(message.Destination, outgoing.SessionId)] = group = [];
-                        groups.Add((message.Destination, group));
-                    }
-
-                    group.Add(new Pending(i, message, outgoing));
+                case Success<ServiceBusMessage, Error> prepared:
+                    GroupFor(message).Add(new Candidate(i, message, prepared));
                     break;
             }
         }
@@ -120,16 +134,39 @@ public sealed partial class ServiceBusTransport
 
     // Sends the messages of one destination and one session (or of none) as native batches. A message that cannot be sent fails alone. A batch the broker refuses
     // fails whole, unless the refusal can be about what one message contains: then its messages are sent one at a time, so that only the offender fails. The
-    // messages of an ordering key stop at the first one that fails and the rest are not sent: a retry must never put a newer message ahead of an older one.
-    private async Task SendGroupAsync(string destination, List<Pending> group, Result<Unit, Error>[] results, CancellationToken cancellationToken)
+    // messages of an ordering key stop at the first one that fails and the rest are not sent: a retry must never put a newer message ahead of an older one. That
+    // holds for a message the transport refuses before sending too (it is a candidate in its place, with its refusal): it is reported as it is and the messages
+    // after it fail with ORDER_BLOCKED.
+    private async Task SendGroupAsync(string destination, List<Candidate> group, Result<Unit, Error>[] results, CancellationToken cancellationToken)
     {
-        var ordered = group[0].Message.SessionId is not null;
+        var ordered = group[0].Source.OrderingKey is not null;
         var next = 0;
 
+        // The group could not be reached at all: the messages from here on fail with that error, but one the transport refused keeps its own reason, which is
+        // true whatever the state of the destination.
         void FailRest(Error error)
         {
             for (; next < group.Count; next++)
-                results[group[next].Index] = Result.Failure<Unit, Error>(error);
+                results[group[next].Index] = Result.Failure<Unit, Error>(group[next].Prepared is Failure<ServiceBusMessage, Error>(var refusal) ? refusal : error);
+        }
+
+        // An earlier message of the key failed, so nothing newer is sent.
+        void BlockRest()
+        {
+            var blocked = Result.Failure<Unit, Error>(ServiceBusFailures.Blocked(destination));
+            for (; next < group.Count; next++)
+                results[group[next].Index] = blocked;
+        }
+
+        // Reports a message the transport refused before sending, as it is, and says whether this one was.
+        bool Refuse(Candidate item)
+        {
+            if (item.Prepared is not Failure<ServiceBusMessage, Error>(var refusal))
+                return false;
+
+            results[item.Index] = Result.Failure<Unit, Error>(refusal);
+            next++;
+            return true;
         }
 
         ServiceBusSender sender;
@@ -145,6 +182,16 @@ public sealed partial class ServiceBusTransport
 
         while (next < group.Count)
         {
+            // A refused message needs no batch.
+            if (Refuse(group[next]))
+            {
+                if (!ordered)
+                    continue;
+
+                BlockRest();
+                return;
+            }
+
             ServiceBusMessageBatch batch;
             try
             {
@@ -167,10 +214,19 @@ public sealed partial class ServiceBusTransport
                 while (next < group.Count && !blocked)
                 {
                     var item = group[next];
+                    if (Refuse(item))
+                    {
+                        blocked = ordered;
+                        continue;
+                    }
+
+                    if (item.Prepared is not Success<ServiceBusMessage, Error>(var message))
+                        throw new InvalidOperationException("Unreachable: a candidate is refused or prepared.");
+
                     bool added;
                     try
                     {
-                        added = batch.TryAddMessage(item.Message);
+                        added = batch.TryAddMessage(message);
                     }
                     catch (Exception exception)
                     {
@@ -182,7 +238,7 @@ public sealed partial class ServiceBusTransport
 
                     if (added)
                     {
-                        members.Add(item);
+                        members.Add(new Pending(item.Index, item.Source, message));
                         next++;
                     }
                     else if (batch.Count == 0)
@@ -202,7 +258,7 @@ public sealed partial class ServiceBusTransport
 
                 if (blocked)
                 {
-                    FailRest(ServiceBusFailures.Blocked(destination));
+                    BlockRest();
                     return;
                 }
             }
@@ -261,4 +317,8 @@ public sealed partial class ServiceBusTransport
     }
 
     private readonly record struct Pending(int Index, OutboundMessage Source, ServiceBusMessage Message);
+
+    // A message of a group, in its place: prepared, or (for a message with an ordering key only) refused by the transport before sending, so that the failure keeps
+    // the place of the message in its key.
+    private readonly record struct Candidate(int Index, OutboundMessage Source, Result<ServiceBusMessage, Error> Prepared);
 }

@@ -1,4 +1,5 @@
 using Azure.Messaging.ServiceBus;
+using DarkPeak.Functional.Messaging.AzureServiceBus.Tests.Fakes;
 using TUnit.Assertions.Enums;
 
 namespace DarkPeak.Functional.Messaging.AzureServiceBus.Tests;
@@ -386,6 +387,118 @@ public sealed class ServiceBusSendShould
         await Assert.That(rig.Bus.Entries()).Contains("schedule q later");
         await Assert.That(queue.LiveCount).IsEqualTo(2);
     }
+
+    // A message the transport refuses before it is sent (headers over the limit, no message id, a delay on an ordered message) is the first failure of its key
+    // exactly like one the broker refuses: the newer messages of that key, on that destination, are not sent past it. Nothing else is held back.
+    [Test]
+    [Arguments("HEADER_TOO_LARGE")]
+    [Arguments("HEADER_TOTAL_TOO_LARGE")]
+    [Arguments("MESSAGE_ID_REQUIRED")]
+    [Arguments("DELIVER_AFTER_UNSUPPORTED")]
+    public async Task Stop_the_messages_of_an_ordering_key_at_one_that_is_refused_before_it_is_sent_and_go_on_with_everything_else(string code)
+    {
+        await using var rig = Rig.Create();
+        var queue = rig.AddQueue(sessions: true);
+        var other = rig.AddQueue("r", sessions: true);
+        var plain = rig.AddQueue("u");
+
+        var results = await rig.Transport.SendBatchAsync(
+            [
+                Messages.Outbound("q", "A1", "A"),
+                Refused("q", "A2", "A", code),
+                Messages.Outbound("q", "A3", "A"),
+                Messages.Outbound("q", "B1", "B"),
+                Messages.Outbound("r", "A4", "A"),
+                Messages.Outbound("u", "U1"),
+                Messages.Outbound("u", string.Empty),
+                Messages.Outbound("u", "U3"),
+                Messages.Outbound("q", "B2", "B"),
+            ],
+            CancellationToken.None);
+
+        // Results keep the input order. A2 keeps its own error, A3 (same key, same queue) is blocked, and key B, key A on the other queue and the messages
+        // without a key (one of them refused too, which holds nothing back) all go on.
+        await Assert.That(Describe(results)).IsEqualTo($"ok,{code},ORDER_BLOCKED,ok,ok,ok,MESSAGE_ID_REQUIRED,ok,ok");
+        await Assert.That(((PublishError)((Failure<Unit, Error>)results[1]).Error).Destination).IsEqualTo("q");
+        await Assert.That(((PublishError)((Failure<Unit, Error>)results[2]).Error).Destination).IsEqualTo("q");
+        await Assert.That(Ids(queue)).IsEqualTo("A1,B1,B2");
+        await Assert.That(Ids(other)).IsEqualTo("A4");
+        await Assert.That(Ids(plain)).IsEqualTo("U1,U3");
+    }
+
+    [Test]
+    public async Task Send_nothing_of_an_ordering_key_whose_first_message_is_refused_before_it_is_sent_and_block_every_later_one_even_if_it_is_refused_too()
+    {
+        await using var rig = Rig.Create();
+        var queue = rig.AddQueue(sessions: true);
+
+        var results = await rig.Transport.SendBatchAsync(
+            [
+                Refused("q", "A1", "A", "MESSAGE_ID_REQUIRED"),
+                Messages.Outbound("q", "A2", "A"),
+                Refused("q", "A3", "A", "HEADER_TOO_LARGE"),
+                Messages.Outbound("q", "B1", "B"),
+            ],
+            CancellationToken.None);
+
+        // The first failure of a key is reported as it is and everything after it is blocked, so a retry starts again at the oldest message.
+        await Assert.That(Describe(results)).IsEqualTo("MESSAGE_ID_REQUIRED,ORDER_BLOCKED,ORDER_BLOCKED,ok");
+        await Assert.That(Ids(queue)).IsEqualTo("B1");
+    }
+
+    [Test]
+    public async Task Keep_the_messages_of_a_key_that_went_out_before_one_that_is_refused_before_it_is_sent_and_block_those_after_it()
+    {
+        await using var rig = Rig.Create();
+        var queue = rig.AddQueue(sessions: true);
+        rig.Bus.MaxBatchBytes = 1200;
+
+        OutboundMessage Sized(string id) => Messages.Outbound("q", id, "A") with { Body = new byte[300] };
+
+        var results = await rig.Transport.SendBatchAsync(
+            [Sized("a"), Sized("b"), Sized("c"), Sized("d"), Refused("q", "e", "A", "HEADER_TOO_LARGE"), Sized("f")],
+            CancellationToken.None);
+
+        // Two messages fit in a batch, so the valid prefix goes out in two batches; the refused one and everything after it does not.
+        await Assert.That(Describe(results)).IsEqualTo("ok,ok,ok,ok,HEADER_TOO_LARGE,ORDER_BLOCKED");
+        await Assert.That(Ids(queue)).IsEqualTo("a,b,c,d");
+    }
+
+    [Test]
+    public async Task Report_a_message_that_is_refused_before_it_is_sent_with_its_own_reason_when_the_destination_of_its_key_cannot_be_reached()
+    {
+        await using var rig = Rig.Create();
+        var queue = rig.AddQueue(sessions: true);
+        rig.Bus.EntityPath = "q";
+
+        var results = await rig.Transport.SendBatchAsync(
+            [
+                Messages.Outbound("other", "A1", "A"),
+                Refused("other", "A2", "A", "MESSAGE_ID_REQUIRED"),
+                Messages.Outbound("other", "A3", "A"),
+                Messages.Outbound("q", "B1", "B"),
+            ],
+            CancellationToken.None);
+
+        // Nothing is sent to the unreachable queue; the refused message says why it is refused, and the others say why the queue failed.
+        await Assert.That(Describe(results)).IsEqualTo("INVALID_REQUEST,MESSAGE_ID_REQUIRED,INVALID_REQUEST,ok");
+        await Assert.That(Ids(queue)).IsEqualTo("B1");
+    }
+
+    private static string Describe(IReadOnlyList<Result<Unit, Error>> results) =>
+        string.Join(",", results.Select(result => result is Failure<Unit, Error>(var error) ? error.Code : "ok"));
+
+    private static string Ids(FakeQueue queue) => string.Join(",", queue.Live().Select(message => message.Id));
+
+    // A message the transport itself refuses, for the given code.
+    private static OutboundMessage Refused(string queue, string id, string key, string code) => code switch
+    {
+        "HEADER_TOO_LARGE" => Messages.Outbound(queue, id, key) with { Headers = new Dictionary<string, string> { ["big"] = new string('x', 40_000) } },
+        "HEADER_TOTAL_TOO_LARGE" => Messages.Outbound(queue, id, key) with { Headers = Enumerable.Range(1, 3).ToDictionary(i => $"h-{i}", _ => new string('x', 30_000)) },
+        "MESSAGE_ID_REQUIRED" => Messages.Outbound(queue, string.Empty, key),
+        "DELIVER_AFTER_UNSUPPORTED" => Messages.Outbound(queue, id, key) with { DeliverAfter = TimeSpan.FromMinutes(1) },
+        _ => throw new ArgumentOutOfRangeException(nameof(code), code, "Not a refusal the transport makes before sending."),
+    };
 
     // The service refuses a message with this header, as it refuses one with an invalid property, and a batch that holds it with it.
     private static OutboundMessage Poison(string id, string? key = null) =>
