@@ -17,6 +17,7 @@ namespace DarkPeak.Functional.Json;
 /// <para>
 /// The <c>value</c> property name follows <see cref="JsonSerializerOptions.PropertyNamingPolicy"/> and
 /// <see cref="JsonSerializerOptions.PropertyNameCaseInsensitive"/>; the discriminator values do not.
+/// The <c>$type</c> property must come first unless <see cref="JsonSerializerOptions.AllowOutOfOrderMetadataProperties"/> is enabled.
 /// <c>Some(null)</c> is written as <c>{"$type":"some","value":null}</c> so it reads back as <c>Some(null)</c>.
 /// </para>
 /// <para>
@@ -61,6 +62,11 @@ public sealed class OptionJsonConverter<T> : JsonConverter<Option<T>>
 
                 discriminator = reader.GetString();
                 hasDiscriminator = true;
+            }
+            else if (!hasDiscriminator && !options.AllowOutOfOrderMetadataProperties)
+            {
+                throw new JsonException(
+                    $"The JSON object for '{TypeDiscriminator.FormatName(typeof(Option<T>))}' must specify a '{DiscriminatorPropertyName}' discriminator as its first property.");
             }
             else if (string.Equals(propertyName, valuePropertyName, comparison))
             {

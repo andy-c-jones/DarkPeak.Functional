@@ -257,5 +257,18 @@ public class JsonSerializationShould
         await Assert.That(JsonSerializer.Deserialize<Result<int, Error>>(json, outOfOrder)).IsEqualTo(Result.Success<int, Error>(1));
     }
 
+    [Test]
+    public async Task Require_the_option_discriminator_first_unless_out_of_order_metadata_is_allowed()
+    {
+        const string some = """{"value":1,"$type":"some"}""";
+        const string none = """{"extra":true,"$type":"none"}""";
+        var outOfOrder = new JsonSerializerOptions(JsonSerializerDefaults.Web) { AllowOutOfOrderMetadataProperties = true };
+
+        await Assert.That(() => JsonSerializer.Deserialize<Option<int>>(some, Web)).Throws<JsonException>();
+        await Assert.That(() => JsonSerializer.Deserialize<Option<int>>(none, Web)).Throws<JsonException>();
+        await Assert.That(JsonSerializer.Deserialize<Option<int>>(some, outOfOrder)).IsEqualTo(Option.Some(1));
+        await Assert.That(JsonSerializer.Deserialize<Option<int>>(none, outOfOrder)).IsEqualTo(Option.None<int>());
+    }
+
     private sealed record Order(Option<string> Note, Result<decimal, Error> Total);
 }
