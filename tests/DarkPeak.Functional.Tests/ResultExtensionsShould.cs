@@ -110,6 +110,19 @@ public class ResultExtensionsShould
         await Assert.That(error).IsEqualTo("first error");
     }
 
+    [Test]
+    public async Task Sequence_throws_for_null_result_instead_of_skipping_it()
+    {
+        var results = new[]
+        {
+            Result.Success<int, InternalError>(1),
+            null!,
+            Result.Failure<int, InternalError>(new InternalError { Message = "later error" })
+        };
+
+        await Assert.That(() => results.Sequence()).Throws<ArgumentException>();
+    }
+
     // CollectErrors
 
     [Test]

@@ -26,8 +26,6 @@ public static class ValidationExtensions
 
             (_, Invalid<T, TError> v) =>
                 new Invalid<TResult, TError>(v.Errors),
-
-            _ => throw new InvalidOperationException("Unexpected validation state")
         };
 
     /// <summary>

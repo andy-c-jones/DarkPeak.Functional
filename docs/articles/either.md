@@ -57,6 +57,16 @@ var message = either.Match(
     right: n => $"Number: {n}");
 ```
 
+`Either` is a C# 15 `closed record`, so a switch over `Left` and `Right` is exhaustive without a discard arm:
+
+```csharp
+var message = either switch
+{
+    Left<string, int>(var s) => $"Text: {s}",
+    Right<string, int>(var n) => $"Number: {n}",
+};
+```
+
 ## Side Effects
 
 ```csharp

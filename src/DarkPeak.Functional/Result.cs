@@ -6,7 +6,7 @@ namespace DarkPeak.Functional;
 /// </summary>
 /// <typeparam name="T">The type of the success value.</typeparam>
 /// <typeparam name="TError">The type of the error, must inherit from Error.</typeparam>
-public abstract record Result<T, TError> where TError : Error
+public closed record Result<T, TError> where TError : Error
 {
     /// <summary>
     /// Gets a value indicating whether the result is a success.

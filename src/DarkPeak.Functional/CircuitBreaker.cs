@@ -159,22 +159,7 @@ public sealed record CircuitBreakerPolicy
             });
         }
 
-        var result = func();
-
-        if (result.IsSuccess)
-        {
-            OnSuccess();
-        }
-        else
-        {
-            var error = result.Match<TError>(
-                success: _ => throw new InvalidOperationException("Unexpected success"),
-                failure: e => e);
-
-            OnFailure(error);
-        }
-
-        return result;
+        return RecordOutcome(func());
     }
 
     /// <summary>
@@ -196,22 +181,7 @@ public sealed record CircuitBreakerPolicy
             });
         }
 
-        var result = await func();
-
-        if (result.IsSuccess)
-        {
-            OnSuccess();
-        }
-        else
-        {
-            var error = result.Match<TError>(
-                success: _ => throw new InvalidOperationException("Unexpected success"),
-                failure: e => e);
-
-            OnFailure(error);
-        }
-
-        return result;
+        return RecordOutcome(await func());
     }
 
     /// <summary>
@@ -237,19 +207,21 @@ public sealed record CircuitBreakerPolicy
             });
         }
 
-        var result = await func(cancellationToken);
+        return RecordOutcome(await func(cancellationToken));
+    }
 
-        if (result.IsSuccess)
+    private Result<T, TError> RecordOutcome<T, TError>(Result<T, TError> result) where TError : Error
+    {
+        switch (result)
         {
-            OnSuccess();
-        }
-        else
-        {
-            var error = result.Match<TError>(
-                success: _ => throw new InvalidOperationException("Unexpected success"),
-                failure: e => e);
-
-            OnFailure(error);
+            case Success<T, TError>:
+                OnSuccess();
+                break;
+            case Failure<T, TError>(var error):
+                OnFailure(error);
+                break;
+            case null:
+                throw new InvalidOperationException("The protected function returned null instead of a result.");
         }
 
         return result;

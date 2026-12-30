@@ -7,7 +7,7 @@ namespace DarkPeak.Functional;
 /// Provides a type-safe alternative to null references.
 /// </summary>
 /// <typeparam name="T">The type of the optional value.</typeparam>
-public abstract record Option<T> : IEnumerable<T>
+public closed record Option<T> : IEnumerable<T>
 {
     /// <summary>
     /// Gets a value indicating whether this option contains a value.

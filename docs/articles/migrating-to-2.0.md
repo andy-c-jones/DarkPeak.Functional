@@ -1,0 +1,297 @@
+# Migrating to 2.0
+
+DarkPeak.Functional 2.0 is a breaking release for .NET 11 and C# 15. C# 15 can now express closed hierarchies and unions directly, so the library no longer ships its own union types. It keeps the types that define how computations compose, fail, accumulate errors and recover.
+
+## At a Glance
+
+| Area | 1.x | 2.0 |
+|---|---|---|
+| Target framework | `net10.0` | `net11.0` (C# 15 is the default language version) |
+| Packages | All eight packages at 1.x | All eight packages move together to 2.0.0 |
+| `Option`, `Result`, `Validation`, `Either` | `abstract record` | `closed record`: switches over the cases are exhaustive, and other assemblies cannot add cases |
+| `Error` | Open base record | Unchanged: still open, so your own error types keep working |
+| `OneOf<T1, ..., T8>` and `OneOf.First(...)` etc. | Shipped | Removed: declare a C# `union` in your own assembly |
+| `either.ToOneOf()` / `oneOf.ToEither()` | Shipped | Removed: every other Option, Result and Either conversion is unchanged |
+| `Map`, `Filter`, `Bind` on `IAsyncEnumerable<T>` with synchronous delegates | Aliases for `Select`, `Where`, `SelectMany` | Removed: call `Select`, `Where`, `SelectMany` |
+
+Everything else stays: `Match`, `MatchAsync`, LINQ support, `Unit`, pipelines, validation, resilience policies, caching and all integration packages.
+
+Projects that still target .NET 10 should stay on the 1.x packages.
+
+## Closed Option, Result, Validation and Either
+
+The four base types are now C# 15 `closed record` types. Their cases (`Some`/`None`, `Success`/`Failure`, `Valid`/`Invalid`, `Left`/`Right`) are unchanged, as are factories, equality, `Map`, `Bind`, `Match` and LINQ.
+
+### Switch expressions are exhaustive
+
+A switch over the cases no longer needs a discard arm:
+
+```csharp
+public static string Outcome(Result<int, Error> result) => result switch
+{
+    Success<int, Error>(var value) => $"Got {value}",
+    Failure<int, Error>(PendingApproval) => "Waiting for approval",
+    Failure<int, Error>(var error) => $"Failed: {error.Message}",
+};
+```
+
+If you leave a case out, the compiler reports `CS8509` and names the missing case, for example `'DarkPeak.Functional.Failure<int, DarkPeak.Functional.Error>' is not covered`. Turn that warning into an error with `<WarningsAsErrors>CS8509</WarningsAsErrors>` (or `TreatWarningsAsErrors`) to make adding a missing arm mandatory.
+
+Avoid catch-all `_` arms: they compile, but they hide exactly the mistake the closed hierarchy now catches. If the input itself is nullable (`Result<int, Error>?`), the compiler asks for a `null` arm (`CS8655`).
+
+Result pipelines are still the recommended way to compose work. A switch is just another way to write the final branch:
+
+```csharp
+var result = await FetchUserAsync(userId)   // Task<Result<User, Error>>
+    .Map(user => user.Email);
+
+var message = result switch
+{
+    Success<string, Error>(var email) => $"Valid: {email}",
+    Failure<string, Error>(var error) => $"Error: {error.Message}",
+};
+```
+
+### Custom subtypes of the four base types
+
+Subclasses declared outside DarkPeak.Functional no longer compile (`CS9382: cannot use a closed type 'Result<T, TError>' from another assembly as a base type`). Move the extra state into your domain instead:
+
+- For an extra failure reason, derive from `Error`, which stays open, and return it in a `Failure`, as `PendingApproval` does above:
+
+  ```csharp
+  public sealed record PendingApproval : Error;
+
+  Result<Receipt, Error> pending = new PendingApproval { Message = "Awaiting approval" };
+  ```
+
+- For an extra state that is not a failure, wrap the existing type in your own union, for example `public union OrderState(Draft, Result<Receipt, Error>);`.
+
+## Replacing OneOf with C# Unions
+
+Declare a named union in the assembly that owns the domain, use type patterns instead of `IsTn`/`AsTn`, and use exhaustive switch expressions instead of positional `Match` handlers.
+
+A union is a new type, not an alias for `OneOf`, so code that exposed `OneOf` in public signatures must be recompiled against the new signatures.
+
+### Match becomes a switch
+
+Before (1.x):
+
+```csharp
+public static string Describe(OneOf<string, int> label) =>
+    label.Match(
+        text => $"Text: {text}",
+        number => $"Number: {number}");
+```
+
+After (2.0):
+
+```csharp
+public union Label(string, int);
+
+public static string Describe(Label label) => label switch
+{
+    string text => $"Text: {text}",
+    int number => $"Number: {number}",
+    null => throw new ArgumentException("The label was not initialized.", nameof(label)),
+};
+```
+
+`default(Label)` holds no value and matches the `null` arm. The compiler does not require that arm, so add it deliberately and throw an `ArgumentException`; otherwise a default union fails with a `SwitchExpressionException` at runtime.
+
+### Use distinct case types
+
+`OneOf<string, string>` cannot tell an email address from a phone number by type. Give each case its own record:
+
+```csharp
+public sealed record Email(string Address);
+public sealed record Phone(string Number);
+public union ContactPoint(Email, Phone);
+
+public static string Contact(ContactPoint contact) => contact switch
+{
+    Email email => $"Email {email.Address}",
+    Phone phone => $"Call {phone.Number}",
+    null => throw new ArgumentException("The contact point was not initialized.", nameof(contact)),
+};
+```
+
+### IsTn / AsTn become type patterns
+
+Before:
+
+```csharp
+if (value.IsT3)
+{
+    return value.AsT3 ? "enabled" : "disabled";
+}
+```
+
+After:
+
+```csharp
+if (value is bool flag)
+{
+    return flag ? "enabled" : "disabled";
+}
+```
+
+### MatchAsync
+
+Return a task from each arm and await the selected one.
+
+Before:
+
+```csharp
+public static Task<string> DescribeAsync(OneOf<string, int, bool> value) =>
+    value.MatchAsync(
+        text => DescribeTextAsync(text),
+        number => DescribeNumberAsync(number),
+        flag => Task.FromResult($"Flag: {flag}"));
+```
+
+After:
+
+```csharp
+public union Setting(string, int, bool);
+
+public static async Task<string> DescribeAsync(Setting value) =>
+    await (value switch
+    {
+        string text => DescribeTextAsync(text),
+        int number => DescribeNumberAsync(number),
+        bool flag => Task.FromResult($"Flag: {flag}"),
+        null => throw new ArgumentException("The setting was not initialized.", nameof(value)),
+    });
+```
+
+### MapSecond, ReduceThird and similar
+
+Switch into the output type you want and run the transformation only in the matching arm.
+
+Before:
+
+```csharp
+OneOf<string, int, bool> doubled = input.MapSecond(number => number * 2);
+OneOf<string, int> reduced = input.ReduceThird(flag => flag ? "enabled" : 0);
+```
+
+After:
+
+```csharp
+public union SmallSetting(string, int);
+
+Setting doubled = input switch
+{
+    int number => number * 2,
+    string text => text,
+    bool flag => flag,
+    null => throw new ArgumentException("The setting was not initialized.", nameof(input)),
+};
+
+SmallSetting reduced = input switch
+{
+    string text => text,
+    int number => number,
+    bool flag => flag ? "enabled" : 0,
+    null => throw new ArgumentException("The setting was not initialized.", nameof(input)),
+};
+```
+
+### LINQ over the last case
+
+`OneOf` queries ran over the last type argument. For two cases use `Either` (queries run over `Right`), or `Result` when the other case is a typed failure. For more cases, write the transition explicitly with a switch.
+
+Before:
+
+```csharp
+OneOf<string, int> input = 21;
+
+var query =
+    from x in input
+    from y in (OneOf<string, int>)(x * 2)
+    select y + 1;
+```
+
+After:
+
+```csharp
+Either<string, int> input = 21;
+
+var query =
+    from x in input
+    from y in Either.Right<string, int>(x * 2)
+    select y + 1;
+
+var text = query.Match(left => left, right => right.ToString()); // "43"
+```
+
+### Either interop
+
+Before:
+
+```csharp
+OneOf<string, int> oneOf = either.ToOneOf();
+Either<string, int> roundTrip = oneOf.ToEither();
+```
+
+After:
+
+```csharp
+public union Choice(string, int);
+
+Choice choice = either.Match<Choice>(left => left, right => right);
+
+Either<string, int> roundTrip = choice switch
+{
+    string text => Either.Left<string, int>(text),
+    int number => Either.Right<string, int>(number),
+    null => throw new ArgumentException("The choice was not initialized.", nameof(choice)),
+};
+```
+
+`Either` is still the right type when the left side is not an `Error`, when `Bind` and query expressions should operate on the right, or when both sides have the same payload type (`Left` and `Right` stay distinct, and `Merge` returns the value from either side).
+
+### Persisted or public payloads
+
+Compare real JSON fixtures before you replace a `OneOf` in a contract. In .NET 11, `System.Text.Json` serializes the active union value: `Label` holding `"hello"` becomes `"hello"`, and holding `42` becomes `42`, and those values deserialize back. Two object-shaped cases are ambiguous: deserializing `{"Address":"a@b.c"}` into `ContactPoint` throws `JsonException: JSON value type 'Object' is ambiguous for union type 'ContactPoint' because multiple case types can use this value type`. Classify such unions explicitly with `[JsonUnion(TypeClassifier = ...)]` and a `JsonTypeClassifier`, or keep a stable DTO at the boundary.
+
+## Async Streams
+
+`Map`, `Filter` and `Bind` on `IAsyncEnumerable<T>` only forwarded to the .NET async LINQ operators. Call those operators directly:
+
+Before:
+
+```csharp
+var values = source
+    .Filter(x => x % 2 == 1)
+    .Map(x => x * 10)
+    .Bind(x => AsyncEnumerable.Range(x, 2));
+```
+
+After:
+
+```csharp
+var values = source
+    .Where(x => x % 2 == 1)
+    .Select(x => x * 10)
+    .SelectMany(x => AsyncEnumerable.Range(x, 2));
+```
+
+These stay: `MapAsync`, `FilterAsync` and `BindAsync` (they take `Task`-returning delegates and a cancellation token), `Buffer` (it yields `IReadOnlyList<T>` batches, not arrays like `Chunk`), `Tap`, `Scan`, `Unfold`, `ForEachAsync`, `Choose`, `FirstOrNoneAsync` and the Option, Result and Validation stream operations.
+
+## Behavior Notes
+
+Library code now switches on the cases directly instead of checking `IsSuccess` and calling `Match` with an impossible branch. Valid inputs behave exactly as before. Inputs that break the non-null contracts fail with a clearer exception:
+
+| Situation | 1.x | 2.0 |
+|---|---|---|
+| A `null` element in `Sequence`, `Traverse`, `Partition`, `Choose`, `CollectErrors` and their async and parallel variants | `NullReferenceException` | `ArgumentException` (`Traverse` and `TraverseAsync` throw `InvalidOperationException` when the function returns `null`) |
+| The function passed to `Retry`, `CircuitBreaker` or `MemoizeResult` returns `null` | `NullReferenceException` | `InvalidOperationException`; the call is not retried, the circuit breaker records no outcome and nothing is cached |
+| `Apply` receives a `null` validation and the other side is not `Invalid` | `InvalidOperationException` | `SwitchExpressionException` |
+
+## Dependencies
+
+- `DarkPeak.Functional.EntityFramework` references `Microsoft.EntityFrameworkCore` 11.x.
+- `DarkPeak.Functional.HealthChecks` references `Microsoft.Extensions.Diagnostics.HealthChecks` 11.x.
+- `DarkPeak.Functional.Redis` references `StackExchange.Redis` 3.x (1.16.4 was built against 2.x). Check the StackExchange.Redis 3.0 release notes if your application uses the Redis client directly.
+- `DarkPeak.Functional.Mediator` no longer references `Microsoft.Extensions.DependencyInjection.Abstractions` as a package, because .NET 11 ships it in the shared framework.

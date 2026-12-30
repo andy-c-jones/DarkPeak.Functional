@@ -83,6 +83,19 @@ var message = result.Match(
     failure: error => $"Failed: {error.Message}");
 ```
 
+`Result` is a C# 15 `closed record`, so a switch expression over `Success` and `Failure` is exhaustive without a discard arm, and can match specific error types:
+
+```csharp
+var message = result switch
+{
+    Success<User, Error>(var user) => $"Created user {user.Name}",
+    Failure<User, Error>(NotFoundError) => "No such user",
+    Failure<User, Error>(var error) => $"Failed: {error.Message}",
+};
+```
+
+`Error` stays open, so you can derive your own error records and match on them in the same way.
+
 ## Extracting Values
 
 ```csharp

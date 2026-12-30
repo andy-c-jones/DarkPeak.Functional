@@ -1,14 +1,17 @@
 # DarkPeak.Functional
 
-A functional programming library for .NET providing monadic types and railway-oriented programming patterns.
+A functional programming library for .NET 11 providing monadic types and railway-oriented programming patterns.
+
+> **Upgrading from 1.x?** Version 2.0 requires .NET 11, closes the `Option`, `Result`, `Validation` and `Either` hierarchies, and replaces `OneOf` with C# 15 unions. See [Migrating to 2.0](articles/migrating-to-2.0.md).
 
 ## Core Types
 
 - **[Option&lt;T&gt;](articles/option.md)** — Eliminates null reference exceptions with explicit presence/absence
 - **[Result&lt;T, TError&gt;](articles/result.md)** — Railway-oriented error handling without exceptions
 - **[Either&lt;TLeft, TRight&gt;](articles/either.md)** — Symmetric dual-value type for branching logic
-- **[OneOf&lt;T1, ..., Tn&gt;](articles/oneof.md)** — Discriminated unions with 2-8 explicitly typed cases
 - **[Validation&lt;T, TError&gt;](articles/validation.md)** — Accumulates multiple errors instead of short-circuiting
+
+Each type is a C# 15 `closed record`, so a switch expression over its cases is exhaustive without a discard arm.
 
 ## Resilience & Caching
 
@@ -39,12 +42,12 @@ var greeting = name.Map(n => $"Hello, {n}!");
 Result<int, ValidationError> parsed = Result.Success<int, ValidationError>(42);
 var doubled = parsed.Map(x => x * 2);
 
-// OneOf — multiple valid shapes
-OneOf<string, int, bool> response = true;
-var description = response.Match(
-    text => text,
-    number => number.ToString(),
-    flag => flag ? "enabled" : "disabled");
+// Exhaustive switch — the closed hierarchy needs no discard arm
+var description = doubled switch
+{
+    Success<int, ValidationError>(var value) => $"Doubled: {value}",
+    Failure<int, ValidationError>(var error) => $"Error: {error.Message}",
+};
 
 // Fluent chaining
 var result = await Option.Some("42")
@@ -65,7 +68,7 @@ dotnet add package DarkPeak.Functional
 ## Learn More
 
 - [Getting Started](articles/getting-started.md) — Installation, concepts, and first steps
-- [OneOf](articles/oneof.md) — Discriminated unions with 2-8 cases and `Either` interop
+- [Migrating to 2.0](articles/migrating-to-2.0.md) — .NET 11, closed hierarchies, and replacing `OneOf` with C# unions
 - [Orchestration](articles/orchestration.md) — Combining Validation and Result pipelines in real-world scenarios
 - [Example: Blazor Form](articles/example-blazor-form.md) — Using Validation in a Blazor component with inline field errors
 - [API Reference](api/index.md) — Full API documentation generated from source

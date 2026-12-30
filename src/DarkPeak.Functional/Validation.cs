@@ -7,7 +7,7 @@ namespace DarkPeak.Functional;
 /// </summary>
 /// <typeparam name="T">The type of the validated value.</typeparam>
 /// <typeparam name="TError">The type of the error, must inherit from Error.</typeparam>
-public abstract record Validation<T, TError> where TError : Error
+public closed record Validation<T, TError> where TError : Error
 {
     /// <summary>
     /// Gets a value indicating whether the validation succeeded.
