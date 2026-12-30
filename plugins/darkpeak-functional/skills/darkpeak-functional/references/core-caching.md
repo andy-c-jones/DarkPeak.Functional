@@ -6,11 +6,11 @@ Included in the core package: `DarkPeak.Functional` (namespace `DarkPeak.Functio
 
 | Need | API | Notes |
 |---|---|---|
-| Cache a zero-argument value | `Memoize.Func(Func<TResult>)` | Computed once, lazily. A throwing function caches its exception and keeps throwing. |
-| Cache a one-argument function | `Memoize.Func<T, TResult>(func)` or `(func, options => ...)` | `T : notnull`. No options: unbounded, never expires, and the factory may run twice under a race. With options: lock-protected LRU/TTL cache; the sync factory runs under that lock, so keep it fast. |
+| Cache a zero-argument value | `Memoize.Func(Func<TResult>)` | Calls share a lazy attempt. A throw allows a retry; the first successful value is kept. |
+| Cache a one-argument function | `Memoize.Func<T, TResult>(func)` or `(func, options => ...)` | `T : notnull`. Concurrent calls share one load per key. Without options the cache is unbounded and never expires. |
 | Cache a two-argument function | `Memoize.Func<T1, T2, TResult>(func)` or `(func, options => ...)` | The key is the tuple `(T1, T2)`. |
 | Cache an async function | `Memoize.FuncAsync<T, TResult>(func)` or `(func, options => ...)` | Concurrent callers of one key share one computation, with or without a provider, and a caller that joins it counts as a `MemoryHit`. There is no two-argument async overload (use a tuple or record key). |
-| Cache only successes | `MemoizeResult.FuncAsync<TKey, TValue, TError>(func, configure)` and `MemoizeResult.Func<TKey, TValue, TError>(func, configure)` | `func` takes one key and returns `Result<TValue, TError>`. Only `Success` is cached; a `Failure` is returned uncached and the next call recomputes. Concurrent async callers of one key share one call, and its `Failure`. `configure` is optional. |
+| Cache only successes | `MemoizeResult.FuncAsync<TKey, TValue, TError>(func, configure)` and `MemoizeResult.Func<TKey, TValue, TError>(func, configure)` | `func` takes one key and returns `Result<TValue, TError>`. Only `Success` is cached. Concurrent callers share a `Failure` and the next call recomputes. `configure` is optional. |
 | Expire entries | `options.WithExpiration(TimeSpan)` | Default: never expires. |
 | Bound the size | `options.WithMaxSize(int)` | Must be at least 1; evicts the least recently used entry. |
 | Plug in a store | `options.WithCacheProvider<TKey, TValue>(ICacheProvider<TKey, TValue>)` | `ICacheProvider` has `Get`, `GetAsync`, `Set(key, value, TimeSpan? expiration)`, `SetAsync`, `Remove`, `RemoveAsync`. A miss is `Option.None`. |
@@ -89,14 +89,14 @@ Included in the core package: `DarkPeak.Functional` (namespace `DarkPeak.Functio
 
 ## Gotchas
 
-- Only `MemoizeResult` skips failures. `Memoize.FuncAsync` over a `Result`-returning function caches the `Failure` too. Without a provider a faulted `Task` stays cached; with a provider an exception reaches the callers waiting for it and is not cached.
+- `Memoize` caches a returned `Failure` like any other value. Only `MemoizeResult` skips it. Neither caches thrown exceptions or cancellation: current waiters share the outcome (including the cancellation token), and the next call retries. Pending work does not consume an LRU slot or start the TTL.
 - The cache lives as long as the returned delegate: create it once (field, singleton, DI), never per call.
 - With no `configure`, the cache is unbounded and never expires. Set `WithExpiration` and `WithMaxSize` for any growing key space or changing data.
 - `MemoizeResult` has one key parameter and no `CancellationToken`: the memoized function receives only the key. Use a record or tuple key for several arguments.
 - Provider type arguments must match exactly: `TKey` is the function key (a `(T1, T2)` tuple for two arguments) and `TValue` is the function result, or the success value for `MemoizeResult` (not the `Result`). A mismatched provider is silently ignored, and without `WithMaxSize` or `WithExpiration` nothing is cached at all.
-- A provider alone (no `WithMaxSize` or `WithExpiration`) has no in-memory layer: every call goes to the provider. With either option an in-memory layer sits in front and the expiration is passed to the provider as its TTL.
+- A provider alone (no `WithMaxSize` or `WithExpiration`) has no in-memory layer: each new load goes to the provider. With either option an in-memory layer sits in front and the expiration is passed to the provider as its TTL.
 - Cache events and logs need the `configure` callback: the overloads without `configure` have no options, so there is nothing to attach `OnCacheEvent` or `WithLogging` to. Those overloads still emit `cache.requests` (unnamed, so no `cache.name` tag). The zero-argument `Memoize.Func` is a lazy singleton, not a lookup cache, and emits nothing.
 - `Eviction` is raised when a size limit drops an entry and `Expiration` when a stale entry is found; the metric tag `darkpeak.functional.cache.eviction.reason` is `size` or `expired` for the same two cases.
-- The synchronous factory still runs under the cache lock; only the `OnCacheEvent` handlers run outside it.
+- The function and provider run outside the cache lock and must support concurrent calls for different keys. A caller joining a load counts as a `MemoryHit`, even for a provider-only cache. Loads are shared per memoized delegate, not across processes.
 
 API index: `Memoize`, `MemoizeResult`, `MemoizeOptions`, `ICacheProvider`, `CacheEvent`, `CacheEventKind`, `Func`, `FuncAsync`, `WithExpiration`, `WithMaxSize`, `WithCacheProvider`, `WithName`, `OnCacheEvent`, `Get`, `GetAsync`, `Set`, `SetAsync`, `Remove`, `RemoveAsync`
