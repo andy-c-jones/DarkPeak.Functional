@@ -594,7 +594,7 @@ public sealed class LocalObjectStore : IObjectStore
             }
 
             var failed = StorageErrors.Other(ProviderName, "Publishing the object failed.", IoErrorCode, null, isTransient: false);
-            return ParentVanished(destination) ? (Outcome.Retry, failed) : (Outcome.Failed, failed);
+            return PublishMayHaveRaced(destination) ? (Outcome.Retry, failed) : (Outcome.Failed, failed);
         }
     }
 
@@ -652,12 +652,16 @@ public sealed class LocalObjectStore : IObjectStore
         }
 
         var mapped = MapIo(exception, key) ?? throw new InvalidOperationException("Unexpected failure while publishing.", exception);
-        return exception is IOException && ParentVanished(destination) ? (Outcome.Retry, mapped) : (Outcome.Failed, mapped);
+        return exception is IOException && PublishMayHaveRaced(destination) ? (Outcome.Retry, mapped) : (Outcome.Failed, mapped);
     }
 
-    // The directory the object is published into was pruned by a concurrent delete after it was created.
-    private static bool ParentVanished(string destination) =>
-        !Directory.Exists(Path.GetDirectoryName(destination));
+    // A rename or link that races a concurrent delete pruning the destination's directory fails with an error that
+    // names no cause: ENOENT as a FileNotFoundException on Linux, but a bare IOException (EINVAL) on macOS. By the
+    // time it is classified another writer may have created the directory again, so the directory cannot tell a race
+    // from a real failure on Unix; there a plain IOException is retried (bounded) and the original error is reported
+    // when the retries run out. Windows reports a missing directory precisely, so it retries only when it is missing.
+    private static bool PublishMayHaveRaced(string destination) =>
+        !OperatingSystem.IsWindows() || !Directory.Exists(Path.GetDirectoryName(destination));
 
     private (Outcome Outcome, Error? Error) EnsureParents(StorageKey key, string destination)
     {
@@ -1110,7 +1114,7 @@ public sealed class LocalObjectStore : IObjectStore
             UnauthorizedAccessException => StorageErrors.Forbidden("The file system denied access to the object.", key.Value),
             IOException io when IsSharing(io) => StorageErrors.Other(
                 ProviderName, "The object is in use by another process.", SharingViolationCode, null, isTransient: true),
-            IOException => StorageErrors.Other(ProviderName, "The file system reported an error. DIAG " + exception, IoErrorCode, null, isTransient: false),
+            IOException => StorageErrors.Other(ProviderName, "The file system reported an error.", IoErrorCode, null, isTransient: false),
             _ => null,
         };
 
