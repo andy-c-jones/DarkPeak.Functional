@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using Amazon.Runtime;
 using Amazon.SQS;
+using Amazon.SQS.Model;
 using DarkPeak.Functional.Messaging.Contracts;
 using DotNet.Testcontainers.Builders;
 using DotNet.Testcontainers.Containers;
@@ -32,7 +33,17 @@ public sealed class SqsTransportShould(ElasticMqFixture elasticMq) : TransportCo
                 new BasicAWSCredentials("darkpeak", "darkpeak"),
                 new AmazonSQSConfig { ServiceURL = serviceUrl, AuthenticationRegion = "us-east-1" });
 
-            var options = new SqsOptions { ReceiveWait = TimeSpan.FromSeconds(2), ReplyPollWait = TimeSpan.FromSeconds(2) };
+            // The endpoint may be shared with other work, so this run touches only what it created: its reply queues carry a prefix of its own and
+            // the sweep of abandoned reply queues, which lists and may delete queues by prefix and tag, is off. Everything else the run deletes
+            // by its exact name.
+            var options = new SqsOptions
+            {
+                ReceiveWait = TimeSpan.FromSeconds(2),
+                ReplyPollWait = TimeSpan.FromSeconds(2),
+                ReplyQueuePrefix = $"dp-r{Guid.NewGuid():N}-"[..20],
+                SweepReplyQueues = false,
+            };
+
             _transport = new SqsTransport(_client, options);
             _topology = new SqsQueues(_client, options, TimeProvider.System, NullLogger.Instance);
         }
@@ -81,16 +92,26 @@ public sealed class SqsTransportShould(ElasticMqFixture elasticMq) : TransportCo
             return name;
         }
 
-        private async Task DeleteAsync(string name)
+        private Task DeleteAsync(string name) => QueueCleanup.DeleteAsync(_client, name);
+    }
+}
+
+/// <summary>Deletes the queues a test run created, by their exact names, and nothing else.</summary>
+internal static class QueueCleanup
+{
+    /// <summary>Deletes one queue. A queue that is already gone is what the cleanup wants; any other failure is a real problem and is not hidden.</summary>
+    /// <param name="client">The client.</param>
+    /// <param name="name">The exact queue name.</param>
+    /// <returns>A task that completes once the queue is gone.</returns>
+    public static async Task DeleteAsync(IAmazonSQS client, string name)
+    {
+        try
         {
-            try
-            {
-                var url = await _client.GetQueueUrlAsync(name);
-                await _client.DeleteQueueAsync(url.QueueUrl);
-            }
-            catch (AmazonSQSException)
-            {
-            }
+            var url = await client.GetQueueUrlAsync(new GetQueueUrlRequest { QueueName = name });
+            await client.DeleteQueueAsync(new DeleteQueueRequest { QueueUrl = url.QueueUrl });
+        }
+        catch (Exception exception) when (SqsErrors.IsQueueMissing(exception))
+        {
         }
     }
 }
@@ -104,11 +125,26 @@ public sealed class ElasticMqFixture : IAsyncInitializer, IAsyncDisposable
     /// <summary>Gets the URL of the SQS endpoint.</summary>
     public string ServiceUrl { get; private set; } = string.Empty;
 
+    /// <summary>
+    /// Refuses an endpoint that is Amazon SQS itself. The contract suite creates and deletes queues, so it belongs on a local, disposable
+    /// SQS-compatible broker (ElasticMQ, LocalStack) and never on a real account, which the fixture's placeholder credentials could not reach anyway.
+    /// </summary>
+    /// <param name="url">The endpoint URL.</param>
+    public static void EnsureNotAws(string url)
+    {
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https"))
+            throw new InvalidOperationException("DARKPEAK_SQS_ENDPOINT must be the http or https URL of a local SQS-compatible broker.");
+
+        if (uri.Host.EndsWith(".amazonaws.com", StringComparison.OrdinalIgnoreCase) || uri.Host.EndsWith(".amazonaws.com.cn", StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("DARKPEAK_SQS_ENDPOINT points at Amazon SQS. The contract suite creates and deletes queues: use a local ElasticMQ or LocalStack.");
+    }
+
     /// <inheritdoc />
     public async Task InitializeAsync()
     {
         if (Environment.GetEnvironmentVariable("DARKPEAK_SQS_ENDPOINT") is { Length: > 0 } endpoint)
         {
+            EnsureNotAws(endpoint);
             ServiceUrl = endpoint;
             return;
         }
