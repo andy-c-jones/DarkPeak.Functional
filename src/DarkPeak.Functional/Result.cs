@@ -1,21 +1,35 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using DarkPeak.Functional.Json;
+
 namespace DarkPeak.Functional;
 
 /// <summary>
 /// Represents the result of an operation that can either succeed with a value or fail with an error.
 /// Provides a type-safe alternative to throwing exceptions for known error conditions.
 /// </summary>
+/// <remarks>
+/// Serializes to JSON as <c>{"$type":"success","value":...}</c> or <c>{"$type":"failure","error":{...}}</c>
+/// without any registration. Serialize through <see cref="Result{T, TError}"/> (or <see cref="object"/>) rather
+/// than the case type, so the <c>$type</c> discriminator is written.
+/// </remarks>
 /// <typeparam name="T">The type of the success value.</typeparam>
 /// <typeparam name="TError">The type of the error, must inherit from Error.</typeparam>
+[JsonPolymorphic(TypeClassifier = typeof(CaseTypeClassifier))]
+[JsonDerivedType(typeof(Success<,>), "success")]
+[JsonDerivedType(typeof(Failure<,>), "failure")]
 public closed record Result<T, TError> where TError : Error
 {
     /// <summary>
     /// Gets a value indicating whether the result is a success.
     /// </summary>
+    [JsonIgnore]
     public abstract bool IsSuccess { get; }
 
     /// <summary>
     /// Gets a value indicating whether the result is a failure.
     /// </summary>
+    [JsonIgnore]
     public bool IsFailure => !IsSuccess;
 
     /// <summary>
@@ -160,9 +174,12 @@ public closed record Result<T, TError> where TError : Error
 /// </summary>
 /// <typeparam name="T">The type of the value.</typeparam>
 /// <typeparam name="TError">The error type.</typeparam>
-public sealed record Success<T, TError>(T Value) : Result<T, TError> where TError : Error
+public sealed record Success<T, TError>(
+    [property: JsonRequired, JsonIgnore(Condition = JsonIgnoreCondition.Never)] T Value)
+    : Result<T, TError> where TError : Error
 {
     /// <inheritdoc />
+    [JsonIgnore]
     public override bool IsSuccess => true;
 
     /// <inheritdoc />
@@ -224,10 +241,18 @@ public sealed record Success<T, TError>(T Value) : Result<T, TError> where TErro
 /// </summary>
 /// <typeparam name="T">The type parameter.</typeparam>
 /// <typeparam name="TError">The error type.</typeparam>
-public sealed record Failure<T, TError>(TError Error) : Result<T, TError> where TError : Error
+public sealed record Failure<T, TError>([property: JsonRequired] TError Error)
+    : Result<T, TError>, IJsonOnDeserialized where TError : Error
 {
     /// <inheritdoc />
+    [JsonIgnore]
     public override bool IsSuccess => false;
+
+    void IJsonOnDeserialized.OnDeserialized()
+    {
+        if (Error is null)
+            throw new JsonException("The JSON object for a failure must specify a non-null error.");
+    }
 
     /// <inheritdoc />
     public override TResult Match<TResult>(Func<T, TResult> success, Func<TError, TResult> failure) =>

@@ -1,4 +1,6 @@
 using System.Collections;
+using System.Text.Json.Serialization;
+using DarkPeak.Functional.Json;
 
 namespace DarkPeak.Functional;
 
@@ -6,7 +8,14 @@ namespace DarkPeak.Functional;
 /// Represents an optional value that may or may not be present.
 /// Provides a type-safe alternative to null references.
 /// </summary>
+/// <remarks>
+/// Serializes to JSON as <c>{"$type":"some","value":...}</c> or <c>{"$type":"none"}</c> through
+/// <see cref="OptionJsonConverter{T}"/>, without any registration. Use <see cref="CompactOptionJsonConverter{T}"/>
+/// to write a bare value or <c>null</c> instead. With a source-generated <see cref="JsonSerializerContext"/>,
+/// also list <typeparamref name="T"/> in the context.
+/// </remarks>
 /// <typeparam name="T">The type of the optional value.</typeparam>
+[JsonConverter(typeof(OptionJsonConverter<>))]
 public closed record Option<T> : IEnumerable<T>
 {
     /// <summary>
@@ -169,6 +178,7 @@ public closed record Option<T> : IEnumerable<T>
 /// Represents an option with a value.
 /// </summary>
 /// <typeparam name="T">The type of the value.</typeparam>
+[JsonConverter(typeof(SomeJsonConverter<>))]
 public sealed record Some<T>(T Value) : Option<T>
 {
     /// <inheritdoc />
@@ -238,6 +248,7 @@ public sealed record Some<T>(T Value) : Option<T>
 /// Represents an empty option with no value.
 /// </summary>
 /// <typeparam name="T">The type parameter.</typeparam>
+[JsonConverter(typeof(NoneJsonConverter<>))]
 public sealed record None<T> : Option<T>
 {
     /// <inheritdoc />

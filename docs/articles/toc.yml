@@ -20,6 +20,8 @@
   href: async-enumerable.md
 - name: Join
   href: join.md
+- name: JSON Serialization
+  href: json-serialization.md
 - name: Retry
   href: retry.md
 - name: Timeout
