@@ -18,6 +18,7 @@ DarkPeak.Functional 2.0 is a breaking release for .NET 11 and C# 15. C# 15 can n
 | `TimeoutPolicy`, `CircuitBreakerPolicy`, `BulkheadPolicy`, `ResiliencePolicy` builder methods | Generic over `TError`, cast their own errors at run time | `Result<T, Error>` only: a narrower error is a compile error, so widen it with `MapError` |
 | `TimeoutError` in `ToIResult` and `ToProblemDetails` | 500 Internal Server Error | 504 Gateway Timeout |
 | `HttpClientExtensions` without `JsonSerializerOptions` | `JsonSerializerOptions.Default` for reads and for `PostResultAsync` / `PutResultAsync` bodies (case-sensitive, PascalCase) | `JsonSerializerOptions.Web` everywhere (case-insensitive reads, camelCase bodies) |
+| Dapper query, execute and transaction methods | No `CancellationToken` | Optional `cancellationToken` last parameter; caller cancellation throws `OperationCanceledException` instead of returning a `DatabaseError` |
 | `Memoize.FuncAsync` with a cache provider, `MemoizeResult.FuncAsync` | Concurrent misses could each run the function; `MemoizeResult` called the provider's synchronous `Get` and `Set` | One computation per key at a time, shared by concurrent callers; `GetAsync` and `SetAsync` |
 | `Join` on `Task<Result<T, TError>>` | Waited for every task, then returned the first failure in argument order | Returns the first failure, or throws the first exception, as soon as it happens; the other tasks keep running |
 
@@ -455,6 +456,23 @@ await httpClient.PostResultAsync<Item>("/api/items", new Item(7, "Widget"));
 ```
 
 If you already pass options, nothing changes. If you call an API that requires PascalCase request bodies, pass `JsonSerializerOptions.Default` (or your own options) to the call.
+
+## Dapper
+
+### Every method takes a `CancellationToken`
+
+`QueryResultAsync`, `QuerySingleResultAsync`, `QuerySingleOrDefaultResultAsync`, `QueryFirstResultAsync`, `QueryFirstOrDefaultResultAsync`, `ExecuteResultAsync` and `ExecuteScalarResultAsync` take an optional `cancellationToken` as their last parameter and pass it to Dapper in a `CommandDefinition`. Both `ExecuteInTransactionAsync` overloads take one after `isolationLevel`, and use it to open the connection, begin the transaction and check before the commit. In 1.x a database call could not be cancelled: when a client went away, its query kept running until it finished or timed out.
+
+The parameter is optional and last, so existing calls compile and behave as before. Pass the token by name:
+
+```csharp
+var orders = await connection.QueryResultAsync<Order>(
+    "SELECT * FROM orders WHERE status = @Status",
+    new { Status = "pending" },
+    cancellationToken: cancellationToken);
+```
+
+Caller cancellation throws `OperationCanceledException` instead of returning a `DatabaseError`, as it does for the bulkhead, the rate limiter and the Mediator exception handler in 2.0. Cancelling is not a database failure, so code that retries, logs or maps `DatabaseError` should not see it. An `OperationCanceledException` thrown while the token is not cancelled is still returned as a `DatabaseError`, as in 1.x. In a transaction, cancellation rolls the transaction back before the exception propagates, including when the token is cancelled by the time the delegate succeeds. See [Dapper](dapper.md#cancellation).
 
 ## Joining Tasks
 

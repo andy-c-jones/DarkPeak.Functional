@@ -14,7 +14,9 @@ namespace DarkPeak.Functional.Dapper;
 /// beginning a transaction, executing the provided delegate, and committing or rolling back
 /// based on the result. If the delegate returns a <see cref="Failure{T, TError}"/>, the
 /// transaction is rolled back and the failure is propagated. If an exception is thrown,
-/// the transaction is rolled back and the exception is mapped to a typed <see cref="Error"/>.
+/// the transaction is rolled back and the exception is mapped to a typed <see cref="Error"/>,
+/// except for the caller's own cancellation, which rolls back and propagates as
+/// <see cref="OperationCanceledException"/>.
 /// </para>
 /// </remarks>
 /// <example>
@@ -51,6 +53,10 @@ public static class DbConnectionTransactionExtensions
     /// <param name="isolationLevel">
     /// The isolation level for the transaction. Defaults to <see cref="IsolationLevel.ReadCommitted"/>.
     /// </param>
+    /// <param name="cancellationToken">
+    /// A token to cancel opening the connection, beginning the transaction and committing it. Pass it to the
+    /// calls inside <paramref name="operation"/> too.
+    /// </param>
     /// <returns>
     /// A <see cref="Result{T, TError}"/> containing the delegate's result on success
     /// (transaction committed), or a typed <see cref="Error"/> on failure (transaction rolled back).
@@ -59,6 +65,15 @@ public static class DbConnectionTransactionExtensions
     /// <para>
     /// The connection is opened automatically if it is not already open. The caller retains
     /// ownership of the connection and is responsible for disposing it.
+    /// </para>
+    /// <para>
+    /// Cancellation is not a database failure. If <paramref name="cancellationToken"/> is cancelled before the
+    /// transaction begins, nothing runs and <see cref="OperationCanceledException"/> is thrown. If it is cancelled
+    /// later, the transaction is rolled back and the <see cref="OperationCanceledException"/> is rethrown: that
+    /// covers an <see cref="OperationCanceledException"/> thrown by <paramref name="operation"/> while the token is
+    /// cancelled, and a token cancelled by the time <paramref name="operation"/> succeeds. The token is checked
+    /// before the commit, not during it, so a commit that has started is never abandoned half way, and the
+    /// rollback always runs to completion.
     /// </para>
     /// </remarks>
     /// <example>
@@ -80,12 +95,13 @@ public static class DbConnectionTransactionExtensions
     public static async Task<Result<T, Error>> ExecuteInTransactionAsync<T>(
         this DbConnection connection,
         Func<DbConnection, DbTransaction, Task<Result<T, Error>>> operation,
-        IsolationLevel isolationLevel = IsolationLevel.ReadCommitted)
+        IsolationLevel isolationLevel = IsolationLevel.ReadCommitted,
+        CancellationToken cancellationToken = default)
     {
         if (connection.State != ConnectionState.Open)
-            await connection.OpenAsync();
+            await connection.OpenAsync(cancellationToken);
 
-        await using var transaction = await connection.BeginTransactionAsync(isolationLevel);
+        await using var transaction = await connection.BeginTransactionAsync(isolationLevel, cancellationToken);
 
         try
         {
@@ -94,18 +110,24 @@ public static class DbConnectionTransactionExtensions
             return await result.MatchAsync<Result<T, Error>>(
                 success: async value =>
                 {
-                    await transaction.CommitAsync();
+                    cancellationToken.ThrowIfCancellationRequested();
+                    await transaction.CommitAsync(CancellationToken.None);
                     return Result.Success<T, Error>(value);
                 },
                 failure: async error =>
                 {
-                    await transaction.RollbackAsync();
+                    await transaction.RollbackAsync(CancellationToken.None);
                     return Result.Failure<T, Error>(error);
                 });
         }
+        catch (Exception ex) when (DatabaseExceptionMapper.IsCallerCancellation(ex, cancellationToken))
+        {
+            await transaction.RollbackAsync(CancellationToken.None);
+            throw;
+        }
         catch (Exception ex)
         {
-            await transaction.RollbackAsync();
+            await transaction.RollbackAsync(CancellationToken.None);
             return Result.Failure<T, Error>(DatabaseExceptionMapper.Map(ex));
         }
     }
@@ -122,6 +144,10 @@ public static class DbConnectionTransactionExtensions
     /// </param>
     /// <param name="isolationLevel">
     /// The isolation level for the transaction. Defaults to <see cref="IsolationLevel.ReadCommitted"/>.
+    /// </param>
+    /// <param name="cancellationToken">
+    /// A token to cancel the transaction, with the same behaviour as
+    /// <see cref="ExecuteInTransactionAsync{T}(DbConnection, Func{DbConnection, DbTransaction, Task{Result{T, Error}}}, IsolationLevel, CancellationToken)"/>.
     /// </param>
     /// <returns>
     /// A <see cref="Result{T, TError}"/> containing <see cref="Unit"/> on success
@@ -144,8 +170,9 @@ public static class DbConnectionTransactionExtensions
     public static Task<Result<Unit, Error>> ExecuteInTransactionAsync(
         this DbConnection connection,
         Func<DbConnection, DbTransaction, Task<Result<Unit, Error>>> operation,
-        IsolationLevel isolationLevel = IsolationLevel.ReadCommitted)
+        IsolationLevel isolationLevel = IsolationLevel.ReadCommitted,
+        CancellationToken cancellationToken = default)
     {
-        return connection.ExecuteInTransactionAsync<Unit>(operation, isolationLevel);
+        return connection.ExecuteInTransactionAsync<Unit>(operation, isolationLevel, cancellationToken);
     }
 }

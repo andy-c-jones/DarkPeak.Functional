@@ -122,12 +122,14 @@ All packages are versioned together and released simultaneously via the manual R
   - `QueryFirstOrDefaultResultAsync<T>()` — Query the first row or none, returns `Result<Option<T>, Error>`
   - `ExecuteResultAsync()` — Execute a command, returns `Result<int, Error>` (rows affected)
   - `ExecuteScalarResultAsync<T>()` — Execute scalar query
+  - Every method takes an optional `CancellationToken` last and passes it to Dapper in a `CommandDefinition`. An `OperationCanceledException` thrown while the token is cancelled propagates (the same rule as Mediator and the bulkhead); every other exception, including an `OperationCanceledException` with an uncancelled token, becomes a `DatabaseError`.
 - **`DbConnectionTransactionExtensions`** — Functional transaction support:
-  - `ExecuteInTransactionAsync<T>()` — Executes a delegate within a transaction; commits on `Success`, rolls back on `Failure` or exception. Accepts `IsolationLevel` (defaults to `ReadCommitted`). Auto-opens the connection if closed.
+  - `ExecuteInTransactionAsync<T>()` — Executes a delegate within a transaction; commits on `Success`, rolls back on `Failure` or exception. Accepts `IsolationLevel` (defaults to `ReadCommitted`) and a `CancellationToken`, used to open the connection, begin the transaction and check before the commit (the commit and the rollback themselves run with `CancellationToken.None`). Caller cancellation rolls back and rethrows. Auto-opens the connection if closed.
   - `ExecuteInTransactionAsync()` — Unit-returning overload for side-effecting operations.
 - **`DatabaseError`** — Sealed record extending `Error` with `SqlState` and `ErrorNumber` properties for provider-agnostic database error info.
 - **`DatabaseExceptionMapper`** — Internal helper mapping `DbException` → `DatabaseError` (preserving `SqlState`/`ErrorCode`), `TimeoutException` → `DatabaseError` with code `"TIMEOUT"`.
 - **`DapperJsonSerializerOptionsExtensions.AddDapperErrorTypes()`** — Registers `DatabaseError` (`database`) for JSON.
+- **Tests** — The Postgres-backed classes need Docker. `DbConnectionCancellationShould` uses in-memory `Microsoft.Data.Sqlite`, so it runs anywhere: `dotnet test --project tests/DarkPeak.Functional.Dapper.Tests -- --treenode-filter "/*/*/DbConnectionCancellationShould/*"`.
 
 ### Entity Framework Core Extensions (DarkPeak.Functional.EntityFramework)
 

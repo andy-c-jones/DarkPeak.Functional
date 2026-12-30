@@ -22,6 +22,13 @@ namespace DarkPeak.Functional.Dapper;
 /// classification (e.g. distinguishing constraint violations from deadlocks) can inspect
 /// these properties in their application code where the database vendor is known.
 /// </para>
+/// <para>
+/// Every method takes an optional <see cref="CancellationToken"/>, passed to Dapper through a
+/// <see cref="CommandDefinition"/>. Cancelling it is not a database failure: an
+/// <see cref="OperationCanceledException"/> thrown while the token is cancelled propagates to the caller.
+/// Any other exception, including one a provider raises because of the cancellation, is still returned as a
+/// <see cref="DatabaseError"/>.
+/// </para>
 /// </remarks>
 /// <example>
 /// <code>
@@ -52,6 +59,10 @@ public static class DbConnectionExtensions
     /// <param name="transaction">Optional transaction to associate with the command.</param>
     /// <param name="commandTimeout">Optional command timeout in seconds.</param>
     /// <param name="commandType">Optional command type (text, stored procedure, etc.).</param>
+    /// <param name="cancellationToken">
+    /// A token to cancel the command. If it is cancelled, the call throws <see cref="OperationCanceledException"/>
+    /// instead of returning a failure.
+    /// </param>
     /// <returns>
     /// A <see cref="Result{T, TError}"/> containing the query results on success,
     /// or a typed <see cref="Error"/> describing what went wrong.
@@ -73,14 +84,15 @@ public static class DbConnectionExtensions
         object? param = null,
         DbTransaction? transaction = null,
         int? commandTimeout = null,
-        CommandType? commandType = null)
+        CommandType? commandType = null,
+        CancellationToken cancellationToken = default)
     {
         try
         {
-            var results = await connection.QueryAsync<T>(sql, param, transaction, commandTimeout, commandType);
+            var results = await connection.QueryAsync<T>(Command(sql, param, transaction, commandTimeout, commandType, cancellationToken));
             return Result.Success<IEnumerable<T>, Error>(results);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!DatabaseExceptionMapper.IsCallerCancellation(ex, cancellationToken))
         {
             return Result.Failure<IEnumerable<T>, Error>(DatabaseExceptionMapper.Map(ex));
         }
@@ -97,6 +109,10 @@ public static class DbConnectionExtensions
     /// <param name="transaction">Optional transaction to associate with the command.</param>
     /// <param name="commandTimeout">Optional command timeout in seconds.</param>
     /// <param name="commandType">Optional command type.</param>
+    /// <param name="cancellationToken">
+    /// A token to cancel the command. If it is cancelled, the call throws <see cref="OperationCanceledException"/>
+    /// instead of returning a failure.
+    /// </param>
     /// <returns>
     /// A <see cref="Result{T, TError}"/> containing the single result on success,
     /// or a typed <see cref="Error"/> if the query fails, returns no rows, or returns multiple rows.
@@ -114,11 +130,12 @@ public static class DbConnectionExtensions
         object? param = null,
         DbTransaction? transaction = null,
         int? commandTimeout = null,
-        CommandType? commandType = null)
+        CommandType? commandType = null,
+        CancellationToken cancellationToken = default)
     {
         try
         {
-            var result = await connection.QuerySingleAsync<T>(sql, param, transaction, commandTimeout, commandType);
+            var result = await connection.QuerySingleAsync<T>(Command(sql, param, transaction, commandTimeout, commandType, cancellationToken));
             return Result.Success<T, Error>(result);
         }
         catch (InvalidOperationException ex)
@@ -129,7 +146,7 @@ public static class DbConnectionExtensions
                 Code = "INVALID_RESULT_SET"
             });
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!DatabaseExceptionMapper.IsCallerCancellation(ex, cancellationToken))
         {
             return Result.Failure<T, Error>(DatabaseExceptionMapper.Map(ex));
         }
@@ -147,6 +164,10 @@ public static class DbConnectionExtensions
     /// <param name="transaction">Optional transaction to associate with the command.</param>
     /// <param name="commandTimeout">Optional command timeout in seconds.</param>
     /// <param name="commandType">Optional command type.</param>
+    /// <param name="cancellationToken">
+    /// A token to cancel the command. If it is cancelled, the call throws <see cref="OperationCanceledException"/>
+    /// instead of returning a failure.
+    /// </param>
     /// <returns>
     /// A <see cref="Result{T, TError}"/> containing <see cref="Option.Some{T}"/> with the row
     /// if found, <see cref="Option.None{T}"/> if not found, or a typed <see cref="Error"/> on failure.
@@ -171,11 +192,12 @@ public static class DbConnectionExtensions
         object? param = null,
         DbTransaction? transaction = null,
         int? commandTimeout = null,
-        CommandType? commandType = null)
+        CommandType? commandType = null,
+        CancellationToken cancellationToken = default)
     {
         try
         {
-            var result = await connection.QuerySingleOrDefaultAsync<T>(sql, param, transaction, commandTimeout, commandType);
+            var result = await connection.QuerySingleOrDefaultAsync<T>(Command(sql, param, transaction, commandTimeout, commandType, cancellationToken));
             var option = result is not null
                 ? Option.Some(result)
                 : Option.None<T>();
@@ -189,7 +211,7 @@ public static class DbConnectionExtensions
                 Code = "INVALID_RESULT_SET"
             });
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!DatabaseExceptionMapper.IsCallerCancellation(ex, cancellationToken))
         {
             return Result.Failure<Option<T>, Error>(DatabaseExceptionMapper.Map(ex));
         }
@@ -206,6 +228,10 @@ public static class DbConnectionExtensions
     /// <param name="transaction">Optional transaction to associate with the command.</param>
     /// <param name="commandTimeout">Optional command timeout in seconds.</param>
     /// <param name="commandType">Optional command type.</param>
+    /// <param name="cancellationToken">
+    /// A token to cancel the command. If it is cancelled, the call throws <see cref="OperationCanceledException"/>
+    /// instead of returning a failure.
+    /// </param>
     /// <returns>
     /// A <see cref="Result{T, TError}"/> containing the first row on success,
     /// or a typed <see cref="Error"/> if the query fails or returns no rows.
@@ -223,11 +249,12 @@ public static class DbConnectionExtensions
         object? param = null,
         DbTransaction? transaction = null,
         int? commandTimeout = null,
-        CommandType? commandType = null)
+        CommandType? commandType = null,
+        CancellationToken cancellationToken = default)
     {
         try
         {
-            var result = await connection.QueryFirstAsync<T>(sql, param, transaction, commandTimeout, commandType);
+            var result = await connection.QueryFirstAsync<T>(Command(sql, param, transaction, commandTimeout, commandType, cancellationToken));
             return Result.Success<T, Error>(result);
         }
         catch (InvalidOperationException ex)
@@ -238,7 +265,7 @@ public static class DbConnectionExtensions
                 Code = "EMPTY_RESULT_SET"
             });
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!DatabaseExceptionMapper.IsCallerCancellation(ex, cancellationToken))
         {
             return Result.Failure<T, Error>(DatabaseExceptionMapper.Map(ex));
         }
@@ -256,6 +283,10 @@ public static class DbConnectionExtensions
     /// <param name="transaction">Optional transaction to associate with the command.</param>
     /// <param name="commandTimeout">Optional command timeout in seconds.</param>
     /// <param name="commandType">Optional command type.</param>
+    /// <param name="cancellationToken">
+    /// A token to cancel the command. If it is cancelled, the call throws <see cref="OperationCanceledException"/>
+    /// instead of returning a failure.
+    /// </param>
     /// <returns>
     /// A <see cref="Result{T, TError}"/> containing <see cref="Option.Some{T}"/> with the first
     /// row if found, <see cref="Option.None{T}"/> if not found, or a typed <see cref="Error"/> on failure.
@@ -276,17 +307,18 @@ public static class DbConnectionExtensions
         object? param = null,
         DbTransaction? transaction = null,
         int? commandTimeout = null,
-        CommandType? commandType = null)
+        CommandType? commandType = null,
+        CancellationToken cancellationToken = default)
     {
         try
         {
-            var result = await connection.QueryFirstOrDefaultAsync<T>(sql, param, transaction, commandTimeout, commandType);
+            var result = await connection.QueryFirstOrDefaultAsync<T>(Command(sql, param, transaction, commandTimeout, commandType, cancellationToken));
             var option = result is not null
                 ? Option.Some(result)
                 : Option.None<T>();
             return Result.Success<Option<T>, Error>(option);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!DatabaseExceptionMapper.IsCallerCancellation(ex, cancellationToken))
         {
             return Result.Failure<Option<T>, Error>(DatabaseExceptionMapper.Map(ex));
         }
@@ -302,6 +334,10 @@ public static class DbConnectionExtensions
     /// <param name="transaction">Optional transaction to associate with the command.</param>
     /// <param name="commandTimeout">Optional command timeout in seconds.</param>
     /// <param name="commandType">Optional command type.</param>
+    /// <param name="cancellationToken">
+    /// A token to cancel the command. If it is cancelled, the call throws <see cref="OperationCanceledException"/>
+    /// instead of returning a failure.
+    /// </param>
     /// <returns>
     /// A <see cref="Result{T, TError}"/> containing the number of rows affected on success,
     /// or a typed <see cref="Error"/> describing what went wrong.
@@ -321,14 +357,15 @@ public static class DbConnectionExtensions
         object? param = null,
         DbTransaction? transaction = null,
         int? commandTimeout = null,
-        CommandType? commandType = null)
+        CommandType? commandType = null,
+        CancellationToken cancellationToken = default)
     {
         try
         {
-            var rowsAffected = await connection.ExecuteAsync(sql, param, transaction, commandTimeout, commandType);
+            var rowsAffected = await connection.ExecuteAsync(Command(sql, param, transaction, commandTimeout, commandType, cancellationToken));
             return Result.Success<int, Error>(rowsAffected);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!DatabaseExceptionMapper.IsCallerCancellation(ex, cancellationToken))
         {
             return Result.Failure<int, Error>(DatabaseExceptionMapper.Map(ex));
         }
@@ -345,6 +382,10 @@ public static class DbConnectionExtensions
     /// <param name="transaction">Optional transaction to associate with the command.</param>
     /// <param name="commandTimeout">Optional command timeout in seconds.</param>
     /// <param name="commandType">Optional command type.</param>
+    /// <param name="cancellationToken">
+    /// A token to cancel the command. If it is cancelled, the call throws <see cref="OperationCanceledException"/>
+    /// instead of returning a failure.
+    /// </param>
     /// <returns>
     /// A <see cref="Result{T, TError}"/> containing the scalar value on success,
     /// or a typed <see cref="Error"/> describing what went wrong.
@@ -364,16 +405,26 @@ public static class DbConnectionExtensions
         object? param = null,
         DbTransaction? transaction = null,
         int? commandTimeout = null,
-        CommandType? commandType = null)
+        CommandType? commandType = null,
+        CancellationToken cancellationToken = default)
     {
         try
         {
-            var result = await connection.ExecuteScalarAsync<T>(sql, param, transaction, commandTimeout, commandType);
+            var result = await connection.ExecuteScalarAsync<T>(Command(sql, param, transaction, commandTimeout, commandType, cancellationToken));
             return Result.Success<T, Error>(result!);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!DatabaseExceptionMapper.IsCallerCancellation(ex, cancellationToken))
         {
             return Result.Failure<T, Error>(DatabaseExceptionMapper.Map(ex));
         }
     }
+
+    private static CommandDefinition Command(
+        string sql,
+        object? param,
+        DbTransaction? transaction,
+        int? commandTimeout,
+        CommandType? commandType,
+        CancellationToken cancellationToken) =>
+        new(sql, param, transaction, commandTimeout, commandType, cancellationToken: cancellationToken);
 }
