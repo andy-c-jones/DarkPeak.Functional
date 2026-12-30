@@ -62,7 +62,7 @@ public sealed class UploadSourceShould
         });
 
         await Assert.That(source.LengthError!.Code).IsEqualTo(StorageErrors.ContentLengthMismatchCode);
-        await Assert.That(thrown.Message).IsEqualTo(source.LengthError.Message);
+        await Assert.That(thrown!.Message).IsEqualTo(source.LengthError.Message);
         // The chunk that contains the final declared byte is never handed over, so an SDK cannot commit it.
         await Assert.That(handedOut).IsLessThan(600);
     }
@@ -139,7 +139,7 @@ public sealed class StorageReadStreamShould
 
         var thrown = await Assert.ThrowsAsync<StorageStreamException>(async () => await ContractStreams.ReadAllAsync(stream));
 
-        await Assert.That(thrown.Error.IsTransient).IsTrue();
+        await Assert.That(thrown!.Error.IsTransient).IsTrue();
         await Assert.That(thrown.Error.Provider).IsEqualTo("test");
         await Assert.That(thrown.InnerException).IsSameReferenceAs(original);
     }

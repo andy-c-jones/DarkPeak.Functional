@@ -327,7 +327,7 @@ public sealed class WriteAsyncShould
                 own.Token.ThrowIfCancellationRequested();
             }));
 
-        await Assert.That(thrown.CancellationToken).IsEqualTo(own.Token);
+        await Assert.That(thrown!.CancellationToken).IsEqualTo(own.Token);
     }
 
     [Test]
