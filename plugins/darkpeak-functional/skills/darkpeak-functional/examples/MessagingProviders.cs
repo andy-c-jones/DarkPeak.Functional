@@ -1,0 +1,34 @@
+using Confluent.Kafka;
+using DarkPeak.Functional.Messaging;
+using DarkPeak.Functional.Messaging.Kafka;
+using DarkPeak.Functional.Messaging.RabbitMQ;
+using Examples.Messaging;
+using Microsoft.Extensions.DependencyInjection;
+using RabbitMQ.Client;
+
+namespace Examples.MessagingProviders;
+
+// The consumers, publishers and handlers are the same for every provider: only the Use... line changes.
+public static class ProviderRegistration
+{
+    // Start consumers before sending: the consumer declares its queue, and a send to a queue that does not exist yet
+    // fails with a PublishError (mandatory publishing), it is never dropped silently.
+    // With declareQueues: false, create the queues, the dead-letter queue and the retry queues yourself (see the providers reference).
+    public static IServiceCollection AddRabbitMqMessaging(this IServiceCollection services, Uri broker) =>
+        services.AddDarkPeakMessaging(messaging => messaging
+            .UseRabbitMQ(new ConnectionFactory { Uri = broker }, declareQueues: true, useQuorumQueues: true)
+            .MapPublisher<OrderPlaced>("orders")
+            .AddConsumer<OrderPlaced, OrderPlacedHandler>(options => options with { Queue = "orders" }));
+
+    // Source topics must exist. With DeclareTopology (the default) the transport creates the retry topics, the
+    // dead-letter topic and the reply topic. Kafka cannot delay a message, so DeliverAfter is rejected.
+    public static IServiceCollection AddKafkaMessaging(this IServiceCollection services, string bootstrapServers) =>
+        services.AddDarkPeakMessaging(messaging => messaging
+            .UseKafka(new KafkaTransportOptions
+            {
+                Client = new ClientConfig { BootstrapServers = bootstrapServers },
+                GroupIdPrefix = "billing-",
+            })
+            .MapPublisher<OrderPlaced>("orders")
+            .AddConsumer<OrderPlaced, OrderPlacedHandler>(options => options with { Queue = "orders" }));
+}

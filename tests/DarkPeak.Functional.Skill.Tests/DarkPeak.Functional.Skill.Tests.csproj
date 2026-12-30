@@ -20,6 +20,16 @@
     <ProjectReference Include="..\..\src\DarkPeak.Functional.Http\DarkPeak.Functional.Http.csproj" />
     <ProjectReference Include="..\..\src\DarkPeak.Functional.Logging\DarkPeak.Functional.Logging.csproj" />
     <ProjectReference Include="..\..\src\DarkPeak.Functional.Mediator\DarkPeak.Functional.Mediator.csproj" />
+    <ProjectReference Include="..\..\src\DarkPeak.Functional.Messaging.Abstractions\DarkPeak.Functional.Messaging.Abstractions.csproj" />
+    <ProjectReference Include="..\..\src\DarkPeak.Functional.Messaging\DarkPeak.Functional.Messaging.csproj" />
+    <ProjectReference Include="..\..\src\DarkPeak.Functional.Messaging.AmazonSqs\DarkPeak.Functional.Messaging.AmazonSqs.csproj" />
+    <ProjectReference Include="..\..\src\DarkPeak.Functional.Messaging.AspNet\DarkPeak.Functional.Messaging.AspNet.csproj" />
+    <ProjectReference Include="..\..\src\DarkPeak.Functional.Messaging.AzureServiceBus\DarkPeak.Functional.Messaging.AzureServiceBus.csproj" />
+    <ProjectReference Include="..\..\src\DarkPeak.Functional.Messaging.Dapper\DarkPeak.Functional.Messaging.Dapper.csproj" />
+    <ProjectReference Include="..\..\src\DarkPeak.Functional.Messaging.EntityFramework\DarkPeak.Functional.Messaging.EntityFramework.csproj" />
+    <ProjectReference Include="..\..\src\DarkPeak.Functional.Messaging.HealthChecks\DarkPeak.Functional.Messaging.HealthChecks.csproj" />
+    <ProjectReference Include="..\..\src\DarkPeak.Functional.Messaging.Kafka\DarkPeak.Functional.Messaging.Kafka.csproj" />
+    <ProjectReference Include="..\..\src\DarkPeak.Functional.Messaging.RabbitMQ\DarkPeak.Functional.Messaging.RabbitMQ.csproj" />
     <ProjectReference Include="..\..\src\DarkPeak.Functional.OpenTelemetry\DarkPeak.Functional.OpenTelemetry.csproj" />
     <ProjectReference Include="..\..\src\DarkPeak.Functional.Redis\DarkPeak.Functional.Redis.csproj" />
   </ItemGroup>
