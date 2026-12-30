@@ -1,44 +1,83 @@
-using System.Diagnostics;
+using System.Threading.Channels;
 using Confluent.Kafka;
 using Microsoft.Extensions.Time.Testing;
 
 namespace DarkPeak.Functional.Messaging.Kafka.Tests;
 
+// Every deadline here runs on a fake clock that a test advances only once the wait it means to end is registered,
+// so neither a cold process nor a busy thread pool can decide an outcome. Real time only bounds a hang.
 public sealed class KafkaTopicReadinessShould
 {
+    private static readonly TimeSpan Hang = MockKafka.Timeout;
+    private static readonly TimeSpan FirstBackoff = TimeSpan.FromMilliseconds(50);
+    private static readonly Dictionary<string, int> Topic = new() { ["topic"] = 2 };
+
     [Test]
     public async Task Wait_until_metadata_lists_a_topic_the_broker_did_not_know_at_first()
     {
         await using var broker = new MockKafka();
+        var clock = new TimerClock();
         var topic = $"late-{Guid.NewGuid():N}";
-        var partitions = broker.Describe(MockKafka.Timeout).Topics.Single(t => t.Topic == "replies").Partitions.Count;
+        var partitions = broker.Describe(Hang).Topics.Single(t => t.Topic == "replies").Partitions.Count;
         var waits = new List<ErrorCode>();
+        var reads = 0;
+        Metadata Describe(TimeSpan remaining)
+        {
+            reads++;
+            return broker.Describe(remaining);
+        }
 
-        var pending = await KafkaTopicReadiness.WaitAsync(readiness =>
-            readiness.PollAsync(broker.Describe, new Dictionary<string, int> { [topic] = partitions }, reason =>
+        var pending = KafkaTopicReadiness.WaitAsync(readiness =>
+            readiness.PollAsync(Describe, new Dictionary<string, int> { [topic] = partitions }, reason =>
             {
                 waits.Add(reason);
                 broker.Declare(topic);
-            }), MockKafka.Timeout, TimeProvider.System, CancellationToken.None);
+            }), Hang, clock, CancellationToken.None);
+        await Assert.That(await clock.NextTimerAsync()).IsEqualTo(Hang);
+        await Assert.That(await clock.NextTimerAsync()).IsEqualTo(FirstBackoff);
+        clock.Advance(FirstBackoff);
 
-        await Assert.That(pending).IsEqualTo(ErrorCode.NoError);
+        await Assert.That(await pending.WaitAsync(Hang)).IsEqualTo(ErrorCode.NoError);
         await Assert.That(waits).IsEquivalentTo([ErrorCode.UnknownTopicOrPart]);
+        await Assert.That(reads).IsEqualTo(2);
     }
 
     [Test]
     public async Task Give_up_with_the_last_reason_when_the_timeout_expires()
     {
-        await using var broker = new MockKafka();
-        var timeout = TimeSpan.FromMilliseconds(400);
-        var watch = Stopwatch.StartNew();
+        var clock = new TimerClock();
+        var timeout = TimeSpan.FromSeconds(1);
+        Metadata[] snapshots = [new([], [], 1, "broker"), Listed(ErrorCode.NoError, 1, 1), Listed(ErrorCode.NoError, 2, -1)];
+        var reads = 0;
+        var waits = new List<ErrorCode>();
+        var finished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        var pending = await KafkaTopicReadiness.WaitAsync(readiness =>
-            readiness.PollAsync(broker.Describe, new Dictionary<string, int> { [$"never-{Guid.NewGuid():N}"] = 1 }, _ => { }),
-            timeout, TimeProvider.System, CancellationToken.None);
+        var pending = KafkaTopicReadiness.WaitAsync(async readiness =>
+        {
+            try
+            {
+                await readiness.PollAsync(_ => snapshots[Math.Min(reads++, snapshots.Length - 1)], Topic, waits.Add);
+            }
+            finally
+            {
+                finished.SetResult();
+            }
+        }, timeout, clock, CancellationToken.None);
+        await Assert.That(await clock.NextTimerAsync()).IsEqualTo(timeout);
+        await Assert.That(await clock.NextTimerAsync()).IsEqualTo(FirstBackoff);
+        clock.Advance(FirstBackoff);
+        await Assert.That(await clock.NextTimerAsync()).IsEqualTo(FirstBackoff * 2);
+        clock.Advance(timeout - FirstBackoff - TimeSpan.FromTicks(1));
+        await Assert.That(await clock.NextTimerAsync()).IsEqualTo(FirstBackoff * 4);
+        await Assert.That(pending.IsCompleted).IsFalse();
 
-        await Assert.That(pending).IsEqualTo(ErrorCode.UnknownTopicOrPart);
-        await Assert.That(watch.Elapsed).IsGreaterThanOrEqualTo(timeout);
-        await Assert.That(watch.Elapsed).IsLessThan(MockKafka.Timeout);
+        clock.Advance(TimeSpan.FromTicks(1));
+        var reason = await pending.WaitAsync(Hang);
+        await finished.Task.WaitAsync(Hang);
+
+        await Assert.That(reason).IsEqualTo(ErrorCode.LeaderNotAvailable);
+        await Assert.That(reads).IsEqualTo(3);
+        await Assert.That(waits).IsEquivalentTo([ErrorCode.UnknownTopicOrPart]);
     }
 
     [Test]
@@ -47,9 +86,10 @@ public sealed class KafkaTopicReadinessShould
         await using var broker = new MockKafka();
         using var cancel = new CancellationTokenSource();
 
-        await Assert.That(async () => await KafkaTopicReadiness.WaitAsync(readiness =>
+        var thrown = await Assert.That(async () => await KafkaTopicReadiness.WaitAsync(readiness =>
             readiness.PollAsync(broker.Describe, new Dictionary<string, int> { [$"never-{Guid.NewGuid():N}"] = 1 }, _ => cancel.Cancel()),
-            MockKafka.Timeout, TimeProvider.System, cancel.Token)).Throws<OperationCanceledException>();
+            Hang, new FakeTimeProvider(), cancel.Token).WaitAsync(Hang)).Throws<OperationCanceledException>();
+        await Assert.That(thrown!.CancellationToken).IsEqualTo(cancel.Token);
     }
 
     [Test]
@@ -62,7 +102,6 @@ public sealed class KafkaTopicReadinessShould
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource<Metadata>(TaskCreationOptions.RunContinuationsAsynchronously);
         var finished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var limit = TimeSpan.FromSeconds(2);
 
         Metadata Describe(TimeSpan remaining)
         {
@@ -82,23 +121,23 @@ public sealed class KafkaTopicReadinessShould
             MockKafka.Timeout, clock, cancellation.Token);
         try
         {
-            await entered.Task.WaitAsync(limit);
+            await entered.Task.WaitAsync(Hang);
             if (cancel)
             {
                 await cancellation.CancelAsync();
-                var thrown = await Assert.That(async () => await pending.WaitAsync(limit)).Throws<OperationCanceledException>();
+                var thrown = await Assert.That(async () => await pending.WaitAsync(Hang)).Throws<OperationCanceledException>();
                 await Assert.That(thrown!.CancellationToken).IsEqualTo(cancellation.Token);
             }
             else
             {
                 clock.Advance(MockKafka.Timeout);
-                await Assert.That(await pending.WaitAsync(limit)).IsEqualTo(ErrorCode.Local_TimedOut);
+                await Assert.That(await pending.WaitAsync(Hang)).IsEqualTo(ErrorCode.Local_TimedOut);
             }
         }
         finally
         {
             release.SetResult(Listed(ErrorCode.NoError, 2, 1));
-            await finished.Task.WaitAsync(limit);
+            await finished.Task.WaitAsync(Hang);
         }
     }
 
@@ -153,10 +192,10 @@ public sealed class KafkaTopicReadinessShould
                 finished.SetResult();
             }
         }, timeout, clock, CancellationToken.None);
-        await scheduled.Task.WaitAsync(MockKafka.Timeout);
+        await scheduled.Task.WaitAsync(Hang);
         clock.Advance(TimeSpan.FromSeconds(advanceSeconds));
-        await finished.Task.WaitAsync(MockKafka.Timeout);
-        var reason = await pending.WaitAsync(MockKafka.Timeout);
+        await finished.Task.WaitAsync(Hang);
+        var reason = await pending.WaitAsync(Hang);
 
         if (advanceSeconds == 5)
         {
@@ -177,7 +216,7 @@ public sealed class KafkaTopicReadinessShould
         var metadata = Listed(ErrorCode.TopicAuthorizationFailed, 0, -1);
         var thrown = await Assert.That(async () => await KafkaTopicReadiness.WaitAsync(readiness =>
             readiness.PollAsync(_ => metadata, expected, _ => throw new InvalidOperationException("Authorization is not transient.")),
-            MockKafka.Timeout, TimeProvider.System, CancellationToken.None)).Throws<KafkaException>();
+            Hang, new FakeTimeProvider(), CancellationToken.None).WaitAsync(Hang)).Throws<KafkaException>();
         await Assert.That(thrown!.Error.Code).IsEqualTo(ErrorCode.TopicAuthorizationFailed);
     }
 
@@ -214,6 +253,21 @@ public sealed class KafkaTopicReadinessShould
         var thrown = await Assert.That(() => KafkaTopicReadiness.Pending(metadata, new Dictionary<string, int> { ["topic"] = 2 }))
             .Throws<KafkaException>();
         await Assert.That(thrown!.Error.Code).IsEqualTo(ErrorCode.TopicAuthorizationFailed);
+    }
+
+    // Reports the due time of every timer the code under test creates: the deadline, then one per backoff.
+    private sealed class TimerClock : FakeTimeProvider
+    {
+        private readonly Channel<TimeSpan> _created = Channel.CreateUnbounded<TimeSpan>();
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            var timer = base.CreateTimer(callback, state, dueTime, period);
+            _created.Writer.TryWrite(dueTime);
+            return timer;
+        }
+
+        internal Task<TimeSpan> NextTimerAsync() => _created.Reader.ReadAsync().AsTask().WaitAsync(Hang);
     }
 
     private static Metadata Listed(ErrorCode error, int partitions, int leader) => new(

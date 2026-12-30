@@ -1,7 +1,7 @@
-using System.Diagnostics;
 using Confluent.Kafka;
 using DarkPeak.Functional.Messaging.Contracts;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Time.Testing;
 
 namespace DarkPeak.Functional.Messaging.Kafka.Tests;
 
@@ -239,17 +239,16 @@ public sealed class KafkaClientShould : TransportContract
     public async Task Refuse_a_source_that_metadata_does_not_list_at_once_and_name_the_cause()
     {
         await using var broker = new MockKafka();
-        using var transport = new KafkaTransport(broker.Options with { DeclareTopology = true });
+        // The clock never moves, so the start can only finish without waiting for metadata or a deadline.
+        using var transport = new KafkaTransport(broker.Options with { DeclareTopology = true }, new FakeTimeProvider());
         var topic = $"absent-{Guid.NewGuid():N}";
-        var watch = Stopwatch.StartNew();
 
         var started = await transport.StartConsumingAsync(new ConsumeEndpoint { Queue = topic, Name = topic },
-            (_, _) => Task.FromResult<Disposition>(new Acknowledge()), CancellationToken.None);
+            (_, _) => Task.FromResult<Disposition>(new Acknowledge()), CancellationToken.None).WaitAsync(MockKafka.Timeout);
 
         var error = ((Failure<IConsumerHandle, Error>)started).Error;
         await Assert.That(error is MessagingConfigurationError { Code: "UnknownTopicOrPart" }).IsTrue();
         await Assert.That(error.Message).Contains("(UnknownTopicOrPart)");
-        await Assert.That(watch.Elapsed).IsLessThan(MockKafka.Timeout);
         await Assert.That(broker.Describe(MockKafka.Timeout).Topics.Any(t => t.Topic.StartsWith(topic, StringComparison.Ordinal))).IsFalse();
     }
 
