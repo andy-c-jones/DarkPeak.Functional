@@ -37,6 +37,8 @@ var result = await breaker.ExecuteAsync(
 | `WithBreakWhen(Func<Error, bool>)` | Predicate to filter which errors count toward the threshold |
 | `OnStateChange(Action<CircuitBreakerState, CircuitBreakerState>)` | Callback for logging/observability on state transitions |
 
+`OnStateChange` callbacks are additive: each call adds a callback and they run in the order they were added, so `WithLogging` from [`DarkPeak.Functional.Logging`](logging.md) never replaces your own callback. Callbacks run while the breaker holds its internal lock, so keep them fast. If a callback throws, the callbacks added after it are not invoked.
+
 ## State Transitions
 
 The circuit breaker has three states:

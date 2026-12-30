@@ -32,6 +32,9 @@ var result = await Retry
 | `WithBackoff(Func<int, TimeSpan>)` | Delay strategy between attempts |
 | `WithRetryWhen(Func<Error, bool>)` | Predicate to filter retryable errors |
 | `OnRetry(Action<int, Error>)` | Callback for logging/observability |
+| `OnRetry(Action<int, Error, TimeSpan>)` | Same, and also receives the delay before the next attempt |
+
+`OnRetry` callbacks are additive: each call adds a callback and they run in the order they were added, so `WithLogging` from [`DarkPeak.Functional.Logging`](logging.md) never replaces your own callback. If a callback throws, the callbacks added after it are not invoked.
 
 ## Backoff Strategies
 

@@ -30,7 +30,7 @@ public sealed record BulkheadPolicy
 {
     internal int MaxConcurrency { get; init; } = 10;
     internal int MaxQueueSize { get; init; } = 0;
-    internal Action? OnRejectedCallback { get; init; }
+    internal Action<BulkheadRejectedError>? OnRejectedCallback { get; init; }
     internal BulkheadStateTracker StateTracker { get; init; } = new();
 
     /// <summary>
@@ -47,12 +47,36 @@ public sealed record BulkheadPolicy
     }
 
     /// <summary>
-    /// Sets a callback invoked when a request is rejected due to the bulkhead being full,
+    /// Adds a callback invoked when a request is rejected due to the bulkhead being full,
     /// for logging or observability.
     /// </summary>
+    /// <remarks>
+    /// Callbacks are additive: calling this method (or the overload that receives the rejection error)
+    /// more than once keeps every callback, and they run in the order they were added.
+    /// If a callback throws, callbacks added after it are not invoked.
+    /// </remarks>
     /// <param name="callback">A function to invoke when rejection occurs.</param>
-    public BulkheadPolicy OnRejected(Action callback) =>
-        this with { OnRejectedCallback = callback };
+    public BulkheadPolicy OnRejected(Action callback)
+    {
+        ArgumentNullException.ThrowIfNull(callback);
+        return OnRejected(_ => callback());
+    }
+
+    /// <summary>
+    /// Adds a callback invoked when a request is rejected due to the bulkhead being full,
+    /// for logging or observability. Receives the <see cref="BulkheadRejectedError"/> that is returned to the caller.
+    /// </summary>
+    /// <remarks>
+    /// Callbacks are additive: calling this method (or the parameterless overload)
+    /// more than once keeps every callback, and they run in the order they were added.
+    /// If a callback throws, callbacks added after it are not invoked.
+    /// </remarks>
+    /// <param name="callback">A function receiving the rejection error.</param>
+    public BulkheadPolicy OnRejected(Action<BulkheadRejectedError> callback)
+    {
+        ArgumentNullException.ThrowIfNull(callback);
+        return this with { OnRejectedCallback = OnRejectedCallback + callback };
+    }
 
     /// <summary>
     /// Executes an async function through the bulkhead.
@@ -69,13 +93,9 @@ public sealed record BulkheadPolicy
         // Try to acquire a slot
         if (!await StateTracker.TryAcquireAsync(MaxConcurrency, MaxQueueSize, cancellationToken))
         {
-            OnRejectedCallback?.Invoke();
-            return Result.Failure<T, TError>((TError)(Error)new BulkheadRejectedError
-            {
-                Message = "Request rejected. Maximum concurrency and queue size reached.",
-                MaxConcurrency = MaxConcurrency,
-                MaxQueueSize = MaxQueueSize
-            });
+            var rejection = CreateRejection();
+            OnRejectedCallback?.Invoke(rejection);
+            return Result.Failure<T, TError>((TError)(Error)rejection);
         }
 
         try
@@ -103,13 +123,9 @@ public sealed record BulkheadPolicy
         // Try to acquire a slot
         if (!await StateTracker.TryAcquireAsync(MaxConcurrency, MaxQueueSize, cancellationToken))
         {
-            OnRejectedCallback?.Invoke();
-            return Result.Failure<T, TError>((TError)(Error)new BulkheadRejectedError
-            {
-                Message = "Request rejected. Maximum concurrency and queue size reached.",
-                MaxConcurrency = MaxConcurrency,
-                MaxQueueSize = MaxQueueSize
-            });
+            var rejection = CreateRejection();
+            OnRejectedCallback?.Invoke(rejection);
+            return Result.Failure<T, TError>((TError)(Error)rejection);
         }
 
         try
@@ -122,6 +138,13 @@ public sealed record BulkheadPolicy
             StateTracker.Release();
         }
     }
+
+    private BulkheadRejectedError CreateRejection() => new()
+    {
+        Message = "Request rejected. Maximum concurrency and queue size reached.",
+        MaxConcurrency = MaxConcurrency,
+        MaxQueueSize = MaxQueueSize
+    };
 }
 
 /// <summary>

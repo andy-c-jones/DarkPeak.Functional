@@ -272,6 +272,22 @@ public class CircuitBreakerShould
         await Assert.That(transitions[2]).IsEqualTo((CircuitBreakerState.HalfOpen, CircuitBreakerState.Closed));
     }
 
+    [Test]
+    public async Task OnStateChange_callbacks_are_additive_and_run_in_order()
+    {
+        var calls = new List<string>();
+
+        var breaker = CircuitBreaker.WithFailureThreshold(1)
+            .WithResetTimeout(TimeSpan.FromSeconds(60))
+            .OnStateChange((_, to) => calls.Add($"first:{to}"))
+            .OnStateChange((_, to) => calls.Add($"second:{to}"));
+
+        breaker.Execute(() => Result.Failure<int, Error>(
+            new ExternalServiceError { Message = "fail" }));
+
+        await Assert.That(calls).IsEquivalentTo(["first:Open", "second:Open"]);
+    }
+
     #endregion
 
     #region CircuitBreakerOpenError

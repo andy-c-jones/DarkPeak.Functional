@@ -28,7 +28,7 @@ reportgenerator "-reports:tests/**/TestResults/*.cobertura.xml" "-targetdir:cove
 
 ## Architecture Overview
 
-This is a .NET 11 functional programming library providing monadic types for railway-oriented programming. All projects target `net11.0` and use C# 15 (the default language version for .NET 11); .NET 10 consumers stay on the 1.x packages. The solution is composed of eight packable libraries and their corresponding test projects. The library targets nullable-enabled C# with strict null reference handling.
+This is a .NET 11 functional programming library providing monadic types for railway-oriented programming. All projects target `net11.0` and use C# 15 (the default language version for .NET 11); .NET 10 consumers stay on the 1.x packages. The solution is composed of nine packable libraries and their corresponding test projects. The library targets nullable-enabled C# with strict null reference handling.
 
 ### Solution Structure
 
@@ -41,6 +41,7 @@ DarkPeak.Functional/
 │   ├── DarkPeak.Functional.Http/   # HTTP client extensions wrapping HttpClient in Result<T, Error>
 │   ├── DarkPeak.Functional.AspNet/ # ASP.NET integration (ToIResult, ProblemDetails)
 │   ├── DarkPeak.Functional.HealthChecks/ # Health check integration for resilience policies
+│   ├── DarkPeak.Functional.Logging/ # ILogger integration: Result/Option/Validation log helpers and policy WithLogging
 │   ├── DarkPeak.Functional.Redis/  # Redis distributed cache provider for Memoize
 │   ├── DarkPeak.Functional.Dapper/ # Dapper extensions wrapping queries/executes in Result<T, Error>
 │   ├── DarkPeak.Functional.EntityFramework/ # EF Core extensions wrapping DbContext operations in Result<T, Error>
@@ -50,6 +51,7 @@ DarkPeak.Functional/
 │   ├── DarkPeak.Functional.Http.Tests/
 │   ├── DarkPeak.Functional.AspNet.Tests/
 │   ├── DarkPeak.Functional.HealthChecks.Tests/
+│   ├── DarkPeak.Functional.Logging.Tests/
 │   ├── DarkPeak.Functional.Redis.Tests/
 │   ├── DarkPeak.Functional.Dapper.Tests/
 │   ├── DarkPeak.Functional.EntityFramework.Tests/
@@ -64,6 +66,7 @@ DarkPeak.Functional/
 - **DarkPeak.Functional.AspNet** — Depends on `DarkPeak.Functional`. References `Microsoft.AspNetCore.App` shared framework. Provides `ToIResult()`, `ToCreatedResult()`, `ToNoContentResult()`, and `ToProblemDetails()` extensions.
 - **DarkPeak.Functional.Redis** — Depends on `DarkPeak.Functional` and `StackExchange.Redis`. Provides `RedisCacheProvider<TKey, TValue>` implementing `ICacheProvider<TKey, TValue>` for distributed caching with `Memoize` and `MemoizeResult`. Supports key prefixes, configurable JSON serialization, and TTL.
 - **DarkPeak.Functional.HealthChecks** — Depends on `DarkPeak.Functional` and `Microsoft.Extensions.Diagnostics.HealthChecks`. Provides `IHealthCheck` implementations for circuit breakers and cache providers, with fluent `IHealthChecksBuilder` extension methods for registration. Supports tags for liveness/readiness separation.
+- **DarkPeak.Functional.Logging** — Depends on `DarkPeak.Functional` only; `Microsoft.Extensions.Logging.Abstractions` comes from the .NET 11 shared framework, so it is not referenced as a package. Provides `ILogger` helpers for `Result`, `Option` and `Validation` and `WithLogging` for the resilience policies, with no concrete logger.
 - **DarkPeak.Functional.Dapper** — Depends on `DarkPeak.Functional` and `Dapper`. Wraps Dapper query and execute methods in `Result<T, Error>` with typed `DatabaseError` mapping and functional transaction support via `ExecuteInTransactionAsync`.
 - **DarkPeak.Functional.EntityFramework** — Depends on `DarkPeak.Functional` and `Microsoft.EntityFrameworkCore`. Wraps EF Core `DbContext` query and save operations in `Result<T, Error>` with typed error mapping (`EntityFrameworkError`, `ConcurrencyError`, `SaveChangesError`) and functional transaction support.
 - **DarkPeak.Functional.Mediator** — Depends on `DarkPeak.Functional` and `Mediator.Abstractions` (`Microsoft.Extensions.DependencyInjection.Abstractions` comes from the .NET 11 shared framework, so it is not referenced as a package). Provides convenience interfaces (`IResultCommand<T>`, `IResultQuery<T>`, `IResultRequest<T>`), pipeline behaviors (`ResultValidationBehavior`, `ResultExceptionHandler`), and `ISender` extensions for using `Result<T, Error>` with the source-generated Mediator library.
@@ -77,13 +80,14 @@ All packages are versioned together and released simultaneously via the manual R
 - **`Either<TLeft, TRight>`** — Represents a value that can be one of two types (both valid states, not success/failure). Implementations: `Left<TLeft, TRight>`, `Right<TLeft, TRight>`
 - **`Validation<T, TError>`** — Accumulates multiple errors instead of short-circuiting. Implementations: `Valid<T, TError>`, `Invalid<T, TError>`
 - **`Error`** — Abstract base record for typed errors with subtypes: `ValidationError`, `NotFoundError`, `UnauthorizedError`, `ForbiddenError`, `ConflictError`, `ExternalServiceError`, `BadRequestError`, `InternalError`, `TimeoutError`, `BulkheadRejectedError`, `UnrecognizedError`. `Error` stays open (not `closed`) so other packages and consumers can derive their own errors.
-- **`RetryPolicy`** — Configurable retry with backoff strategies (None, Constant, Linear, Exponential). Entry point: `Retry.WithMaxAttempts()`
+- **`RetryPolicy`** — Configurable retry with backoff strategies (None, Constant, Linear, Exponential). Entry point: `Retry.WithMaxAttempts()`. `OnRetry` has two overloads, `(attempt, error)` and `(attempt, error, delay)`.
 - **`CircuitBreakerPolicy`** — Circuit breaker that tracks consecutive failures and transitions between Closed, Open, and HalfOpen states to prevent cascading failures. Entry point: `CircuitBreaker.WithFailureThreshold()`. Uses a shared `CircuitBreakerStateTracker` for mutable state with `Lock`-based thread safety. Exposes current state via `GetSnapshot()`.
 - **`CircuitBreakerSnapshot`** — Point-in-time read-only snapshot of circuit breaker state: `State`, `ConsecutiveFailures`, `LastFailureTime`, `ResetTimeout`.
 - **`CircuitBreakerOpenError`** — Error returned when the circuit is open, with a `RetryAfter` property indicating time until half-open.
 - **`TimeoutPolicy`** — Wraps async operations and returns `TimeoutError` if the configured duration is exceeded. Entry point: `TimeoutPolicy.Create()`. Fluent API: `WithTimeout()`, `WithTimeoutError()`.
-- **`BulkheadPolicy`** — Limits concurrent operations with optional queue to prevent resource exhaustion. Entry point: `Bulkhead.WithMaxConcurrency()`. Fluent API: `WithMaxQueueSize()`, `OnRejected()`. Rejects with `BulkheadRejectedError` when full.
+- **`BulkheadPolicy`** — Limits concurrent operations with optional queue to prevent resource exhaustion. Entry point: `Bulkhead.WithMaxConcurrency()`. Fluent API: `WithMaxQueueSize()`, `OnRejected()` (parameterless, or receiving the `BulkheadRejectedError`). Rejects with `BulkheadRejectedError` when full.
 - **`ResiliencePolicy<TError>`** — Composite policy chaining Timeout → Retry → CircuitBreaker → Bulkhead. Entry point: `ResiliencePolicy.Create<TError>()`. Built via `ResiliencePolicyBuilder<TError>` with `WithTimeout()`, `WithRetry()`, `WithCircuitBreaker()`, `WithBulkhead()`, then `.Build()`.
+- **Policy hooks are additive** — `OnRetry`, `OnStateChange` and `OnRejected` (on the policies and on the `ResiliencePolicy` builders) combine delegates, so each call adds a callback that runs in registration order rather than replacing the previous one. Keep new hooks additive so integration packages such as Logging never overwrite a user's callback.
 - **`Memoize`** — Function caching with TTL, LRU eviction, and pluggable distributed cache via `ICacheProvider<TKey, TValue>`
 - **`MemoizeResult`** — Function caching for `Result<T, TError>`-returning functions that only caches successful results. Failed results pass through uncached so subsequent calls retry the computation. Entry point: `MemoizeResult.Func()` / `MemoizeResult.FuncAsync()`
 - **`Unit`** — Valueless type representing a successful operation with no return value. Located in the core `DarkPeak.Functional` namespace.
@@ -196,6 +200,12 @@ Integrates with the [Mediator](https://github.com/martinothamar/Mediator) source
 - **`HealthChecksBuilderExtensions`** — Fluent registration on `IHealthChecksBuilder`:
   - `AddCircuitBreakerHealthCheck(name, policy, tags?)` — Registers a circuit breaker health check
   - `AddCacheProviderHealthCheck<TKey, TValue>(name, cacheProvider, probeKey, tags?)` — Registers a cache health check that probes an `ICacheProvider` with `GetAsync`
+
+### Logging Integration (DarkPeak.Functional.Logging)
+
+- **`ResultLoggingExtensions`** / **`OptionLoggingExtensions`** / **`ValidationLoggingExtensions`** — `LogOnFailure`, `LogOnNone` and `LogOnInvalid` on the plain types and on their `Task` variants, each with and without a `LogLevel`. They log only when the case matches and the level is enabled, then return the original value. Defaults: `Warning` for failures and invalid, `Information` for none. The error is appended to the caller's message template as structured properties (`ErrorType`, `ErrorMessage`, `ErrorCode`, or `ErrorCount`/`Errors` for validations).
+- **`PolicyLoggingExtensions`** — `WithLogging(logger)` on `RetryPolicy`, `CircuitBreakerPolicy`, `BulkheadPolicy` and their builders, using the additive hooks. Uses `[LoggerMessage]` source generation with event IDs 1 (`RetryAttemptFailed`), 2 (`CircuitBreakerStateChanged`) and 3 (`BulkheadRejected`).
+- Pipeline-step and `Memoize` logging are intentionally not included.
 
 ### Extensions Namespace (`DarkPeak.Functional.Extensions`)
 

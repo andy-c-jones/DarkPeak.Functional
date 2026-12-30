@@ -242,6 +242,54 @@ public class RetryShould
         await Assert.That(called).IsFalse();
     }
 
+    [Test]
+    public async Task OnRetry_receives_the_backoff_delay()
+    {
+        var delays = new List<TimeSpan>();
+
+        Retry.WithMaxAttempts(3)
+            .WithBackoff(Backoff.Linear(TimeSpan.FromMilliseconds(1), TimeSpan.FromMilliseconds(1)))
+            .OnRetry((_, _, delay) => delays.Add(delay))
+            .Execute(() => Result.Failure<int, Error>(
+                new ExternalServiceError { Message = "fail" }));
+
+        await Assert.That(delays).IsEquivalentTo(
+            [TimeSpan.FromMilliseconds(1), TimeSpan.FromMilliseconds(2)]);
+    }
+
+    [Test]
+    public async Task OnRetry_callbacks_are_additive_and_run_in_order()
+    {
+        var calls = new List<string>();
+
+        await Retry.WithMaxAttempts(2)
+            .OnRetry((attempt, _) => calls.Add($"first:{attempt}"))
+            .OnRetry((attempt, _, _) => calls.Add($"second:{attempt}"))
+            .OnRetry((attempt, _) => calls.Add($"third:{attempt}"))
+            .ExecuteAsync(() => Task.FromResult(Result.Failure<int, Error>(
+                new ExternalServiceError { Message = "fail" })));
+
+        await Assert.That(calls).IsEquivalentTo(["first:1", "second:1", "third:1"]);
+    }
+
+    [Test]
+    public async Task OnRetry_callbacks_are_additive_through_the_resilience_policy_builder()
+    {
+        var calls = new List<string>();
+
+        var policy = ResiliencePolicy.Create<Error>()
+            .WithRetry(r => r
+                .WithMaxAttempts(2)
+                .OnRetry((_, _) => calls.Add("first"))
+                .OnRetry((_, _, _) => calls.Add("second")))
+            .Build();
+
+        await policy.ExecuteAsync<int>(_ => Task.FromResult(Result.Failure<int, Error>(
+            new ExternalServiceError { Message = "fail" })));
+
+        await Assert.That(calls).IsEquivalentTo(["first", "second"]);
+    }
+
     #endregion
 
     #region Backoff strategies

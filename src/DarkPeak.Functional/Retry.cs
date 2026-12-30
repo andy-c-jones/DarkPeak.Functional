@@ -8,7 +8,7 @@ public sealed record RetryPolicy
     internal int MaxAttempts { get; init; } = 3;
     internal Func<int, TimeSpan> BackoffStrategy { get; init; } = _ => TimeSpan.Zero;
     internal Func<Error, bool>? RetryPredicate { get; init; }
-    internal Action<int, Error>? OnRetryCallback { get; init; }
+    internal Action<int, Error, TimeSpan>? OnRetryCallback { get; init; }
 
     /// <summary>
     /// Sets the backoff strategy for delays between retry attempts.
@@ -25,11 +25,35 @@ public sealed record RetryPolicy
         this with { RetryPredicate = predicate };
 
     /// <summary>
-    /// Sets a callback invoked before each retry attempt, for logging or observability.
+    /// Adds a callback invoked before each retry attempt, for logging or observability.
     /// Receives the attempt number (1-based) and the error that triggered the retry.
     /// </summary>
-    public RetryPolicy OnRetry(Action<int, Error> callback) =>
-        this with { OnRetryCallback = callback };
+    /// <remarks>
+    /// Callbacks are additive: calling this method (or the overload that also receives the delay)
+    /// more than once keeps every callback, and they run in the order they were added.
+    /// If a callback throws, callbacks added after it are not invoked.
+    /// </remarks>
+    public RetryPolicy OnRetry(Action<int, Error> callback)
+    {
+        ArgumentNullException.ThrowIfNull(callback);
+        return OnRetry((attempt, error, _) => callback(attempt, error));
+    }
+
+    /// <summary>
+    /// Adds a callback invoked before each retry attempt, for logging or observability.
+    /// Receives the attempt number (1-based), the error that triggered the retry, and the delay
+    /// that will be waited before the next attempt (<see cref="TimeSpan.Zero"/> when there is none).
+    /// </summary>
+    /// <remarks>
+    /// Callbacks are additive: calling this method (or the overload without the delay)
+    /// more than once keeps every callback, and they run in the order they were added.
+    /// If a callback throws, callbacks added after it are not invoked.
+    /// </remarks>
+    public RetryPolicy OnRetry(Action<int, Error, TimeSpan> callback)
+    {
+        ArgumentNullException.ThrowIfNull(callback);
+        return this with { OnRetryCallback = OnRetryCallback + callback };
+    }
 
     /// <summary>
     /// Executes a function with the configured retry policy.
@@ -62,9 +86,9 @@ public sealed record RetryPolicy
             if (RetryPredicate is not null && !RetryPredicate(error))
                 break;
 
-            OnRetryCallback?.Invoke(attempt, error);
-
             var delay = BackoffStrategy(attempt);
+            OnRetryCallback?.Invoke(attempt, error, delay);
+
             if (delay > TimeSpan.Zero)
                 Thread.Sleep(delay);
         }
@@ -104,9 +128,9 @@ public sealed record RetryPolicy
             if (RetryPredicate is not null && !RetryPredicate(error))
                 break;
 
-            OnRetryCallback?.Invoke(attempt, error);
-
             var delay = BackoffStrategy(attempt);
+            OnRetryCallback?.Invoke(attempt, error, delay);
+
             if (delay > TimeSpan.Zero)
                 await Task.Delay(delay);
         }
@@ -152,9 +176,9 @@ public sealed record RetryPolicy
             if (RetryPredicate is not null && !RetryPredicate(error))
                 break;
 
-            OnRetryCallback?.Invoke(attempt, error);
-
             var delay = BackoffStrategy(attempt);
+            OnRetryCallback?.Invoke(attempt, error, delay);
+
             if (delay > TimeSpan.Zero)
                 await Task.Delay(delay, cancellationToken);
         }

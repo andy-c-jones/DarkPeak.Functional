@@ -135,11 +135,19 @@ public sealed record CircuitBreakerPolicy
         this with { BreakPredicate = predicate };
 
     /// <summary>
-    /// Sets a callback invoked when the circuit breaker changes state, for logging or observability.
+    /// Adds a callback invoked when the circuit breaker changes state, for logging or observability.
     /// </summary>
+    /// <remarks>
+    /// Callbacks are additive: calling this method more than once keeps every callback, and they run
+    /// in the order they were added. If a callback throws, callbacks added after it are not invoked.
+    /// Callbacks run while the circuit breaker holds its internal lock, so keep them fast.
+    /// </remarks>
     /// <param name="callback">A function receiving the previous and new state.</param>
-    public CircuitBreakerPolicy OnStateChange(Action<CircuitBreakerState, CircuitBreakerState> callback) =>
-        this with { OnStateChangeCallback = callback };
+    public CircuitBreakerPolicy OnStateChange(Action<CircuitBreakerState, CircuitBreakerState> callback)
+    {
+        ArgumentNullException.ThrowIfNull(callback);
+        return this with { OnStateChangeCallback = OnStateChangeCallback + callback };
+    }
 
     /// <summary>
     /// Executes a function through the circuit breaker.
