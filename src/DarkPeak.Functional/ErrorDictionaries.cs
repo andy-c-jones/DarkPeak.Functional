@@ -1,4 +1,5 @@
 using System.Collections;
+using System.Collections.Frozen;
 using System.Collections.ObjectModel;
 using System.Diagnostics.CodeAnalysis;
 using System.Text.Json;
@@ -56,8 +57,9 @@ internal static class ErrorDictionaries
     private sealed class MetadataSnapshot(Dictionary<string, object> entries)
         : ReadOnlyDictionary<string, object>(entries);
 
+    // ReadOnlyDictionary and its key/value views expose the backing collection through ICollection.SyncRoot.
     private sealed class JsonPropertiesSnapshot(Dictionary<string, JsonElement> entries)
-        : ReadOnlyDictionary<string, JsonElement>(entries);
+        : ReadOnlyDictionary<string, JsonElement>(entries.ToFrozenDictionary(entries.Comparer));
 
     private sealed class FieldErrorsSnapshot(Dictionary<string, string[]> entries)
         : IReadOnlyDictionary<string, string[]>

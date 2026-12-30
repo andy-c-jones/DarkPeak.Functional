@@ -90,6 +90,29 @@ public class ErrorJsonSerializationShould
     }
 
     [Test]
+    public async Task Not_expose_mutable_extension_data_through_collection_sync_roots()
+    {
+        var error = (UnrecognizedError)JsonSerializer.Deserialize<Error>(
+            """{"$type":"new","message":"m","amount":5}""", Web)!;
+        var properties = error.AdditionalProperties!;
+
+        foreach (var view in new object[] { properties, properties.Keys, properties.Values })
+        {
+            try
+            {
+                if (view is System.Collections.ICollection { SyncRoot: IDictionary<string, JsonElement> alias })
+                    alias.Clear();
+            }
+            catch (NotSupportedException)
+            {
+                // Immutable collections can reject SyncRoot itself or the write through it.
+            }
+        }
+
+        await Assert.That(error.AdditionalProperties!["amount"].GetInt32()).IsEqualTo(5);
+    }
+
+    [Test]
     public async Task Write_additional_properties_assigned_in_code_at_the_top_level()
     {
         using var document = JsonDocument.Parse("""{"amount":5}""");
