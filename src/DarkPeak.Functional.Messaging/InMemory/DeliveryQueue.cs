@@ -11,7 +11,7 @@ internal sealed class DeliveryQueue
 {
     private readonly Lock _lock = new();
     private readonly List<Envelope> _items = [];
-    private readonly Dictionary<string, int> _inFlight = [];
+    private readonly Dictionary<string, KeyClaim> _claims = [];
     private long _sequence;
     private TaskCompletionSource _changed = Fresh();
 
@@ -77,15 +77,19 @@ internal sealed class DeliveryQueue
     }
 
     /// <summary>
-    /// Takes, in publish order, the first message whose ordering key has fewer than <paramref name="window"/> deliveries in flight on this queue,
-    /// and counts it in flight in the same step. The count belongs to the queue, not to a consumer, so a second consumer on the same queue cannot
-    /// take the next message of a key while the first still holds an earlier one. Call <see cref="EndKey"/> when the delivery has left the consumer.
+    /// Takes, in publish order, the first message that <paramref name="owner"/> may take, and counts it in flight in the same step. A key is
+    /// owned by the consumer that holds its first delivery: only the owner may take more of that key, and only up to <paramref name="window"/>
+    /// in flight, so a second consumer on the same queue can neither take the next message of a key while the owner still holds an earlier one
+    /// nor split the key into a lane of its own. A key with nothing in flight has no owner and goes to whoever takes it first. The state
+    /// belongs to the queue, not to a consumer. Call <see cref="EndKey"/> when the delivery has left the consumer.
     /// </summary>
-    internal bool TryTakeKeyed(int window, out Envelope envelope)
+    internal bool TryTakeKeyed(object owner, int window, out Envelope envelope)
     {
         lock (_lock)
         {
-            var index = _items.FindIndex(item => _inFlight.GetValueOrDefault(item.Delivery.OrderingKey ?? "") < window);
+            var index = _items.FindIndex(item =>
+                !_claims.TryGetValue(item.Delivery.OrderingKey ?? "", out var claim)
+                || (ReferenceEquals(claim.Owner, owner) && claim.InFlight < window));
             if (index < 0)
             {
                 envelope = default;
@@ -95,21 +99,25 @@ internal sealed class DeliveryQueue
             envelope = _items[index];
             _items.RemoveAt(index);
             var key = envelope.Delivery.OrderingKey ?? "";
-            _inFlight[key] = _inFlight.GetValueOrDefault(key) + 1;
+            if (_claims.TryGetValue(key, out var held))
+                held.InFlight++;
+            else
+                _claims[key] = new KeyClaim(owner) { InFlight = 1 };
+
             return true;
         }
     }
 
-    /// <summary>Ends a delivery counted by <see cref="TryTakeKeyed"/>: the key's state is dropped when nothing of it is left in flight.</summary>
+    /// <summary>
+    /// Ends a delivery counted by <see cref="TryTakeKeyed"/>. When nothing of the key is left in flight the owner lets go of it and the key's
+    /// state is dropped, so the next consumer to ask may take it.
+    /// </summary>
     internal void EndKey(string key)
     {
         lock (_lock)
         {
-            var count = _inFlight.GetValueOrDefault(key) - 1;
-            if (count > 0)
-                _inFlight[key] = count;
-            else
-                _inFlight.Remove(key);
+            if (_claims.TryGetValue(key, out var claim) && --claim.InFlight <= 0)
+                _claims.Remove(key);
 
             Pulse();
         }
@@ -121,8 +129,15 @@ internal sealed class DeliveryQueue
         get
         {
             lock (_lock)
-                return _inFlight.Count;
+                return _claims.Count;
         }
+    }
+
+    private sealed class KeyClaim(object owner)
+    {
+        internal object Owner { get; } = owner;
+
+        internal int InFlight { get; set; }
     }
 
     internal void Pulse()

@@ -18,8 +18,8 @@ public sealed class InMemoryTransportHandbackShould
         OrderingKey = key,
     };
 
-    private static ConsumeEndpoint Endpoint(string queue, bool ordered, int window = 1) =>
-        new() { Queue = queue, Name = queue, Ordered = ordered, MaxConcurrency = 4, MaxInFlightPerKey = window };
+    private static ConsumeEndpoint Endpoint(string queue, bool ordered, int window = 1, int concurrency = 4) =>
+        new() { Queue = queue, Name = queue, Ordered = ordered, MaxConcurrency = concurrency, MaxInFlightPerKey = window };
 
     private static async Task<IConsumerHandle> StartAsync(InMemoryTransport transport, ConsumeEndpoint endpoint, DeliveryProcessor processor) =>
         (await transport.StartConsumingAsync(endpoint, processor, CancellationToken.None)).GetValueOrThrow();
@@ -176,6 +176,97 @@ public sealed class InMemoryTransportHandbackShould
         await Assert.That(whileBlocked.Any(entry => entry.EndsWith(":b1"))).IsTrue();
         await Assert.That(keysWhileBlocked).IsEqualTo(1);
         await Assert.That(transport.Pending("orders")).IsEqualTo(0);
+    }
+
+    [Test]
+    public async Task Not_let_a_second_ordered_consumer_split_a_key_that_the_first_holds_with_a_window_above_one()
+    {
+        var transport = new InMemoryTransport();
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var seen = new List<string>();
+        foreach (var id in new[] { "a1", "a2", "a3" })
+            await transport.SendAsync(Message("orders", id, "A"), CancellationToken.None);
+
+        // The owner has room in its window for a2 and a3, but its single slot is taken by a1, so only another consumer could take them.
+        var first = await StartAsync(transport, Endpoint("orders", ordered: true, window: 3, concurrency: 1), async (delivery, _) =>
+        {
+            lock (seen)
+                seen.Add($"first:{delivery.MessageId}");
+
+            await release.Task;
+            return new Acknowledge();
+        });
+        await WaitUntilAsync(() => seen.Contains("first:a1"));
+
+        await transport.SendAsync(Message("orders", "b1", "B"), CancellationToken.None);
+        var second = await StartAsync(transport, Endpoint("orders", ordered: true, window: 3), (delivery, _) =>
+        {
+            lock (seen)
+                seen.Add($"second:{delivery.MessageId}");
+
+            return Task.FromResult<Disposition>(new Acknowledge());
+        });
+        await WaitUntilAsync(() => seen.Contains("second:b1"));
+        await Task.Delay(200);
+        var whileHeld = seen.ToArray();
+
+        release.SetResult();
+        await WaitUntilAsync(() => seen.Count == 4);
+        await first.StopAsync(CancellationToken.None);
+        await second.StopAsync(CancellationToken.None);
+
+        // Key B flowed on the second consumer and key A was not split while the first held its head. Once that was settled the key was free
+        // again, and its messages followed in publish order, whichever consumer took them.
+        await Assert.That(whileHeld).IsEquivalentTo(["first:a1", "second:b1"]);
+        await Assert.That(string.Join(",", seen.Where(entry => entry.Contains(":a")).Select(entry => entry[(entry.IndexOf(':') + 1)..]))).IsEqualTo("a1,a2,a3");
+        await Assert.That(transport.KeysInFlight("orders")).IsEqualTo(0);
+    }
+
+    [Test]
+    public async Task Let_the_owner_of_a_key_fill_its_own_window_and_take_the_next_message_while_another_consumer_takes_other_keys()
+    {
+        var transport = new InMemoryTransport();
+        var gates = new System.Collections.Concurrent.ConcurrentDictionary<string, TaskCompletionSource>();
+        TaskCompletionSource Gate(string id) => gates.GetOrAdd(id, _ => new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously));
+        var seen = new List<string>();
+        foreach (var id in new[] { "a1", "a2", "a3", "a4" })
+            await transport.SendAsync(Message("orders", id, "A"), CancellationToken.None);
+
+        // Three slots, a window of three: the owner fills its window with a1 to a3 and holds all of them.
+        var first = await StartAsync(transport, Endpoint("orders", ordered: true, window: 3, concurrency: 3), async (delivery, _) =>
+        {
+            lock (seen)
+                seen.Add($"first:{delivery.MessageId}");
+
+            await Gate(delivery.MessageId).Task;
+            return new Acknowledge();
+        });
+        await WaitUntilAsync(() => seen.Count == 3);
+
+        await transport.SendAsync(Message("orders", "b1", "B"), CancellationToken.None);
+        var second = await StartAsync(transport, Endpoint("orders", ordered: true, window: 3), (delivery, _) =>
+        {
+            lock (seen)
+                seen.Add($"second:{delivery.MessageId}");
+
+            return Task.FromResult<Disposition>(new Acknowledge());
+        });
+        await WaitUntilAsync(() => seen.Contains("second:b1"));
+        await Task.Delay(200);
+        var whileFull = seen.ToArray();
+
+        // A slot frees up: the next message of the key goes to the owner, not to the other consumer.
+        Gate("a1").SetResult();
+        await WaitUntilAsync(() => seen.Contains("first:a4"));
+        foreach (var id in new[] { "a2", "a3", "a4" })
+            Gate(id).SetResult();
+
+        await WaitUntilAsync(() => transport.KeysInFlight("orders") == 0 && transport.Pending("orders") == 0);
+        await first.StopAsync(CancellationToken.None);
+        await second.StopAsync(CancellationToken.None);
+
+        await Assert.That(whileFull).IsEquivalentTo(["first:a1", "first:a2", "first:a3", "second:b1"]);
+        await Assert.That(seen.Count(entry => entry.StartsWith("second:"))).IsEqualTo(1);
     }
 
     [Test]

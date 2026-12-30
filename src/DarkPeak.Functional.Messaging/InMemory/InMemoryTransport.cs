@@ -212,7 +212,7 @@ public sealed class InMemoryTransport : IMessageTransport, IRequestReplyTranspor
                     await _slots.WaitAsync(_stop.Token);
 
                     var changed = queue.Changed;
-                    if (!queue.TryTakeKeyed(window, out var envelope))
+                    if (!queue.TryTakeKeyed(this, window, out var envelope))
                     {
                         _slots.Release();
                         await changed.WaitAsync(_stop.Token);
