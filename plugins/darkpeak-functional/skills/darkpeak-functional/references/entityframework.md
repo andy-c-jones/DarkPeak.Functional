@@ -58,6 +58,19 @@ public Task<Result<int, Error>> AddAllAsync(IEnumerable<NewProduct> products, Ca
         cancellationToken);
 ```
 
+Caller cancellation is never an `Error`: it propagates as `OperationCanceledException`. A database timeout is the core `TimeoutError`, which does not derive from `EntityFrameworkError`, so match it on its own:
+
+```csharp
+public static string Describe(Error error) => error switch
+{
+    NotFoundError notFound => notFound.Message,
+    ConcurrencyError concurrency => $"Changed by someone else: {string.Join(", ", concurrency.ConflictingEntries)}",
+    SaveChangesError { SqlState: "23505" } => "That value already exists",
+    TimeoutError => "The database did not respond in time",
+    Error other => other.Message,
+};
+```
+
 ## Do not hand-roll
 
 - `try { await db.SaveChangesAsync() } catch (DbUpdateConcurrencyException)`; use `SaveChangesResultAsync` and switch on `ConcurrencyError` / `SaveChangesError`.
