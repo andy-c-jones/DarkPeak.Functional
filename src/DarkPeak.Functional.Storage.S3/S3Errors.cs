@@ -160,7 +160,7 @@ internal static class S3Errors
             ? error
             : error with
             {
-                Metadata = new Dictionary<string, object>(error.Metadata ?? [], StringComparer.Ordinal)
+                Metadata = new Dictionary<string, object>(error.Metadata ?? new Dictionary<string, object>(), StringComparer.Ordinal)
                 {
                     ["requestId"] = requestId,
                 },
