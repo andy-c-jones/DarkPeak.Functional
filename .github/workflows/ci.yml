@@ -323,7 +323,7 @@ jobs:
     env:
       HUSKY: 0
       SERVICEBUS_PROJECT: tests/DarkPeak.Functional.Messaging.AzureServiceBus.Tests
-      DARKPEAK_SERVICEBUS_CONNECTION_STRING: Endpoint=sb://localhost;SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;
+      DARKPEAK_SERVICEBUS_CONNECTION_STRING: Endpoint=sb://127.0.0.1;SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;
 
     steps:
       - name: Checkout
@@ -362,6 +362,22 @@ jobs:
           echo "::error::The emulator did not become healthy."
           docker logs servicebus-emulator || true
           exit 1
+
+      # The port is published on the IPv4 loopback only, and the connection string names 127.0.0.1 rather than localhost
+      # because localhost may resolve to ::1 first. This step prints how the runner reaches the AMQP port, so a
+      # communication failure in the next step can be told apart from a broker that is not ready.
+      - name: Show how the emulator's AMQP port is reachable
+        shell: bash
+        run: |
+          getent ahosts localhost || true
+          docker port servicebus-emulator || true
+          for address in 127.0.0.1 ::1; do
+            if timeout 3 bash -c "exec 3<>/dev/tcp/$address/5672"; then
+              echo "tcp $address:5672 accepts connections"
+            else
+              echo "tcp $address:5672 does not accept connections"
+            fi
+          done
 
       - name: Run the transport contract against the emulator
         run: >
