@@ -161,6 +161,9 @@ internal static class MessagingTelemetry
                 links.Add(new ActivityLink(context));
         }
 
+        // A batch span is a root with links, never the child of whatever span the transport's thread happens to carry (the in-memory transport
+        // delivers on the publisher's flow). The batch runs on its own task, so clearing the ambient activity here affects nobody else.
+        Activity.Current = null;
         var activity = Source.StartActivity($"process {queue}", ActivityKind.Consumer, parentContext: default, links: links);
         activity?.SetTag("messaging.system", system);
         activity?.SetTag("messaging.destination.name", queue);

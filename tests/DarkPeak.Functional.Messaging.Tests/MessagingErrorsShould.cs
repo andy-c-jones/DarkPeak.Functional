@@ -102,4 +102,33 @@ public sealed class MessagingErrorsShould
         await Assert.That(tracedOnTheWire.Metadata!["Keep"]).IsEqualTo("this");
         await Assert.That(traced.Metadata!.ContainsKey("StackTrace")).IsTrue();
     }
+
+    [Test]
+    public async Task Hide_an_unexpected_exception_that_is_nested_in_a_transient_or_permanent_wrapper()
+    {
+        var secret = new InternalError { Message = "connection string Server=prod;Password=hunter2", ExceptionType = "SqlException" };
+        Error[] wrapped = [secret.AsTransient(TimeSpan.FromSeconds(2)), secret.AsPermanent(), secret.AsTransient().AsPermanent()];
+
+        foreach (var error in wrapped)
+        {
+            var onTheWire = error.ForTheWire();
+
+            await Assert.That(JsonSerializer.Serialize(onTheWire, Json)).DoesNotContain("hunter2");
+            await Assert.That(onTheWire.Cause()).IsTypeOf<InternalError>();
+            await Assert.That(onTheWire.GetType()).IsEqualTo(error.GetType());
+        }
+
+        // What the wrapper decides survives: the delay the failing side asked for.
+        await Assert.That(MessagingErrors.RetryAfterOf(wrapped[0].ForTheWire())).IsEqualTo(TimeSpan.FromSeconds(2));
+    }
+
+    [Test]
+    public async Task Strip_the_stack_trace_from_a_wrapped_error_that_is_not_an_unexpected_exception()
+    {
+        var conflict = new ConflictError { Message = "exists", Metadata = new Dictionary<string, object> { ["StackTrace"] = "at X" } };
+
+        var onTheWire = conflict.AsTransient().ForTheWire();
+
+        await Assert.That(((TransientError)onTheWire).Cause.Metadata!.ContainsKey("StackTrace")).IsFalse();
+    }
 }
