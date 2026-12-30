@@ -72,18 +72,16 @@ public static class ResultExtensions
 
         foreach (var result in results)
         {
-            if (result.IsFailure)
+            switch (result)
             {
-                return result.Match<Result<IEnumerable<T>, TError>>(
-                    success: _ => throw new InvalidOperationException("Unexpected success"),
-                    failure: error => Result.Failure<IEnumerable<T>, TError>(error)
-                );
+                case Success<T, TError>(var value):
+                    values.Add(value);
+                    break;
+                case Failure<T, TError>(var error):
+                    return Result.Failure<IEnumerable<T>, TError>(error);
+                case null:
+                    throw NullResult(nameof(results));
             }
-
-            values.Add(result.Match(
-                success: value => value,
-                failure: _ => throw new InvalidOperationException("Unexpected failure")
-            ));
         }
 
         return Result.Success<IEnumerable<T>, TError>(values);
@@ -104,13 +102,16 @@ public static class ResultExtensions
 
         foreach (var result in results)
         {
-            if (result.IsSuccess)
+            switch (result)
             {
-                values.Add(result.Match(success: v => v, failure: _ => default!));
-            }
-            else
-            {
-                errors.Add(result.Match(success: _ => default!, failure: e => e));
+                case Success<T, ValidationError>(var value):
+                    values.Add(value);
+                    break;
+                case Failure<T, ValidationError>(var error):
+                    errors.Add(error);
+                    break;
+                case null:
+                    throw NullResult(nameof(results));
             }
         }
 
@@ -144,12 +145,15 @@ public static class ResultExtensions
     {
         foreach (var result in source)
         {
-            if (result.IsSuccess)
+            switch (result)
             {
-                yield return result.Match(
-                    success: value => value,
-                    failure: _ => throw new InvalidOperationException("Unexpected failure")
-                );
+                case Success<T, TError>(var value):
+                    yield return value;
+                    break;
+                case Failure<T, TError>:
+                    break;
+                case null:
+                    throw NullResult(nameof(source));
             }
         }
     }
@@ -170,13 +174,16 @@ public static class ResultExtensions
 
         foreach (var result in source)
         {
-            if (result.IsSuccess)
+            switch (result)
             {
-                successes.Add(result.Match(success: v => v, failure: _ => default!));
-            }
-            else
-            {
-                failures.Add(result.Match(success: _ => default!, failure: e => e));
+                case Success<T, TError>(var value):
+                    successes.Add(value);
+                    break;
+                case Failure<T, TError>(var error):
+                    failures.Add(error);
+                    break;
+                case null:
+                    throw NullResult(nameof(source));
             }
         }
 
@@ -203,17 +210,16 @@ public static class ResultExtensions
 
         foreach (var item in source)
         {
-            var result = func(item);
-            if (result.IsFailure)
+            switch (func(item))
             {
-                return result.Match<Result<IEnumerable<TResult>, TError>>(
-                    success: _ => throw new InvalidOperationException("Unexpected success"),
-                    failure: error => Result.Failure<IEnumerable<TResult>, TError>(error));
+                case Success<TResult, TError>(var value):
+                    values.Add(value);
+                    break;
+                case Failure<TResult, TError>(var error):
+                    return Result.Failure<IEnumerable<TResult>, TError>(error);
+                case null:
+                    throw NullFunctionResult(nameof(func));
             }
-
-            values.Add(result.Match(
-                success: v => v,
-                failure: _ => throw new InvalidOperationException("Unexpected failure")));
         }
 
         return Result.Success<IEnumerable<TResult>, TError>(values);
@@ -312,17 +318,16 @@ public static class ResultExtensions
 
         foreach (var task in tasks)
         {
-            var result = await task;
-            if (result.IsFailure)
+            switch (await task)
             {
-                return result.Match<Result<IEnumerable<T>, TError>>(
-                    success: _ => throw new InvalidOperationException("Unexpected success"),
-                    failure: error => Result.Failure<IEnumerable<T>, TError>(error));
+                case Success<T, TError>(var value):
+                    values.Add(value);
+                    break;
+                case Failure<T, TError>(var error):
+                    return Result.Failure<IEnumerable<T>, TError>(error);
+                case null:
+                    throw NullResult(nameof(tasks));
             }
-
-            values.Add(result.Match(
-                success: v => v,
-                failure: _ => throw new InvalidOperationException("Unexpected failure")));
         }
 
         return Result.Success<IEnumerable<T>, TError>(values);
@@ -346,17 +351,16 @@ public static class ResultExtensions
 
         foreach (var item in source)
         {
-            var result = await func(item);
-            if (result.IsFailure)
+            switch (await func(item))
             {
-                return result.Match<Result<IEnumerable<TResult>, TError>>(
-                    success: _ => throw new InvalidOperationException("Unexpected success"),
-                    failure: error => Result.Failure<IEnumerable<TResult>, TError>(error));
+                case Success<TResult, TError>(var value):
+                    values.Add(value);
+                    break;
+                case Failure<TResult, TError>(var error):
+                    return Result.Failure<IEnumerable<TResult>, TError>(error);
+                case null:
+                    throw NullFunctionResult(nameof(func));
             }
-
-            values.Add(result.Match(
-                success: v => v,
-                failure: _ => throw new InvalidOperationException("Unexpected failure")));
         }
 
         return Result.Success<IEnumerable<TResult>, TError>(values);
@@ -378,14 +382,16 @@ public static class ResultExtensions
 
         foreach (var task in tasks)
         {
-            var result = await task;
-            if (result.IsSuccess)
+            switch (await task)
             {
-                successes.Add(result.Match(success: v => v, failure: _ => default!));
-            }
-            else
-            {
-                failures.Add(result.Match(success: _ => default!, failure: e => e));
+                case Success<T, TError>(var value):
+                    successes.Add(value);
+                    break;
+                case Failure<T, TError>(var error):
+                    failures.Add(error);
+                    break;
+                case null:
+                    throw NullResult(nameof(tasks));
             }
         }
 
@@ -407,12 +413,15 @@ public static class ResultExtensions
 
         foreach (var task in tasks)
         {
-            var result = await task;
-            if (result.IsSuccess)
+            switch (await task)
             {
-                values.Add(result.Match(
-                    success: v => v,
-                    failure: _ => throw new InvalidOperationException("Unexpected failure")));
+                case Success<T, TError>(var value):
+                    values.Add(value);
+                    break;
+                case Failure<T, TError>:
+                    break;
+                case null:
+                    throw NullResult(nameof(tasks));
             }
         }
 
@@ -484,4 +493,10 @@ public static class ResultExtensions
         var results = await Task.WhenAll(tasks);
         return results.Choose();
     }
+
+    private static ArgumentException NullResult(string paramName) =>
+        new("The sequence contains a null result.", paramName);
+
+    private static InvalidOperationException NullFunctionResult(string functionName) =>
+        new($"The function '{functionName}' returned null instead of a result.");
 }

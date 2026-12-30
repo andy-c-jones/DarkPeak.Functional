@@ -43,16 +43,21 @@ public sealed record RetryPolicy
         {
             lastResult = func();
 
-            if (lastResult.IsSuccess)
-                return lastResult;
+            TError error;
+            switch (lastResult)
+            {
+                case Success<T, TError>:
+                    return lastResult;
+                case Failure<T, TError>(var failureError):
+                    error = failureError;
+                    break;
+                case null:
+                    throw NullResult();
+            }
 
             var shouldRetry = attempt < MaxAttempts;
             if (!shouldRetry)
                 break;
-
-            var error = lastResult.Match<TError>(
-                success: _ => throw new InvalidOperationException("Unexpected success"),
-                failure: e => e);
 
             if (RetryPredicate is not null && !RetryPredicate(error))
                 break;
@@ -80,16 +85,21 @@ public sealed record RetryPolicy
         {
             lastResult = await func();
 
-            if (lastResult.IsSuccess)
-                return lastResult;
+            TError error;
+            switch (lastResult)
+            {
+                case Success<T, TError>:
+                    return lastResult;
+                case Failure<T, TError>(var failureError):
+                    error = failureError;
+                    break;
+                case null:
+                    throw NullResult();
+            }
 
             var shouldRetry = attempt < MaxAttempts;
             if (!shouldRetry)
                 break;
-
-            var error = lastResult.Match<TError>(
-                success: _ => throw new InvalidOperationException("Unexpected success"),
-                failure: e => e);
 
             if (RetryPredicate is not null && !RetryPredicate(error))
                 break;
@@ -123,16 +133,21 @@ public sealed record RetryPolicy
 
             lastResult = await func(cancellationToken);
 
-            if (lastResult.IsSuccess)
-                return lastResult;
+            TError error;
+            switch (lastResult)
+            {
+                case Success<T, TError>:
+                    return lastResult;
+                case Failure<T, TError>(var failureError):
+                    error = failureError;
+                    break;
+                case null:
+                    throw NullResult();
+            }
 
             var shouldRetry = attempt < MaxAttempts;
             if (!shouldRetry)
                 break;
-
-            var error = lastResult.Match<TError>(
-                success: _ => throw new InvalidOperationException("Unexpected success"),
-                failure: e => e);
 
             if (RetryPredicate is not null && !RetryPredicate(error))
                 break;
@@ -146,6 +161,9 @@ public sealed record RetryPolicy
 
         return lastResult!;
     }
+
+    private static InvalidOperationException NullResult() =>
+        new("The retried function returned null instead of a result.");
 }
 
 /// <summary>

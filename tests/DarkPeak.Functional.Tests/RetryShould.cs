@@ -352,6 +352,19 @@ public class RetryShould
         Assert.Throws<ArgumentOutOfRangeException>(() => Retry.WithMaxAttempts(-1));
     }
 
+    [Test]
+    public async Task Execute_throws_when_function_returns_null()
+    {
+        var attempts = 0;
+
+        await Assert.That(() => Retry.WithMaxAttempts(3).Execute<int, Error>(() =>
+        {
+            attempts++;
+            return null!;
+        })).Throws<InvalidOperationException>();
+        await Assert.That(attempts).IsEqualTo(1);
+    }
+
     #endregion
 
     #region Full scenario

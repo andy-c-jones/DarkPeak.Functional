@@ -128,15 +128,7 @@ public static class MemoizeResult
                 if (cached is Some<TValue> some)
                     return Result.Success<TValue, TError>(some.Value);
 
-                var result = func(key);
-                result.Match(
-                    success: value =>
-                    {
-                        cache.Add(key, value);
-                        return value;
-                    },
-                    failure: _ => default!);
-                return result;
+                return CacheSuccess(func(key), value => cache.Add(key, value));
             };
         }
         else
@@ -148,15 +140,7 @@ public static class MemoizeResult
                 if (cache.TryGetValue(key, out var cached))
                     return Result.Success<TValue, TError>(cached);
 
-                var result = func(key);
-                result.Match(
-                    success: value =>
-                    {
-                        cache.TryAdd(key, value);
-                        return value;
-                    },
-                    failure: _ => default!);
-                return result;
+                return CacheSuccess(func(key), value => cache.TryAdd(key, value));
             };
         }
     }
@@ -166,34 +150,33 @@ public static class MemoizeResult
         Func<TKey, Task<Result<TValue, TError>>> func,
         MemoizeCache<TKey, TValue> cache)
         where TKey : notnull
-        where TError : Error
-    {
-        var result = await func(key);
-        result.Match(
-            success: value =>
-            {
-                cache.Add(key, value);
-                return value;
-            },
-            failure: _ => default!);
-        return result;
-    }
+        where TError : Error =>
+        CacheSuccess(await func(key), value => cache.Add(key, value));
 
     private static async Task<Result<TValue, TError>> ExecuteAndCacheSimple<TKey, TValue, TError>(
         TKey key,
         Func<TKey, Task<Result<TValue, TError>>> func,
         ConcurrentDictionary<TKey, TValue> cache)
         where TKey : notnull
+        where TError : Error =>
+        CacheSuccess(await func(key), value => cache.TryAdd(key, value));
+
+    private static Result<TValue, TError> CacheSuccess<TValue, TError>(
+        Result<TValue, TError> result,
+        Action<TValue> cacheValue)
         where TError : Error
     {
-        var result = await func(key);
-        result.Match(
-            success: value =>
-            {
-                cache.TryAdd(key, value);
-                return value;
-            },
-            failure: _ => default!);
+        switch (result)
+        {
+            case Success<TValue, TError>(var value):
+                cacheValue(value);
+                break;
+            case Failure<TValue, TError>:
+                break;
+            case null:
+                throw new InvalidOperationException("The memoized function returned null instead of a result.");
+        }
+
         return result;
     }
 }

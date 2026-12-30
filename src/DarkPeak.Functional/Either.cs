@@ -7,7 +7,7 @@ namespace DarkPeak.Functional;
 /// </summary>
 /// <typeparam name="TLeft">The type of the left value.</typeparam>
 /// <typeparam name="TRight">The type of the right value.</typeparam>
-public abstract record Either<TLeft, TRight>
+public closed record Either<TLeft, TRight>
 {
     /// <summary>
     /// Gets a value indicating whether this either contains a left value.

@@ -328,6 +328,17 @@ public class CircuitBreakerShould
             .Throws<ArgumentOutOfRangeException>();
     }
 
+    [Test]
+    public async Task Execute_throws_when_function_returns_null_without_recording_an_outcome()
+    {
+        var breaker = CircuitBreaker.WithFailureThreshold(1);
+
+        await Assert.That(() => breaker.Execute<int, Error>(() => null!))
+            .Throws<InvalidOperationException>();
+        await Assert.That(breaker.GetSnapshot().State).IsEqualTo(CircuitBreakerState.Closed);
+        await Assert.That(breaker.GetSnapshot().ConsecutiveFailures).IsEqualTo(0);
+    }
+
     #endregion
 
     #region GetSnapshot
