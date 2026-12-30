@@ -1,6 +1,8 @@
+using Amazon.SQS;
 using Azure.Core;
 using Confluent.Kafka;
 using DarkPeak.Functional.Messaging;
+using DarkPeak.Functional.Messaging.AmazonSqs;
 using DarkPeak.Functional.Messaging.AzureServiceBus;
 using DarkPeak.Functional.Messaging.Kafka;
 using DarkPeak.Functional.Messaging.RabbitMQ;
@@ -47,6 +49,24 @@ public static class ProviderRegistration
     public static IServiceCollection AddServiceBusMessaging(this IServiceCollection services, string connectionString) =>
         services.AddDarkPeakMessaging(messaging => messaging
             .UseAzureServiceBus(connectionString)
+            .MapPublisher<OrderPlaced>("orders")
+            .AddConsumer<OrderPlaced, OrderPlacedHandler>(options => options with { Queue = "orders" }));
+
+    // A consumer creates its queue and its dead-letter queue ("orders-dead-letter") when they do not exist, and an ordered consumer
+    // needs a FIFO queue ("orders.fifo"). The client comes from the AWS SDK's default credential chain, or from an IAmazonSQS that
+    // is registered in the container.
+    public static IServiceCollection AddSqsMessaging(this IServiceCollection services, string region) =>
+        services.AddDarkPeakMessaging(messaging => messaging
+            .UseAmazonSqs(options => options.Region = region)
+            .MapPublisher<OrderPlaced>("orders")
+            .AddConsumer<OrderPlaced, OrderPlacedHandler>(options => options with { Queue = "orders" }));
+
+    // When infrastructure code owns the queues (and their dead-letter queues), a consumer only resolves them. Request/reply still
+    // creates a private "darkpeak-reply-" queue per requester, which needs sqs:CreateQueue and sqs:TagQueue. DeliverAfter is
+    // SQS's native delay (up to 900 seconds, not on a FIFO queue, where it is rejected).
+    public static IServiceCollection AddProvisionedSqsMessaging(this IServiceCollection services, IAmazonSQS client) =>
+        services.AddDarkPeakMessaging(messaging => messaging
+            .UseAmazonSqs(client, options => options.CreateTopology = false)
             .MapPublisher<OrderPlaced>("orders")
             .AddConsumer<OrderPlaced, OrderPlacedHandler>(options => options with { Queue = "orders" }));
 }

@@ -1,6 +1,10 @@
+using Amazon.Runtime;
+using Amazon.SQS;
 using DarkPeak.Functional.Messaging;
+using DarkPeak.Functional.Messaging.AmazonSqs;
 using Examples.Messaging;
 using Examples.MessagingOutbox;
+using Examples.MessagingProviders;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -126,5 +130,33 @@ public sealed class MessagingExamplesShould
         await RunAsync(services => services.AddSingleton<IBilling>(billing).AddOrderedOrders(), _ => Task.CompletedTask);
         await RunAsync(services => services.AddOrderImport(), _ => Task.CompletedTask);
         await RunAsync(services => services.AddInMemoryOutbox(), _ => Task.CompletedTask);
+    }
+
+    // The SQS registrations are resolved without starting the consumers, because nothing listens on the address of the client.
+    [Test]
+    public async Task Resolve_the_sqs_registrations_through_a_real_container()
+    {
+        using var client = new AmazonSQSClient(
+            new BasicAWSCredentials("key", "secret"),
+            new AmazonSQSConfig { ServiceURL = "http://localhost:9", AuthenticationRegion = "us-east-1" });
+
+        var registrations = new Action<IServiceCollection>[]
+        {
+            services => services.AddSingleton<IAmazonSQS>(client).AddSqsMessaging("eu-west-1"),
+            services => services.AddProvisionedSqsMessaging(client),
+        };
+
+        foreach (var register in registrations)
+        {
+            var services = new ServiceCollection();
+            services.AddLogging();
+            services.AddSingleton<IBilling>(new RecordingBilling());
+            register(services);
+            await using var provider = services.BuildServiceProvider(new ServiceProviderOptions { ValidateOnBuild = true, ValidateScopes = true });
+
+            await Assert.That(provider.GetRequiredService<IMessageTransport>()).IsTypeOf<SqsTransport>();
+            await Assert.That(provider.GetRequiredService<IMessagePublisher>()).IsNotNull();
+            await Assert.That(provider.GetServices<IHostedService>().Any()).IsTrue();
+        }
     }
 }
