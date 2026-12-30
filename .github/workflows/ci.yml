@@ -104,3 +104,129 @@ jobs:
         with:
           name: nupkg
           path: ./nupkg/*.nupkg
+
+  # The local store publishes with a different primitive on each platform (a no-replace move on Windows, a hard link on
+  # Linux and macOS), so its suite, including the cross-process race and the killed-writer case, has to pass on all three.
+  storage-platforms:
+    name: Storage (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 11.0.x
+
+      - name: Test the local store
+        run: >
+          dotnet test --project tests/DarkPeak.Functional.Storage.Tests --configuration Release
+          --report-trx --results-directory TestResults/storage
+
+      - name: Check that the cross-process cases ran and passed
+        if: success() || failure()
+        shell: bash
+        run: |
+          trx=$(find TestResults/storage -name '*.trx' | head -n 1)
+          test -n "$trx" || { echo "::error::no test result file was written"; exit 1; }
+          for name in \
+            Pick_exactly_one_winner_for_every_key_when_separate_processes_create_it_at_once \
+            Publish_nothing_when_a_writer_process_is_killed_in_the_middle_of_an_upload; do
+            if ! grep -Eq "testName=\"$name[^\"]*\"[^>]*outcome=\"Passed\"" "$trx"; then
+              echo "::error::$name did not run and pass on ${{ matrix.os }}"
+              exit 1
+            fi
+          done
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: storage-trx-${{ matrix.os }}
+          path: TestResults/storage/**/*.trx
+
+  # Runs the shared contract suite against Azurite and an S3-compatible emulator. Emulators prove the contract, not
+  # the services: opt-in parity (storage-parity.yml) covers real Azure and AWS.
+  storage-emulators:
+    name: Storage emulators (Azurite, S3-compatible)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      DARKPEAK_AZURITE_BLOB_CONNECTION_STRING: UseDevelopmentStorage=true
+      DARKPEAK_S3_EMULATOR_ENDPOINT: http://127.0.0.1:7070
+      # versitygw's POSIX backend keeps objects as files, so it cannot hold a key and a key below it together.
+      DARKPEAK_S3_EMULATOR_PREFIX_CONFLICT: '1'
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 11.0.x
+
+      - name: Start Azurite
+        run: >
+          docker run -d --name azurite -p 127.0.0.1:10000:10000
+          mcr.microsoft.com/azure-storage/azurite
+          azurite-blob --blobHost 0.0.0.0 --skipApiVersionCheck
+
+      - name: Start versitygw
+        run: |
+          mkdir -p "$RUNNER_TEMP/versitygw"
+          chmod 777 "$RUNNER_TEMP/versitygw"
+          docker run -d --name versitygw -p 127.0.0.1:7070:7070 \
+            -v "$RUNNER_TEMP/versitygw:/data" \
+            versity/versitygw:latest \
+            --access test --secret test posix /data
+
+      - name: Wait for the emulators
+        shell: bash
+        run: |
+          for port in 10000 7070; do
+            ready=0
+            for attempt in $(seq 1 60); do
+              if (echo > /dev/tcp/127.0.0.1/$port) 2>/dev/null; then ready=1; break; fi
+              sleep 1
+            done
+            if [ "$ready" != 1 ]; then
+              echo "::error::nothing is listening on port $port"
+              docker logs azurite || true
+              docker logs versitygw || true
+              exit 1
+            fi
+          done
+
+      # The summary has to show the emulator suites ran: a skipped fixture would otherwise look like a pass.
+      - name: Test Azure Blob against Azurite
+        shell: bash
+        run: |
+          dotnet test --project tests/DarkPeak.Functional.Storage.AzureBlobs.Tests --configuration Release \
+            --treenode-filter "/*/*/AzureBlobEmulatorContractShould/*" | tee azurite.txt
+          grep -Eq 'succeeded: [1-9]' azurite.txt
+
+      - name: Test S3 against the emulator
+        shell: bash
+        run: |
+          dotnet test --project tests/DarkPeak.Functional.Storage.S3.Tests --configuration Release \
+            --treenode-filter "/*/*/S3EmulatorContractShould/*" | tee s3-emulator.txt
+          grep -Eq 'succeeded: [1-9]' s3-emulator.txt
+
+      - name: Test S3 with the oldest supported SDK
+        run: >
+          dotnet test --project tests/DarkPeak.Functional.Storage.S3.Tests --configuration Release
+          -p:AwsSdkS3Version=4.0.18.3
+
+      - name: Emulator logs
+        if: failure()
+        run: |
+          docker logs azurite || true
+          docker logs versitygw || true

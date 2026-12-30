@@ -242,9 +242,9 @@ The shared contract suite lives in `tests/Shared/Storage` and is linked into eve
 - **Local** runs everywhere, against a temporary root. The suite also runs the Unix publish path on Windows, and proves create-only across processes with a helper executable, including a writer killed mid-upload.
 - **Azure Blob** runs against [Azurite](https://learn.microsoft.com/azure/storage/common/storage-use-azurite) when `DARKPEAK_AZURITE_BLOB_CONNECTION_STRING` is set (start Azurite with `--skipApiVersionCheck` unless its version supports the SDK's service version).
 - **S3** runs against an S3-compatible emulator when `DARKPEAK_S3_EMULATOR_ENDPOINT` is set (and `DARKPEAK_S3_EMULATOR_PREFIX_CONFLICT=1` for one that refuses a prefix conflict, like a file-system-backed one). Leave `DARKPEAK_S3_EMULATOR_WHEN_REQUIRED` unset.
-- **Real-cloud parity** is opt-in and never runs by default: set `DARKPEAK_STORAGE_PARITY=1` and `DARKPEAK_STORAGE_PARITY_RUN_ID` with `DARKPEAK_AZURE_BLOB_CONTAINER_URL` (Azure, a container URL with credentials your environment provides) and/or `DARKPEAK_S3_PARITY_BUCKET` (with optional `DARKPEAK_S3_PARITY_REGION`). Enabling parity without its inputs fails loudly, and every test writes under `parity/<run id>/`.
+- **Real-cloud parity** is opt-in and never runs by default: set `DARKPEAK_STORAGE_PARITY=1` and `DARKPEAK_STORAGE_PARITY_RUN_ID` with `DARKPEAK_AZURE_BLOB_CONTAINER_URL` (Azure; a container URL with a SAS token is used as it is, any other URL with `DefaultAzureCredential`) and/or `DARKPEAK_S3_PARITY_BUCKET` (with optional `DARKPEAK_S3_PARITY_REGION`; credentials come from the SDK's default chain). Enabling parity without its inputs fails loudly, and every test writes under `parity/<run id>/`, which the suite deletes afterwards. The repository's manual `storage-parity.yml` workflow runs it.
 
-Skipped fixtures show as skipped, not passed, in the test report.
+Skipped fixtures show as skipped, not passed, in the test report. The repository's CI runs the local suite on Linux, macOS and Windows, the Azure suite against Azurite and the S3 suite against an S3-compatible gateway (versitygw); the opt-in parity workflow is started by hand.
 
 ## Notes
 
