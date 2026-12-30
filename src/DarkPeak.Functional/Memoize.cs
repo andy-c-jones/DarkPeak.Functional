@@ -8,6 +8,7 @@ namespace DarkPeak.Functional;
 /// Abstraction for an external cache provider (e.g. Redis, SQL, etc.).
 /// Implement this interface to plug a distributed cache into memoized functions.
 /// The provider is responsible for its own serialization and transport concerns.
+/// Calls for different keys may run concurrently, including synchronous reads and writes.
 /// </summary>
 public interface ICacheProvider<TKey, TValue>
 {
@@ -138,38 +139,42 @@ public sealed record MemoizeOptions
 
 /// <summary>
 /// Provides factory methods to create memoized (cached) versions of functions.
-/// Thread-safe. Supports TTL expiration and LRU eviction.
+/// Thread-safe. Concurrent calls share one attempt per key. Only returned values are cached,
+/// never exceptions or cancellation. Supports TTL expiration and LRU eviction.
 /// </summary>
 public static class Memoize
 {
     /// <summary>
     /// Memoizes a zero-argument function (lazy singleton).
-    /// The function is called at most once; subsequent calls return the cached result.
+    /// Calls share each attempt. The first successful value is cached; a throw allows another attempt.
     /// </summary>
     public static Func<TResult> Func<TResult>(Func<TResult> func)
     {
-        var lazy = new Lazy<TResult>(func, LazyThreadSafetyMode.ExecutionAndPublication);
-        return () => lazy.Value;
+        ArgumentNullException.ThrowIfNull(func);
+        Lazy<TResult>? lazy = null;
+        lazy = new Lazy<TResult>(Load);
+        return () => Volatile.Read(ref lazy).Value;
+
+        TResult Load()
+        {
+            try
+            {
+                return func();
+            }
+            catch
+            {
+                // Replace the attempt before Lazy releases its waiters; they still see this exception.
+                Volatile.Write(ref lazy, new Lazy<TResult>(Load));
+                throw;
+            }
+        }
     }
 
     /// <summary>
     /// Memoizes a single-argument function with an unbounded, never-expiring cache.
     /// </summary>
     public static Func<T, TResult> Func<T, TResult>(Func<T, TResult> func) where T : notnull
-    {
-        var cache = new ConcurrentDictionary<T, TResult>();
-        return arg =>
-        {
-            if (cache.TryGetValue(arg, out var cached))
-            {
-                CacheTelemetry.RecordHit(null, fromProvider: false);
-                return cached;
-            }
-
-            CacheTelemetry.RecordMiss(null);
-            return cache.GetOrAdd(arg, func);
-        };
-    }
+        => Func(func, static options => options);
 
     /// <summary>
     /// Memoizes a single-argument function with configurable options (TTL, max size, distributed cache).
@@ -178,10 +183,8 @@ public static class Memoize
         Func<T, TResult> func,
         Func<MemoizeOptions, MemoizeOptions> configure) where T : notnull
     {
-        var options = configure(new MemoizeOptions());
-        var provider = options.CacheProvider as ICacheProvider<T, TResult>;
-        var cache = new MemoizeCache<T, TResult>(options, provider);
-        return arg => cache.GetOrAdd(arg, func);
+        var cache = new MemoizeCache<T, TResult>(configure(new MemoizeOptions()));
+        return cache.CreateSync(func, static value => value, static value => (true, value));
     }
 
     /// <summary>
@@ -189,22 +192,7 @@ public static class Memoize
     /// </summary>
     public static Func<T1, T2, TResult> Func<T1, T2, TResult>(Func<T1, T2, TResult> func)
         where T1 : notnull where T2 : notnull
-    {
-        var cache = new ConcurrentDictionary<(T1, T2), TResult>();
-        Func<(T1, T2), TResult> compute = key => func(key.Item1, key.Item2);
-        return (a, b) =>
-        {
-            var key = (a, b);
-            if (cache.TryGetValue(key, out var cached))
-            {
-                CacheTelemetry.RecordHit(null, fromProvider: false);
-                return cached;
-            }
-
-            CacheTelemetry.RecordMiss(null);
-            return cache.GetOrAdd(key, compute);
-        };
-    }
+        => Func(func, static options => options);
 
     /// <summary>
     /// Memoizes a two-argument function with configurable options (TTL, max size, distributed cache).
@@ -214,58 +202,28 @@ public static class Memoize
         Func<MemoizeOptions, MemoizeOptions> configure)
         where T1 : notnull where T2 : notnull
     {
-        var options = configure(new MemoizeOptions());
-        var provider = options.CacheProvider as ICacheProvider<(T1, T2), TResult>;
-        var cache = new MemoizeCache<(T1, T2), TResult>(options, provider);
-        return (a, b) => cache.GetOrAdd((a, b), key => func(key.Item1, key.Item2));
+        var cached = Func<(T1, T2), TResult>(key => func(key.Item1, key.Item2), configure);
+        return (a, b) => cached((a, b));
     }
 
     /// <summary>
     /// Memoizes an async single-argument function with an unbounded, never-expiring cache.
-    /// Concurrent calls for the same key share the same Task (thundering-herd protection).
+    /// Concurrent calls share one computation per key. Exceptions and cancellation are not cached.
     /// </summary>
     public static Func<T, Task<TResult>> FuncAsync<T, TResult>(Func<T, Task<TResult>> func)
         where T : notnull
-    {
-        var cache = new ConcurrentDictionary<T, Lazy<Task<TResult>>>();
-        Func<T, Lazy<Task<TResult>>> create = key =>
-            new Lazy<Task<TResult>>(() => func(key), LazyThreadSafetyMode.ExecutionAndPublication);
-        return arg =>
-        {
-            if (cache.TryGetValue(arg, out var existing))
-            {
-                CacheTelemetry.RecordHit(null, fromProvider: false);
-                return existing.Value;
-            }
-
-            CacheTelemetry.RecordMiss(null);
-            return cache.GetOrAdd(arg, create).Value;
-        };
-    }
+        => FuncAsync(func, static options => options);
 
     /// <summary>
     /// Memoizes an async single-argument function with configurable options (TTL, max size, distributed cache).
-    /// Concurrent calls for the same key share the same Task (thundering-herd protection).
+    /// Concurrent calls share one computation per key. Exceptions and cancellation are not cached.
     /// </summary>
     public static Func<T, Task<TResult>> FuncAsync<T, TResult>(
         Func<T, Task<TResult>> func,
         Func<MemoizeOptions, MemoizeOptions> configure) where T : notnull
     {
-        var options = configure(new MemoizeOptions());
-        var provider = options.CacheProvider as ICacheProvider<T, TResult>;
-        if (provider is not null)
-        {
-            var cache = new MemoizeCache<T, TResult>(options, provider);
-            var loads = new SingleFlight<T, TResult>();
-            return arg => cache.GetOrAddAsync(arg, loads, func, static value => value, static value => (true, value));
-        }
-        else
-        {
-            var cache = new MemoizeCache<T, Lazy<Task<TResult>>>(options, null);
-            return arg => cache.GetOrAdd(
-                arg,
-                key => new Lazy<Task<TResult>>(() => func(key), LazyThreadSafetyMode.ExecutionAndPublication)).Value;
-        }
+        var cache = new MemoizeCache<T, TResult>(configure(new MemoizeOptions()));
+        return cache.CreateAsync(func, static value => value, static value => (true, value));
     }
 }
 
@@ -274,6 +232,7 @@ public static class Memoize
 /// </summary>
 internal sealed class MemoizeCache<TKey, TValue> where TKey : notnull
 {
+    private readonly ConcurrentDictionary<TKey, TValue>? _unbounded;
     private readonly Dictionary<TKey, CacheEntry> _cache = new();
     private readonly LinkedList<TKey> _accessOrder = new();
     private readonly Dictionary<TKey, LinkedListNode<TKey>> _nodes = new();
@@ -283,90 +242,113 @@ internal sealed class MemoizeCache<TKey, TValue> where TKey : notnull
     private readonly string? _name;
     private readonly Action<CacheEvent>? _handler;
 
-    internal MemoizeCache(MemoizeOptions options, ICacheProvider<TKey, TValue>? provider)
+    internal MemoizeCache(MemoizeOptions options)
     {
         _options = options;
-        _provider = provider;
+        _provider = options.CacheProvider as ICacheProvider<TKey, TValue>;
         _name = options.Name;
         _handler = options.CacheEventHandler;
+        if (options.CacheProvider is null && options.MaxSize is null && options.Expiration is null)
+            _unbounded = new ConcurrentDictionary<TKey, TValue>();
     }
 
-    internal TValue GetOrAdd(TKey key, Func<TKey, TValue> factory)
+    internal Func<TKey, TResult> CreateSync<TResult>(
+        Func<TKey, TResult> compute,
+        Func<TValue, TResult> fromCache,
+        Func<TResult, (bool Cache, TValue Value)> toCache)
     {
-        var outcome = new CacheOutcome();
-        try
+        var loads = new SyncSingleFlight<TKey, TResult>();
+        return key =>
         {
-            lock (_lock)
+            var outcome = new CacheOutcome();
+            if (TryGetFromMemory(key, ref outcome, out var cached))
             {
-                return GetOrAddLocked(key, factory, ref outcome);
+                Report(in outcome);
+                return fromCache(cached);
             }
-        }
-        finally
+
+            return GetOrLoad(key, outcome);
+        };
+
+        TResult GetOrLoad(TKey key, CacheOutcome outcome)
         {
-            // Raised after the lock is released so that a handler can safely call back into the cache.
-            Report(in outcome);
+            var load = loads.GetOrStart(key, () =>
+            {
+                // Another load may have completed since the initial lookup.
+                return TryGetFromMemory(key, ref outcome, out var existing)
+                    ? fromCache(existing)
+                    : Load(key, compute, fromCache, toCache, ref outcome);
+            }, out var joined);
+            if (joined)
+            {
+                outcome.Lookup = CacheEventKind.MemoryHit;
+                Report(in outcome);
+                return load.Value;
+            }
+
+            try
+            {
+                return load.Value;
+            }
+            finally
+            {
+                Report(in outcome);
+            }
         }
     }
 
-    private TValue GetOrAddLocked(TKey key, Func<TKey, TValue> factory, ref CacheOutcome outcome)
+    private TResult Load<TResult>(
+        TKey key,
+        Func<TKey, TResult> compute,
+        Func<TValue, TResult> fromCache,
+        Func<TResult, (bool Cache, TValue Value)> toCache,
+        ref CacheOutcome outcome)
     {
-        // L1: check in-memory cache
-        if (TryGetFromMemory(key, ref outcome, out var existing))
-            return existing;
-
-        // L2: check external provider
-        if (_provider is not null)
+        if (_provider?.Get(key) is Some<TValue> some)
         {
-            var fromProvider = _provider.Get(key);
-            if (fromProvider is Some<TValue> some)
-            {
-                // Populate L1 from L2
-                Store(key, some.Value, ref outcome);
-                outcome.Lookup = CacheEventKind.ProviderHit;
-                return some.Value;
-            }
+            Store(key, some.Value, ref outcome);
+            outcome.Lookup = CacheEventKind.ProviderHit;
+            return fromCache(some.Value);
         }
 
-        // Miss everywhere — compute
         outcome.Lookup = CacheEventKind.Miss;
-        var value = factory(key);
+        var result = compute(key);
+        var (cache, value) = toCache(result);
+        if (cache)
+        {
+            Store(key, value, ref outcome);
+            _provider?.Set(key, value, _options.Expiration);
+        }
 
-        // Write to L1
-        Store(key, value, ref outcome);
-
-        // Write to L2
-        _provider?.Set(key, value, _options.Expiration);
-
-        return value;
+        return result;
     }
 
     // Concurrent misses for one key share a single load (provider read, function call and store), so the function
     // runs once. No lock is held while the provider or the function is awaited. A call that joins a load already
-    // in flight counts as a memory hit, as it does for the async overloads without a provider.
-    internal async Task<TResult> GetOrAddAsync<TResult>(
-        TKey key,
-        SingleFlight<TKey, TResult> loads,
+    // in flight counts as a memory hit.
+    internal Func<TKey, Task<TResult>> CreateAsync<TResult>(
         Func<TKey, Task<TResult>> compute,
         Func<TValue, TResult> fromCache,
         Func<TResult, (bool Cache, TValue Value)> toCache)
     {
-        var outcome = new CacheOutcome();
-        TValue? existing;
-        bool hit;
-        lock (_lock)
+        var loads = new SingleFlight<TKey, TResult>();
+        Func<TKey, Task<TResult>> run = key => LoadAsync(key, compute, fromCache, toCache);
+        return async key =>
         {
-            hit = TryGetFromMemory(key, ref outcome, out existing);
-        }
+            var outcome = new CacheOutcome();
+            if (TryGetFromMemory(key, ref outcome, out var existing))
+            {
+                Report(in outcome);
+                return fromCache(existing);
+            }
 
-        Report(in outcome);
-        if (hit)
-            return fromCache(existing!);
+            Report(in outcome);
+            var load = loads.RunAsync(key, run, out var joined);
+            if (joined)
+                Report(new CacheOutcome { Lookup = CacheEventKind.MemoryHit });
 
-        var load = loads.RunAsync(key, k => LoadAsync(k, compute, fromCache, toCache), out var joined);
-        if (joined)
-            Report(new CacheOutcome { Lookup = CacheEventKind.MemoryHit });
-
-        return await load;
+            return await load;
+        };
     }
 
     private async Task<TResult> LoadAsync<TResult>(
@@ -377,17 +359,10 @@ internal sealed class MemoizeCache<TKey, TValue> where TKey : notnull
     {
         // A load that finished between this call's lookup and the start of this load has already stored the value.
         var outcome = new CacheOutcome();
-        TValue? existing;
-        bool hit;
-        lock (_lock)
-        {
-            hit = TryGetFromMemory(key, ref outcome, out existing);
-        }
-
-        if (hit)
+        if (TryGetFromMemory(key, ref outcome, out var existing))
         {
             Report(in outcome);
-            return fromCache(existing!);
+            return fromCache(existing);
         }
 
         if (_provider is not null)
@@ -395,11 +370,7 @@ internal sealed class MemoizeCache<TKey, TValue> where TKey : notnull
             var fromProvider = await _provider.GetAsync(key);
             if (fromProvider is Some<TValue> some)
             {
-                lock (_lock)
-                {
-                    Store(key, some.Value, ref outcome);
-                }
-
+                Store(key, some.Value, ref outcome);
                 outcome.Lookup = CacheEventKind.ProviderHit;
                 Report(in outcome);
                 return fromCache(some.Value);
@@ -416,11 +387,7 @@ internal sealed class MemoizeCache<TKey, TValue> where TKey : notnull
         if (!cache)
             return result;
 
-        lock (_lock)
-        {
-            Store(key, value, ref outcome);
-        }
-
+        Store(key, value, ref outcome);
         Report(in outcome);
 
         if (_provider is not null)
@@ -429,67 +396,23 @@ internal sealed class MemoizeCache<TKey, TValue> where TKey : notnull
         return result;
     }
 
-    /// <summary>
-    /// Attempts to retrieve a value from the cache without computing it.
-    /// Checks L1 (in-memory) and L2 (provider) caches.
-    /// </summary>
-    internal Option<TValue> TryGet(TKey key)
+    private bool TryGetFromMemory(TKey key, ref CacheOutcome outcome, [MaybeNullWhen(false)] out TValue value)
     {
-        var outcome = new CacheOutcome();
-        try
+        if (_unbounded is not null)
         {
-            TValue? existing;
-            bool hit;
-            lock (_lock)
-            {
-                hit = TryGetFromMemory(key, ref outcome, out existing);
-            }
-
-            if (hit)
-                return Option.Some(existing!);
-
-            if (_provider is not null)
-            {
-                var fromProvider = _provider.Get(key);
-                if (fromProvider is Some<TValue> some)
-                {
-                    lock (_lock)
-                    {
-                        Store(key, some.Value, ref outcome);
-                    }
-
-                    outcome.Lookup = CacheEventKind.ProviderHit;
-                    return fromProvider;
-                }
-            }
-
-            outcome.Lookup = CacheEventKind.Miss;
-            return Option.None<TValue>();
+            if (!_unbounded.TryGetValue(key, out value))
+                return false;
+            outcome.Lookup = CacheEventKind.MemoryHit;
+            return true;
         }
-        finally
-        {
-            Report(in outcome);
-        }
-    }
 
-    /// <summary>
-    /// Adds a value to the cache unconditionally, writing to both L1 and L2.
-    /// </summary>
-    internal void Add(TKey key, TValue value)
-    {
-        var outcome = new CacheOutcome();
         lock (_lock)
         {
-            Store(key, value, ref outcome);
+            return TryGetLocked(key, ref outcome, out value);
         }
-
-        Report(in outcome);
-
-        _provider?.Set(key, value, _options.Expiration);
     }
 
-    // Must be called with the lock held.
-    private bool TryGetFromMemory(TKey key, ref CacheOutcome outcome, [MaybeNullWhen(false)] out TValue value)
+    private bool TryGetLocked(TKey key, ref CacheOutcome outcome, [MaybeNullWhen(false)] out TValue value)
     {
         if (_options.UseMemoryCache && _cache.TryGetValue(key, out var existing))
         {
@@ -511,15 +434,23 @@ internal sealed class MemoizeCache<TKey, TValue> where TKey : notnull
         return false;
     }
 
-    // Must be called with the lock held.
     private void Store(TKey key, TValue value, ref CacheOutcome outcome)
     {
+        if (_unbounded is not null)
+        {
+            _unbounded[key] = value;
+            return;
+        }
+
         if (!_options.UseMemoryCache)
             return;
 
-        _cache[key] = new CacheEntry(value, DateTimeOffset.UtcNow);
-        TouchAccessOrder(key);
-        outcome.Evicted += EvictIfNeeded();
+        lock (_lock)
+        {
+            _cache[key] = new CacheEntry(value, DateTimeOffset.UtcNow);
+            TouchAccessOrder(key);
+            outcome.Evicted += EvictIfNeeded();
+        }
     }
 
     // Must be called outside the lock. Cheap when nothing is listening and no handler is registered.
