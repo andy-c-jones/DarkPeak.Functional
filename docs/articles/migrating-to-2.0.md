@@ -18,6 +18,7 @@ DarkPeak.Functional 2.0 is a breaking release for .NET 11 and C# 15. C# 15 can n
 | `TimeoutPolicy`, `CircuitBreakerPolicy`, `BulkheadPolicy`, `ResiliencePolicy` builder methods | Generic over `TError`, cast their own errors at run time | `Result<T, Error>` only: a narrower error is a compile error, so widen it with `MapError` |
 | `TimeoutError` in `ToIResult` and `ToProblemDetails` | 500 Internal Server Error | 504 Gateway Timeout |
 | `HttpClientExtensions` without `JsonSerializerOptions` | `JsonSerializerOptions.Default` for reads and for `PostResultAsync` / `PutResultAsync` bodies (case-sensitive, PascalCase) | `JsonSerializerOptions.Web` everywhere (case-insensitive reads, camelCase bodies) |
+| `Memoize.FuncAsync` with a cache provider, `MemoizeResult.FuncAsync` | Concurrent misses could each run the function; `MemoizeResult` called the provider's synchronous `Get` and `Set` | One computation per key at a time, shared by concurrent callers; `GetAsync` and `SetAsync` |
 
 Everything else stays: `Match`, `MatchAsync`, LINQ support, `Unit`, pipelines, validation, resilience policies, caching and all integration packages.
 
@@ -453,6 +454,21 @@ await httpClient.PostResultAsync<Item>("/api/items", new Item(7, "Widget"));
 ```
 
 If you already pass options, nothing changes. If you call an API that requires PascalCase request bodies, pass `JsonSerializerOptions.Default` (or your own options) to the call.
+
+## Caching
+
+### Concurrent misses share one computation with a cache provider
+
+`Memoize.FuncAsync` with `WithCacheProvider` now runs the function once for concurrent calls that miss the same key, as it already did without a provider. In 1.x each concurrent miss read the provider, ran the function and wrote the provider, so a burst of requests for a cold key reached the expensive call, for example a database or an HTTP API, once per request.
+
+`MemoizeResult.FuncAsync` already shared an in-flight call, but a caller that finished could remove a newer in-flight entry for the same key, and two callers could start the function together, so the function sometimes ran more than once per key.
+
+In 2.0 both use one mechanism:
+
+- The first call that misses runs the provider read, the function and the store. Calls for the same key that arrive meanwhile wait for it and receive its result, its exception or its cancellation (a canceled computation cancels every waiting call, with the same token). No lock is held while the provider or the function is awaited, so other keys are not delayed.
+- Nothing that fails is cached, as before. A `Memoize.FuncAsync` exception (with a provider) and a `MemoizeResult` `Failure` reach every waiting caller, and the next call runs the function again.
+- A call that waits for a computation already in flight raises `CacheEventKind.MemoryHit` and counts as a memory hit in `darkpeak.functional.cache.requests`, as a call that finds the in-flight task without a provider always did. In 1.x every concurrent miss counted as a miss.
+- `MemoizeResult.FuncAsync` now reads and writes a provider with `GetAsync` and `SetAsync`. In 1.x it called the synchronous `Get` and `Set`, which blocked a thread on every Redis round trip.
 
 ## Behavior Notes
 

@@ -56,50 +56,28 @@ public static class MemoizeResult
             var options = configure(new MemoizeOptions());
             var provider = options.CacheProvider as ICacheProvider<TKey, TValue>;
             var cache = new MemoizeCache<TKey, TValue>(options, provider);
-            var inflight = new ConcurrentDictionary<TKey, Task<Result<TValue, TError>>>();
+            var loads = new SingleFlight<TKey, Result<TValue, TError>>();
 
-            return async key =>
-            {
-                // Check cache first (sync L1 path)
-                var cached = cache.TryGet(key);
-                if (cached is Some<TValue> some)
-                    return Result.Success<TValue, TError>(some.Value);
-
-                // Thundering-herd protection: share a single in-flight task per key
-                var task = inflight.GetOrAdd(key, k => ExecuteAndCache(k, func, cache));
-                try
-                {
-                    return await task;
-                }
-                finally
-                {
-                    inflight.TryRemove(key, out _);
-                }
-            };
+            return key => cache.GetOrAddAsync(key, loads, func, Result.Success<TValue, TError>, SuccessValue);
         }
         else
         {
             var cache = new ConcurrentDictionary<TKey, TValue>();
-            var inflight = new ConcurrentDictionary<TKey, Task<Result<TValue, TError>>>();
+            var loads = new SingleFlight<TKey, Result<TValue, TError>>();
 
-            return async key =>
+            return key =>
             {
                 if (cache.TryGetValue(key, out var cached))
                 {
                     CacheTelemetry.RecordHit(null, fromProvider: false);
-                    return Result.Success<TValue, TError>(cached);
+                    return Task.FromResult(Result.Success<TValue, TError>(cached));
                 }
 
-                CacheTelemetry.RecordMiss(null);
-                var task = inflight.GetOrAdd(key, k => ExecuteAndCacheSimple(k, func, cache));
-                try
-                {
-                    return await task;
-                }
-                finally
-                {
-                    inflight.TryRemove(key, out _);
-                }
+                var load = loads.RunAsync(key, k => ExecuteAndCacheSimple(k, func, cache), out var joined);
+                if (joined)
+                    CacheTelemetry.RecordHit(null, fromProvider: false);
+
+                return load;
             };
         }
     }
@@ -153,21 +131,33 @@ public static class MemoizeResult
         }
     }
 
-    private static async Task<Result<TValue, TError>> ExecuteAndCache<TKey, TValue, TError>(
-        TKey key,
-        Func<TKey, Task<Result<TValue, TError>>> func,
-        MemoizeCache<TKey, TValue> cache)
-        where TKey : notnull
-        where TError : Error =>
-        CacheSuccess(await func(key), value => cache.Add(key, value));
-
+    // Leads a load for a key that was not cached when the caller looked. A load that finished in between
+    // has already stored its value.
     private static async Task<Result<TValue, TError>> ExecuteAndCacheSimple<TKey, TValue, TError>(
         TKey key,
         Func<TKey, Task<Result<TValue, TError>>> func,
         ConcurrentDictionary<TKey, TValue> cache)
         where TKey : notnull
+        where TError : Error
+    {
+        if (cache.TryGetValue(key, out var cached))
+        {
+            CacheTelemetry.RecordHit(null, fromProvider: false);
+            return Result.Success<TValue, TError>(cached);
+        }
+
+        CacheTelemetry.RecordMiss(null);
+        return CacheSuccess(await func(key), value => cache.TryAdd(key, value));
+    }
+
+    private static (bool Cache, TValue Value) SuccessValue<TValue, TError>(Result<TValue, TError> result)
         where TError : Error =>
-        CacheSuccess(await func(key), value => cache.TryAdd(key, value));
+        result switch
+        {
+            Success<TValue, TError>(var value) => (true, value),
+            Failure<TValue, TError> => (false, default!),
+            null => throw new InvalidOperationException("The memoized function returned null instead of a result."),
+        };
 
     private static Result<TValue, TError> CacheSuccess<TValue, TError>(
         Result<TValue, TError> result,

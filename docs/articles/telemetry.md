@@ -124,7 +124,7 @@ var prices = Memoize.Func<string, decimal>(
 - `darkpeak.functional.cache.name` comes from `WithName`. Use a fixed name, because it is a metric tag. The overloads without a `configure` callback cannot be named, so their lookups carry no name tag; the zero-argument `Memoize.Func` is a lazy singleton rather than a lookup cache and is not counted.
 - A hit with `darkpeak.functional.cache.layer` = `provider` was answered by the external `ICacheProvider` after the in-memory cache missed; `memory` means the in-memory cache answered.
 - An `expired` eviction is counted when an entry that outlived its time to live is next looked up, not at the moment it expires, because entries are not removed by a timer.
-- `MemoizeResult` does not cache failures, so each failed call counts as a miss.
+- `MemoizeResult` does not cache failures, so each failed call that ran the function counts as a miss. A call that waits for a computation of the same key that is already in flight counts as a memory hit, for every async memoized function.
 - The same events are available to your own code through `MemoizeOptions.OnCacheEvent`, and to logs through `WithLogging`. See [Memoize](memoize.md#observing-the-cache).
 
 ## Traces
