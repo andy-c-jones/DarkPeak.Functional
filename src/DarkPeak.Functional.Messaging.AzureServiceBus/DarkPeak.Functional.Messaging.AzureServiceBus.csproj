@@ -18,8 +18,8 @@
   </ItemGroup>
 
   <ItemGroup>
-    <!-- The floor, pinned rather than floating; no advisories at this version or at the latest. -->
-    <PackageReference Include="Azure.Messaging.ServiceBus" Version="7.17.1" />
+    <!-- The floor, pinned rather than floating; no advisories at this version or at the latest. 7.17.3 is the first release that honours UseDevelopmentEmulator=true in a connection string: 7.17.1 and 7.17.2 ignore it, connect to the default TLS port and are refused by the Service Bus emulator. -->
+    <PackageReference Include="Azure.Messaging.ServiceBus" Version="7.17.3" />
     <ProjectReference Include="..\DarkPeak.Functional.Messaging.Abstractions\DarkPeak.Functional.Messaging.Abstractions.csproj" />
   </ItemGroup>
 

@@ -323,6 +323,8 @@ jobs:
     env:
       HUSKY: 0
       SERVICEBUS_PROJECT: tests/DarkPeak.Functional.Messaging.AzureServiceBus.Tests
+      # The port is published on the IPv4 loopback only, so the connection string names 127.0.0.1 (EmulatorGuard accepts it).
+      # The client must be Azure.Messaging.ServiceBus 7.17.3 or later, the first release that honours UseDevelopmentEmulator.
       DARKPEAK_SERVICEBUS_CONNECTION_STRING: Endpoint=sb://127.0.0.1;SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;
 
     steps:
@@ -362,65 +364,6 @@ jobs:
           echo "::error::The emulator did not become healthy."
           docker logs servicebus-emulator || true
           exit 1
-
-      # The port is published on the IPv4 loopback only, and the connection string names 127.0.0.1 rather than localhost
-      # because localhost may resolve to ::1 first. This step prints how the runner reaches the AMQP port, so a
-      # communication failure in the next step can be told apart from a broker that is not ready.
-      - name: Show how the emulator's AMQP port is reachable
-        shell: bash
-        run: |
-          getent ahosts localhost || true
-          docker port servicebus-emulator || true
-          for address in 127.0.0.1 ::1; do
-            if timeout 3 bash -c "exec 3<>/dev/tcp/$address/5672"; then
-              echo "tcp $address:5672 accepts connections"
-            else
-              echo "tcp $address:5672 does not accept connections"
-            fi
-          done
-
-      - name: Probe the emulator with the bare SDK (diagnostic)
-        continue-on-error: true
-        shell: bash
-        run: |
-          echo "--- raw AMQP 1.0 header"
-          printf 'AMQP\x00\x01\x00\x00' | timeout 8 nc -w 5 127.0.0.1 5672 | xxd | head -n 5 || true
-
-          probe_dir="$RUNNER_TEMP/sb-probe"
-          mkdir -p "$probe_dir"
-          cat > "$probe_dir/template.cs" <<'EOF'
-          #:package Azure.Messaging.ServiceBus@VERSION
-
-          using System.Diagnostics.Tracing;
-          using Azure.Core.Diagnostics;
-          using Azure.Messaging.ServiceBus;
-
-          using var listener = AzureEventSourceListener.CreateConsoleLogger(EventLevel.Informational);
-          var options = new ServiceBusClientOptions { RetryOptions = new ServiceBusRetryOptions { MaxRetries = 0, TryTimeout = TimeSpan.FromSeconds(20) } };
-          await using var client = new ServiceBusClient(Environment.GetEnvironmentVariable("DARKPEAK_SERVICEBUS_CONNECTION_STRING"), options);
-          await using var sender = client.CreateSender("dpf-q-16");
-          try
-          {
-              await sender.SendMessageAsync(new ServiceBusMessage("probe"));
-              Console.WriteLine("PROBE SEND OK");
-              await using var receiver = client.CreateReceiver("dpf-q-16");
-              var received = await receiver.ReceiveMessageAsync(TimeSpan.FromSeconds(5));
-              if (received is not null)
-              {
-                  await receiver.CompleteMessageAsync(received);
-                  Console.WriteLine("PROBE RECEIVE OK");
-              }
-          }
-          catch (Exception exception)
-          {
-              Console.WriteLine("PROBE FAILED: " + exception);
-          }
-          EOF
-          for version in 7.17.1 '*'; do
-            echo "--- Azure.Messaging.ServiceBus $version"
-            sed "s/VERSION/$version/" "$probe_dir/template.cs" > "$probe_dir/probe.cs"
-            timeout 240 dotnet run "$probe_dir/probe.cs" 2>&1 | tail -n 60 || true
-          done
 
       - name: Run the transport contract against the emulator
         run: >
