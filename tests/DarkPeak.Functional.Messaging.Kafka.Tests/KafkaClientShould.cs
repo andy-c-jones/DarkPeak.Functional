@@ -1,6 +1,7 @@
 using Confluent.Kafka;
 using DarkPeak.Functional.Messaging.Contracts;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Time.Testing;
 
 namespace DarkPeak.Functional.Messaging.Kafka.Tests;
 
@@ -234,6 +235,38 @@ public sealed class KafkaClientShould : TransportContract
         await Assert.That(broker.Committed(endpoint)).IsEmpty();
     }
 
+    [Test]
+    public async Task Refuse_a_source_that_metadata_does_not_list_at_once_and_name_the_cause()
+    {
+        await using var broker = new MockKafka();
+        // The clock never moves, so the start can only finish without waiting for metadata or a deadline.
+        using var transport = new KafkaTransport(broker.Options with { DeclareTopology = true }, new FakeTimeProvider());
+        var topic = $"absent-{Guid.NewGuid():N}";
+
+        var started = await transport.StartConsumingAsync(new ConsumeEndpoint { Queue = topic, Name = topic },
+            (_, _) => Task.FromResult<Disposition>(new Acknowledge()), CancellationToken.None).WaitAsync(MockKafka.Timeout);
+
+        var error = ((Failure<IConsumerHandle, Error>)started).Error;
+        await Assert.That(error is MessagingConfigurationError { Code: "UnknownTopicOrPart" }).IsTrue();
+        await Assert.That(error.Message).Contains("(UnknownTopicOrPart)");
+        await Assert.That(broker.Describe(MockKafka.Timeout).Topics.Any(t => t.Topic.StartsWith(topic, StringComparison.Ordinal))).IsFalse();
+    }
+
+    [Test]
+    public async Task Refuse_missing_auxiliary_topics_without_creating_them_when_topology_is_disabled()
+    {
+        await using var broker = new MockKafka();
+        var topic = $"external-{Guid.NewGuid():N}";
+        broker.Declare(topic);
+
+        var started = await broker.Transport.StartConsumingAsync(new ConsumeEndpoint { Queue = topic, Name = topic },
+            (_, _) => Task.FromResult<Disposition>(new Acknowledge()), CancellationToken.None);
+
+        await Assert.That(started is Failure<IConsumerHandle, Error>(MessagingConfigurationError { Code: "UnknownTopicOrPart" })).IsTrue();
+        var matching = broker.Describe(MockKafka.Timeout).Topics.Select(t => t.Topic).Where(t => t.StartsWith(topic, StringComparison.Ordinal));
+        await Assert.That(matching).IsEquivalentTo([topic]);
+    }
+
     private static T Success<T>(Result<T, Error> result) => result switch
     {
         Success<T, Error>(var value) => value,
@@ -325,11 +358,16 @@ internal sealed class MockKafka : ITransportHarness
         return [.. consumer.Committed(partitions, Timeout).Where(p => p.Offset != Offset.Unset).Select(p => p.Offset.Value)];
     }
 
+    internal Metadata Describe(TimeSpan timeout) => _admin.GetMetadata(timeout);
+
+    // The mock creates a topic when a client that allows it asks for the topic's metadata.
+    internal void Declare(string topic) => _admin.GetMetadata(topic, Timeout);
+
     public string NewQueue()
     {
         var topic = $"offline-{Guid.NewGuid():N}";
         foreach (var suffix in new[] { "", ".retry.0", ".retry.1", ".retry.2", ".dead-letter" })
-            _admin.GetMetadata(topic + suffix, Timeout);
+            Declare(topic + suffix);
         return topic;
     }
 

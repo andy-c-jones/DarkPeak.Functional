@@ -4,6 +4,8 @@ namespace DarkPeak.Functional.Tests;
 
 public class MemoizeShould
 {
+    private static readonly TimeSpan Safety = TimeSpan.FromSeconds(10);
+
     // --- Zero-arg (lazy singleton) ---
 
     [Test]
@@ -39,6 +41,17 @@ public class MemoizeShould
 
         await Assert.That(results.All(r => r == "hello")).IsTrue();
         await Assert.That(callCount).IsEqualTo(1);
+    }
+
+    [Test]
+    public async Task Memoize_ZeroArg_RetriesAfterAnException()
+    {
+        var calls = 0;
+        var memoized = Memoize.Func(() => ++calls == 1 ? throw new InvalidOperationException() : calls);
+
+        await Assert.That(() => memoized()).Throws<InvalidOperationException>();
+        await Assert.That(memoized()).IsEqualTo(2);
+        await Assert.That(memoized()).IsEqualTo(2);
     }
 
     // --- Single-arg (unbounded) ---
@@ -208,6 +221,103 @@ public class MemoizeShould
     }
 
     // --- Async memoization ---
+
+    [Test]
+    [Arguments(false, false)]
+    [Arguments(false, true)]
+    [Arguments(true, false)]
+    [Arguments(true, true)]
+    public async Task MemoizeAsync_SharesFaultsOrCancellationThenRetries(bool withOptions, bool cancel)
+    {
+        var gate = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var calls = 0;
+        Task<int> Load(int _) => ++calls == 1 ? gate.Task : Task.FromResult(calls);
+        var memoized = withOptions
+            ? Memoize.FuncAsync<int, int>(Load, o => o.WithMaxSize(1))
+            : Memoize.FuncAsync<int, int>(Load);
+
+        var first = memoized(1);
+        var joined = memoized(1);
+        var failure = new InvalidOperationException("failed");
+        using var source = new CancellationTokenSource();
+        if (cancel)
+        {
+            source.Cancel();
+            gate.SetCanceled(source.Token);
+        }
+        else
+            gate.SetException(failure);
+
+        foreach (var call in new[] { first, joined })
+        {
+            if (cancel)
+            {
+                var error = await Assert.That(() => call).Throws<OperationCanceledException>();
+                await Assert.That(call.IsCanceled).IsTrue();
+                await Assert.That(error?.CancellationToken).IsEqualTo(source.Token);
+            }
+            else
+            {
+                var error = await Assert.That(() => call).Throws<InvalidOperationException>();
+                await Assert.That(error).IsSameReferenceAs(failure);
+            }
+        }
+
+        await Assert.That(await memoized(1)).IsEqualTo(2);
+        await Assert.That(await memoized(1)).IsEqualTo(2);
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task MemoizeAsync_RetriesWhenTheFactoryThrowsBeforeReturningATask(bool withOptions)
+    {
+        var calls = 0;
+        Task<int> Load(int _) => ++calls == 1 ? throw new InvalidOperationException() : Task.FromResult(calls);
+        var memoized = withOptions
+            ? Memoize.FuncAsync<int, int>(Load, o => o.WithMaxSize(1))
+            : Memoize.FuncAsync<int, int>(Load);
+
+        var thrown = memoized(1);
+        await Assert.That(() => thrown).Throws<InvalidOperationException>();
+        await Assert.That(await memoized(1)).IsEqualTo(2);
+    }
+
+    [Test]
+    public async Task MemoizeAsync_DoesNotCacheFailedLoadsOrEvictACompletedValueForThem()
+    {
+        var calls = 0;
+        var memoized = Memoize.FuncAsync<int, int>(
+            key => key == 1 ? Task.FromResult(++calls) : Task.FromException<int>(new InvalidOperationException()),
+            o => o.WithMaxSize(1));
+
+        await Assert.That(await memoized(1)).IsEqualTo(1);
+        await Assert.That(() => memoized(2)).Throws<InvalidOperationException>();
+        await Assert.That(await memoized(1)).IsEqualTo(1);
+    }
+
+    [Test]
+    public async Task MemoizeAsync_OnlyCompletedValuesCompeteForTheLruSlot()
+    {
+        var gate = new TaskCompletionSource<int>();
+        var calls = 0;
+        var events = new List<CacheEventKind>();
+        var memoized = Memoize.FuncAsync<int, int>(
+            key => key == 1 ? gate.Task : Task.FromResult(++calls),
+            o => o.WithMaxSize(1).OnCacheEvent(e => events.Add(e.Kind)));
+
+        var slow = memoized(1);
+        await Assert.That(await memoized(2)).IsEqualTo(1);
+        var joined = memoized(1);
+        gate.SetResult(7);
+
+        await Assert.That(await slow).IsEqualTo(7);
+        await Assert.That(await joined).IsEqualTo(7);
+        await Assert.That(await memoized(1)).IsEqualTo(7);
+        await Assert.That(events).IsEquivalentTo(
+            [CacheEventKind.Miss, CacheEventKind.Miss, CacheEventKind.MemoryHit,
+                CacheEventKind.Eviction, CacheEventKind.MemoryHit], CollectionOrdering.Matching);
+    }
 
     [Test]
     public async Task MemoizeAsync_CachesPerKey()
@@ -382,9 +492,7 @@ public class MemoizeShould
 
         var results = await Task.WhenAll(tasks);
 
-        // Each of the 10 distinct keys should be computed at most once
-        // (ConcurrentDictionary.GetOrAdd may occasionally double-compute under contention)
-        await Assert.That(callCount).IsGreaterThanOrEqualTo(10).And.IsLessThanOrEqualTo(20);
+        await Assert.That(callCount).IsEqualTo(10);
         await Assert.That(results.Where((_, i) => i % 10 == 0).All(r => r == 0)).IsTrue();
     }
 
@@ -431,6 +539,104 @@ public class MemoizeShould
     }
 
     // --- Distributed cache provider (sync) ---
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task Memoize_SharesASynchronousExceptionAndRetriesOnlyOnTheNextCall(bool withProvider)
+    {
+        using var gate = new ContendedLoad();
+        var failure = new InvalidOperationException("failed");
+        var provider = new FakeCacheProvider<int, int>();
+        var calls = 0;
+        var memoized = Memoize.Func<int, int>(_ =>
+        {
+            if (Interlocked.Increment(ref calls) != 1)
+                return calls;
+
+            gate.Pause();
+            throw failure;
+        }, o => (withProvider ? o.WithCacheProvider(provider) : o.WithMaxSize(1)).OnCacheEvent(gate.Observe));
+
+        foreach (var call in await gate.StartPair(() => memoized(1)))
+        {
+            var error = await Assert.That(() => call.WaitAsync(Safety)).Throws<InvalidOperationException>();
+            await Assert.That(error).IsSameReferenceAs(failure);
+        }
+
+        await Assert.That(memoized(1)).IsEqualTo(2);
+        await Assert.That(memoized(1)).IsEqualTo(2);
+        if (withProvider)
+        {
+            await Assert.That(provider.GetCount).IsEqualTo(3);
+            await Assert.That(provider.SetCount).IsEqualTo(1);
+        }
+    }
+
+    [Test]
+    public async Task MemoizeResult_SharesAnUncachedFailureAndOnlyWritesTheRetrySuccessToTheProvider()
+    {
+        using var gate = new ContendedLoad();
+        var provider = new FakeCacheProvider<int, int>();
+        var failure = Result.Failure<int, Error>(new ExternalServiceError { Message = "failed" });
+        var calls = 0;
+        var memoized = MemoizeResult.Func<int, int, Error>(_ =>
+        {
+            if (Interlocked.Increment(ref calls) != 1)
+                return Result.Success<int, Error>(calls);
+
+            gate.Pause();
+            return failure;
+        }, o => o.WithCacheProvider(provider).OnCacheEvent(gate.Observe));
+
+        foreach (var call in await gate.StartPair(() => memoized(1)))
+            await Assert.That(await call.WaitAsync(Safety)).IsSameReferenceAs(failure);
+
+        await Assert.That(provider.SetCount).IsEqualTo(0);
+        await Assert.That(memoized(1).GetValueOrThrow()).IsEqualTo(2);
+        await Assert.That(memoized(1).GetValueOrThrow()).IsEqualTo(2);
+        await Assert.That(provider.SetCount).IsEqualTo(1);
+    }
+
+    [Test]
+    [Arguments("factory")]
+    [Arguments("get")]
+    [Arguments("set")]
+    public async Task Memoize_SlowLoadDoesNotBlockOtherHitsOrMisses(string stage)
+    {
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var release = new ManualResetEventSlim();
+        void Pause(int key, string operation)
+        {
+            if (key != 1 || operation != stage)
+                return;
+
+            entered.SetResult();
+            release.Wait();
+        }
+
+        var provider = new FakeCacheProvider<int, int> { BeforeOperation = Pause };
+        var memoized = Memoize.Func<int, int>(key =>
+        {
+            Pause(key, "factory");
+            return key * 10;
+        }, o => o.WithMaxSize(3).WithCacheProvider(provider));
+        memoized(2);
+
+        var slow = Task.Run(() => memoized(1));
+        try
+        {
+            await entered.Task.WaitAsync(Safety);
+            var other = Task.Run(() => (memoized(2), memoized(3)));
+            await Assert.That(await other.WaitAsync(Safety)).IsEqualTo((20, 30));
+            await Assert.That(provider.GetCount).IsEqualTo(stage == "get" ? 2 : 3);
+        }
+        finally
+        {
+            release.Set();
+            await slow.WaitAsync(Safety);
+        }
+    }
 
     [Test]
     public async Task Memoize_WithProvider_DistributedOnly_CachesViaProvider()
@@ -724,11 +930,50 @@ public class MemoizeShould
         await Assert.That(provider.SetCount).IsEqualTo(2);
     }
 
+    private sealed class ContendedLoad : IDisposable
+    {
+        private readonly TaskCompletionSource _entered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource _joined = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly ManualResetEventSlim _release = new();
+
+        public void Pause()
+        {
+            _entered.SetResult();
+            _release.Wait();
+        }
+
+        public void Observe(CacheEvent e)
+        {
+            // The first computation cannot finish yet, so a hit proves a second caller joined it.
+            if (e.Kind == CacheEventKind.MemoryHit)
+                _joined.TrySetResult();
+        }
+
+        public async Task<Task<T>[]> StartPair<T>(Func<T> call)
+        {
+            var first = Task.Run(call);
+            try
+            {
+                await _entered.Task.WaitAsync(Safety);
+                var second = Task.Run(call);
+                await _joined.Task.WaitAsync(Safety);
+                return [first, second];
+            }
+            finally
+            {
+                _release.Set();
+            }
+        }
+
+        public void Dispose() => _release.Dispose();
+    }
+
     // --- Fake ICacheProvider for testing ---
 
     private sealed class FakeCacheProvider<TKey, TValue> : ICacheProvider<TKey, TValue> where TKey : notnull
     {
         private readonly Dictionary<TKey, TValue> _store = new();
+        public Action<TKey, string>? BeforeOperation { get; init; }
         public int GetCount { get; private set; }
         public int SetCount { get; private set; }
         public int AsyncGetCount { get; private set; }
@@ -738,6 +983,7 @@ public class MemoizeShould
 
         public Option<TValue> Get(TKey key)
         {
+            BeforeOperation?.Invoke(key, "get");
             GetCount++;
             return _store.TryGetValue(key, out var value)
                 ? Option.Some(value)
@@ -755,6 +1001,7 @@ public class MemoizeShould
 
         public void Set(TKey key, TValue value, TimeSpan? expiration)
         {
+            BeforeOperation?.Invoke(key, "set");
             SetCount++;
             LastSetExpiration = expiration;
             _store[key] = value;

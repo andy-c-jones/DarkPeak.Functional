@@ -17,7 +17,7 @@ Add: `dotnet add package DarkPeak.Functional.Http`
 | Two calls at once | `Join` from `DarkPeak.Functional.Extensions` | Returns `Result<(T1, T2), Error>`; see Gotchas |
 | Handle errors | `switch` on `Error` | `HttpError`, `HttpRequestError` and the core error types below |
 
-Status code to error: 400 `BadRequestError`, 401 `UnauthorizedError`, 403 `ForbiddenError`, 404 `NotFoundError`, 409 `ConflictError`, 422 `ValidationError`, 5xx `ExternalServiceError`, any other non-success `HttpError` (`StatusCode`, `ReasonPhrase`, `ResponseBody`). `Message` is the response body, or the reason phrase when there is no body; `Code` is the numeric status as a string. `HttpRequestError` is a transport failure (`ExceptionType` holds the exception name).
+Status code to error: 400 `BadRequestError`, 401 `UnauthorizedError`, 403 `ForbiddenError`, 404 `NotFoundError`, 409 `ConflictError`, 422 `ValidationError`, 5xx `ExternalServiceError`, any other non-success `HttpError` (`StatusCode`, `ReasonPhrase`, `ResponseBody`). `Message` is the response body; when the body is empty, whitespace or unreadable it falls back to the reason phrase, then the standard status text (`Not Found`), then `HTTP 418 with no response body or reason phrase.`, so it is never blank. `Code` is the numeric status as a string. `HttpError.ResponseBody`, `HttpError.ReasonPhrase` and `ExternalServiceError.InnerMessage` are the raw values (possibly empty or `null`). `HttpRequestError` is a transport failure (`ExceptionType` holds the exception name).
 
 ```csharp
 // Without options the helpers use JsonSerializerOptions.Web: camelCase bodies, case-insensitive reads.

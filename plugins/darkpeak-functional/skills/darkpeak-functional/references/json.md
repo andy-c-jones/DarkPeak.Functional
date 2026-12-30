@@ -75,6 +75,7 @@ internal partial class AppJsonContext : JsonSerializerContext;
 - `$type` must be the first property. For stores that reorder keys (PostgreSQL `jsonb`), set `AllowOutOfOrderMetadataProperties = true`.
 - Every malformed payload throws `JsonException`, so one `catch` covers them.
 - Source generation: list `Option<T>`'s `T` as its own `[JsonSerializable]`, and serialize through options built with `AddErrorType`, not the generated `Default.X` properties, which skip registrations.
-- Records compare lists and dictionaries by reference, so `Error.Metadata` and `ValidationError.Errors` are equal in content but not `==` after a round trip. Each error copies them when it is created, so two errors built from the same dictionary are not `==` either.
+- Records compare lists and dictionaries by reference, so `Error.Metadata`, `ValidationError.Errors` and `UnrecognizedError.AdditionalProperties` are equal in content but not `==` after a round trip. Each error copies them when it is created, so two errors built from the same dictionary are not `==` either.
+- `UnrecognizedError.AdditionalProperties` is a read-only `IReadOnlyDictionary<string, JsonElement>?` with cloned values. Writing the error back puts those properties beside `message` and `code`, as they were read.
 
 API index: `OptionJsonConverter`, `SomeJsonConverter`, `NoneJsonConverter`, `CompactOptionJsonConverter`, `CompactOptionJsonConverterFactory`, `JsonSerializerOptionsExtensions`, `AddErrorType`, `UnrecognizedError`, `AdditionalProperties`, `HttpJsonSerializerOptionsExtensions`, `AddHttpErrorTypes`, `DapperJsonSerializerOptionsExtensions`, `AddDapperErrorTypes`, `EntityFrameworkJsonSerializerOptionsExtensions`, `AddEntityFrameworkErrorTypes`

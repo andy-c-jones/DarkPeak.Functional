@@ -1,4 +1,31 @@
+using System.Collections.Concurrent;
+
 namespace DarkPeak.Functional;
+
+// Only the active attempt is shared. Remove it before Lazy publishes its outcome so a waiter
+// can retry immediately, without an older waiter accidentally removing the new attempt.
+internal sealed class SyncSingleFlight<TKey, TResult> where TKey : notnull
+{
+    private readonly ConcurrentDictionary<TKey, Lazy<TResult>> _running = new();
+
+    internal Lazy<TResult> GetOrStart(TKey key, Func<TResult> run, out bool joined)
+    {
+        var attempt = new Lazy<TResult>(() =>
+        {
+            try
+            {
+                return run();
+            }
+            finally
+            {
+                _running.TryRemove(key, out _);
+            }
+        });
+        var load = _running.GetOrAdd(key, attempt);
+        joined = !ReferenceEquals(load, attempt);
+        return load;
+    }
+}
 
 // Runs at most one computation per key at a time. Calls that arrive while it is running share its task,
 // including its exception or cancellation. No lock is held while the computation runs, and its entry is removed

@@ -97,6 +97,60 @@ public class ErrorShould
     }
 
     [Test]
+    public async Task Not_let_consumers_mutate_the_additional_properties_of_an_unrecognized_error()
+    {
+        var errors = SnippetCompiler.Errors("""
+            var error = new UnrecognizedError
+            {
+                Message = "m",
+                AdditionalProperties = new Dictionary<string, System.Text.Json.JsonElement>(),
+            };
+            error.AdditionalProperties!["amount"] = default;
+            error.AdditionalProperties.Clear();
+            Dictionary<string, System.Text.Json.JsonElement>? mutable = error.AdditionalProperties;
+            """);
+
+        await Assert.That(errors).IsEquivalentTo(["CS0200", "CS1061", "CS0266"]);
+    }
+
+    [Test]
+    public async Task Keep_its_own_copy_of_the_additional_properties_when_the_source_changes()
+    {
+        var document = System.Text.Json.JsonDocument.Parse("""{"amount":12.5,"card":{"last4":"4242"}}""");
+        var source = new Dictionary<string, System.Text.Json.JsonElement>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["amount"] = document.RootElement.GetProperty("amount"),
+            ["card"] = document.RootElement.GetProperty("card"),
+        };
+        var error = new UnrecognizedError { Message = "m", AdditionalProperties = source };
+
+        source.Remove("amount");
+        source["added"] = default;
+        document.Dispose();
+        TryWrite(error.AdditionalProperties, "amount", default(System.Text.Json.JsonElement));
+
+        await Assert.That(error.AdditionalProperties!.Keys).IsEquivalentTo(["amount", "card"]);
+        await Assert.That(error.AdditionalProperties["AMOUNT"].GetDecimal()).IsEqualTo(12.5m);
+        await Assert.That(error.AdditionalProperties["card"].GetProperty("last4").GetString()).IsEqualTo("4242");
+        await Assert.That((error with { Code = "c" }).AdditionalProperties).IsSameReferenceAs(error.AdditionalProperties);
+    }
+
+    [Test]
+    public async Task Copy_the_additional_properties_given_to_a_with_expression()
+    {
+        var error = new UnrecognizedError { Message = "m" };
+        ((System.Text.Json.Serialization.IJsonOnDeserializing)(object)error).OnDeserializing();
+        var source = new Dictionary<string, System.Text.Json.JsonElement>();
+
+        var derived = error with { AdditionalProperties = source };
+        source["added"] = default;
+
+        await Assert.That(derived.AdditionalProperties!.Count).IsEqualTo(0);
+        await Assert.That(() => ((IDictionary<string, System.Text.Json.JsonElement>)derived.AdditionalProperties).Clear())
+            .Throws<NotSupportedException>();
+    }
+
+    [Test]
     public async Task Not_change_when_a_reader_modifies_the_collections_it_was_given()
     {
         var error = new ValidationError

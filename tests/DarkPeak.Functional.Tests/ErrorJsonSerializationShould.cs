@@ -60,6 +60,73 @@ public class ErrorJsonSerializationShould
     }
 
     [Test]
+    public async Task Round_trip_the_additional_properties_of_an_unknown_error_at_their_original_level()
+    {
+        const string payload = """{"$type":"paymentDeclined","amount":12.5,"card":{"last4":"4242","brands":["visa",null]},"retryable":false,"note":null,"message":"Card declined","code":"DECLINED","metadata":null}""";
+
+        var error = (UnrecognizedError)JsonSerializer.Deserialize<Error>(payload, Web)!;
+        var written = JsonSerializer.Serialize<Error>(error, Web);
+        var reread = (UnrecognizedError)JsonSerializer.Deserialize<Error>(written, Web)!;
+
+        await Assert.That(written).IsEqualTo(
+            """{"$type":"unrecognized","message":"Card declined","code":"DECLINED","metadata":null,"amount":12.5,"card":{"last4":"4242","brands":["visa",null]},"retryable":false,"note":null}""");
+        await Assert.That(reread.AdditionalProperties!.Keys).IsEquivalentTo(["amount", "card", "retryable", "note"]);
+        foreach (var (name, value) in error.AdditionalProperties!)
+            await Assert.That(JsonElement.DeepEquals(reread.AdditionalProperties[name], value)).IsTrue();
+        await Assert.That(JsonSerializer.Serialize<Error>(reread, Web)).IsEqualTo(written);
+    }
+
+    [Test]
+    public async Task Not_let_a_reader_change_the_additional_properties_it_deserialized()
+    {
+        var result = JsonSerializer.Deserialize<Result<int, Error>>(
+            """{"$type":"failure","error":{"$type":"somethingNew","amount":5,"message":"m"}}""", Web);
+        var error = (UnrecognizedError)((Failure<int, Error>)result!).Error;
+        var properties = (IDictionary<string, JsonElement>)error.AdditionalProperties!;
+
+        await Assert.That(() => properties["amount"] = default).Throws<NotSupportedException>();
+        await Assert.That(() => properties.Remove("amount")).Throws<NotSupportedException>();
+        await Assert.That(error.AdditionalProperties!["amount"].GetInt32()).IsEqualTo(5);
+    }
+
+    [Test]
+    public async Task Not_expose_mutable_extension_data_through_collection_sync_roots()
+    {
+        var error = (UnrecognizedError)JsonSerializer.Deserialize<Error>(
+            """{"$type":"new","message":"m","amount":5}""", Web)!;
+        var properties = error.AdditionalProperties!;
+
+        foreach (var view in new object[] { properties, properties.Keys, properties.Values })
+        {
+            try
+            {
+                if (view is System.Collections.ICollection { SyncRoot: IDictionary<string, JsonElement> alias })
+                    alias.Clear();
+            }
+            catch (NotSupportedException)
+            {
+                // Immutable collections can reject SyncRoot itself or the write through it.
+            }
+        }
+
+        await Assert.That(error.AdditionalProperties!["amount"].GetInt32()).IsEqualTo(5);
+    }
+
+    [Test]
+    public async Task Write_additional_properties_assigned_in_code_at_the_top_level()
+    {
+        using var document = JsonDocument.Parse("""{"amount":5}""");
+        Error error = new UnrecognizedError
+        {
+            Message = "m",
+            AdditionalProperties = new Dictionary<string, JsonElement> { ["amount"] = document.RootElement.GetProperty("amount") },
+        };
+
+        await Assert.That(JsonSerializer.Serialize(error, Web))
+            .IsEqualTo("""{"$type":"unrecognized","message":"m","code":null,"metadata":null,"amount":5}""");
+    }
+
+    [Test]
     public async Task Reject_an_error_without_a_message()
     {
         await Assert.That(() => JsonSerializer.Deserialize<Error>("""{"$type":"notFound"}""", Web)).Throws<JsonException>();

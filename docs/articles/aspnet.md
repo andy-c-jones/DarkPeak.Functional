@@ -72,6 +72,8 @@ Errors are automatically mapped to HTTP status codes based on their type:
 | `ForbiddenError` | 403 Forbidden | Forbidden |
 | `ConflictError` | 409 Conflict | Conflict |
 | `RateLimitError` | 429 Too Many Requests | Too Many Requests |
+| `CircuitBreakerOpenError` | 503 Service Unavailable | Service Unavailable |
+| `BulkheadRejectedError` | 503 Service Unavailable | Service Unavailable |
 | `ExternalServiceError` | 502 Bad Gateway | Bad Gateway |
 | `TimeoutError` | 504 Gateway Timeout | Gateway Timeout |
 | `InternalError` | 500 Internal Server Error | Internal Server Error |
@@ -79,7 +81,9 @@ Errors are automatically mapped to HTTP status codes based on their type:
 
 `ValidationError` produces a `ValidationProblem` response with field-level errors preserved. `UnauthorizedError` produces a bare `401 Unauthorized` response with no body (matching ASP.NET conventions). All other errors produce a `Problem` response with ProblemDetails.
 
-For [rate limits](rate-limiting.md), the executing `IResult` also writes a `Retry-After` header when `RetryAfter` is nonnegative. A delay of 1.2 seconds becomes `Retry-After: 2`. Missing or negative hints produce no header. `ToProblemDetails()` creates only the body.
+An open [circuit breaker](circuit-breaker.md) and a full [bulkhead](bulkhead.md) mean the service is shedding load or protecting a failing dependency, not that it hit a bug, so both become `503 Service Unavailable`, which clients and proxies treat as temporary.
+
+The executing `IResult` also writes a `Retry-After` header when the error carries a nonnegative delay: `RetryAfter` on a [rate limit](rate-limiting.md) error (429) or on a `CircuitBreakerOpenError` (503), the time left until the circuit lets a trial request through. The delay is rounded up to whole seconds, so 1.2 seconds becomes `Retry-After: 2`. Missing or negative hints produce no header: a half-open circuit waiting for its trial request has no `RetryAfter`, and `BulkheadRejectedError` carries no delay. `ToProblemDetails()` creates only the body.
 
 ## ProblemDetails Conversion
 
@@ -130,7 +134,7 @@ var problem = error.ToProblemDetails();
 
 ## Minimal API Example
 
-A complete user registration API using `Validation`, `Result`, and the AspNet extensions:
+A complete user registration API using `Validation`, `Result`, and the AspNet extensions. `ZipWith` collects every field error, and `Match` folds them into one `ValidationError` keyed by field, so a client sees all of them in a single response. (`ToResult()` would keep only the first error.)
 
 ```csharp
 using DarkPeak.Functional;
@@ -148,8 +152,16 @@ app.MapPost("/users", (CreateUserRequest request, IUserRepository repo) =>
             ValidateEmail(request.Email),
             ValidateAge(request.Age),
             (name, email, age) => new User(name, email, age, Guid.NewGuid()))
-        .ToResult()
-        .Bind(user => repo.Save(user))
+        .Match<Result<User, Error>>(
+            valid: user => user,
+            invalid: errors => new ValidationError
+            {
+                Message = "One or more validation errors occurred.",
+                Errors = errors
+                    .GroupBy(error => error.Code ?? "request")
+                    .ToDictionary(group => group.Key, group => group.Select(error => error.Message).ToArray()),
+            })
+        .Bind(repo.Save)
         .ToCreatedResult(user => $"/users/{user.Id}"));
 
 app.Run();
@@ -248,10 +260,13 @@ Content-Type: application/json
 
 ```http
 HTTP/1.1 422 Unprocessable Entity
+Content-Type: application/problem+json
 
 {
-  "type": "https://tools.ietf.org/html/rfc9110#section-15.5.1",
-  "title": "One or more validation errors occurred.",
+  "type": "https://tools.ietf.org/html/rfc4918#section-11.2",
+  "title": "Validation Failed",
+  "status": 422,
+  "detail": "One or more validation errors occurred.",
   "errors": {
     "name": ["Name is required"],
     "email": ["Email must be a valid address"],
@@ -264,12 +279,13 @@ HTTP/1.1 422 Unprocessable Entity
 
 ```http
 HTTP/1.1 409 Conflict
+Content-Type: application/problem+json
 
 {
   "type": "https://tools.ietf.org/html/rfc9110#section-15.5.10",
   "title": "Conflict",
-  "detail": "User with email alice@example.com already exists",
-  "status": 409
+  "status": 409,
+  "detail": "User with email alice@example.com already exists"
 }
 ```
 

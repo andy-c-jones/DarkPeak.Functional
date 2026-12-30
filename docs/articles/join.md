@@ -139,7 +139,11 @@ var result = await FetchUserAsync(userId, cts.Token)
     .TapError(_ => cts.Cancel());
 ```
 
-The `Option` and `Validation` overloads still wait for every task: `Validation` must, to accumulate every error.
+### When an Option task returns None
+
+`Task<Option<T>>.Join` follows the same rules: the first `None`, exception or cancellation wins without waiting for the others. Already completed tasks are checked in argument order. The other tasks keep running and later faults are observed, not reported. If all tasks produce `Some`, the tuple keeps argument order, not completion order.
+
+`Validation` still waits for every task to accumulate all errors.
 
 ## Join vs ZipWith
 

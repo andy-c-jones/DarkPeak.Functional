@@ -137,7 +137,10 @@ internal sealed class KafkaConsumer : IConsumerHandle
                     {
                         // Never store a later offset past a record the SDK failed to decode.
                         if (e.ConsumerRecord?.Message is not null)
+                        {
+                            KafkaLog.ClientError(_logger, e.Error.Code);
                             Fault(e.Error.Code.ToString());
+                        }
                         else
                             OnError(e.Error);
                     }
@@ -293,7 +296,7 @@ internal sealed class KafkaConsumer : IConsumerHandle
 
     private void Fault(string code)
     {
-        var error = new MessagingError { Message = "Kafka consumption failed.", Code = code };
+        var error = new MessagingError { Message = $"Kafka consumption failed ({code}).", Code = code };
         lock (_gate)
             Transition(ConsumerState.Faulted, error);
         _started.TrySetResult(Result.Failure<IConsumerHandle, Error>(error));

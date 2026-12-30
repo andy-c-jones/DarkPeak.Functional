@@ -328,6 +328,58 @@ public class TaskOptionExtensionsShould
     }
 
     [Test]
+    public async Task Join_returns_none_without_waiting_at_every_arity()
+    {
+        var pending = new TaskCompletionSource<Option<int>>().Task;
+        var some = SomeAsync(1);
+        var none = NoneAsync<string>();
+
+        static bool ReturnedNone<T>(Task<Option<T>> join) => join.IsCompletedSuccessfully && join.Result.IsNone;
+
+        await Assert.That(ReturnedNone(pending.Join(none))).IsTrue();
+        await Assert.That(ReturnedNone(pending.Join(some, none))).IsTrue();
+        await Assert.That(ReturnedNone(pending.Join(some, some, none))).IsTrue();
+        await Assert.That(ReturnedNone(pending.Join(some, some, some, none))).IsTrue();
+        await Assert.That(ReturnedNone(pending.Join(some, some, some, some, none))).IsTrue();
+        await Assert.That(ReturnedNone(pending.Join(some, some, some, some, some, none))).IsTrue();
+        await Assert.That(ReturnedNone(pending.Join(some, some, some, some, some, some, none))).IsTrue();
+    }
+
+    [Test]
+    public async Task Join_checks_already_completed_tasks_in_argument_order()
+    {
+        var fault = Task.FromException<Option<int>>(new InvalidOperationException("first"));
+        var none = NoneAsync<string>();
+        await Assert.That((await none.Join(fault)).IsNone).IsTrue();
+        await Assert.That(async () => await fault.Join(none)).Throws<InvalidOperationException>();
+    }
+
+    [Test]
+    public async Task Join_and_sequence_reject_a_null_task_instead_of_returning_none()
+    {
+        var invalid = new Task<Option<int>>[2];
+        invalid[0] = NoneAsync<int>();
+        await Assert.That(async () => await invalid[0].Join(invalid[1])).Throws<ArgumentException>();
+        await Assert.That(async () => await invalid.SequenceParallel()).Throws<ArgumentException>();
+    }
+
+    [Test]
+    public async Task Join_propagates_cancellation_without_waiting_or_cancelling_its_sibling()
+    {
+        var sibling = new TaskCompletionSource<Option<int>>();
+        var cancelled = new TaskCompletionSource<Option<string>>();
+        var joined = sibling.Task.Join(cancelled.Task);
+        var token = new CancellationToken(canceled: true);
+        cancelled.SetCanceled(token);
+
+        var exception = await Assert.That(async () => await joined.WaitAsync(TimeSpan.FromSeconds(5)))
+            .Throws<OperationCanceledException>();
+        await Assert.That(exception?.CancellationToken).IsEqualTo(token);
+        await Assert.That(joined.IsCanceled).IsTrue();
+        sibling.SetResult(Option.Some(1));
+    }
+
+    [Test]
     public async Task Join_runs_tasks_concurrently()
     {
         var task1Started = new TaskCompletionSource();

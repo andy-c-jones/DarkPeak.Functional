@@ -431,25 +431,36 @@ public static class ResultExtensions
     // --- Async Parallel ---
 
     /// <summary>
-    /// Awaits all tasks concurrently, then sequences the results.
-    /// Returns the first Failure encountered (fail-fast after all tasks complete).
+    /// Returns Success with all values in input order, or returns on the first Failure, fault or cancellation.
     /// </summary>
+    /// <remarks>
+    /// Enumerates the source once up front. Already completed tasks are checked in input order, then
+    /// pending tasks in completion order. Exceptions and cancellation propagate. Other tasks keep
+    /// running and their later faults are observed, even if enumeration throws.
+    /// </remarks>
     /// <typeparam name="T">The success type.</typeparam>
     /// <typeparam name="TError">The error type.</typeparam>
     /// <param name="tasks">The tasks producing results.</param>
     /// <returns>Success with all values, or the first Failure.</returns>
-    public static async Task<Result<IEnumerable<T>, TError>> SequenceParallel<T, TError>(
+    public static Task<Result<IEnumerable<T>, TError>> SequenceParallel<T, TError>(
         this IEnumerable<Task<Result<T, TError>>> tasks)
-        where TError : Error
-    {
-        var results = await Task.WhenAll(tasks);
-        return results.Sequence();
-    }
+        where TError : Error =>
+        FailFast.SequenceAsync(tasks, static result => result switch
+        {
+            Success<T, TError> => null,
+            Failure<T, TError>(var error) => Result.Failure<IEnumerable<T>, TError>(error),
+            null => throw NullResult(nameof(tasks))
+        }, static results => results.Sequence());
 
     /// <summary>
-    /// Applies an async Result-returning function to all elements concurrently, then sequences the results.
-    /// Returns the first Failure encountered (fail-fast after all tasks complete).
+    /// Starts the calls concurrently and preserves source order on success.
+    /// Returns on the first Failure or propagates the first fault or cancellation.
     /// </summary>
+    /// <remarks>
+    /// Invokes the selector for each element up front. Already completed tasks are checked in source
+    /// order, then pending tasks in completion order. Other tasks keep running and their later faults
+    /// are observed, even if enumeration or the selector throws synchronously.
+    /// </remarks>
     /// <typeparam name="T">The source element type.</typeparam>
     /// <typeparam name="TResult">The mapped success type.</typeparam>
     /// <typeparam name="TError">The error type.</typeparam>
@@ -458,11 +469,8 @@ public static class ResultExtensions
     /// <returns>Success with all mapped values, or the first Failure.</returns>
     public static async Task<Result<IEnumerable<TResult>, TError>> TraverseParallel<T, TResult, TError>(
         this IEnumerable<T> source, Func<T, Task<Result<TResult, TError>>> func)
-        where TError : Error
-    {
-        var results = await Task.WhenAll(source.Select(func));
-        return results.Sequence();
-    }
+        where TError : Error =>
+        await source.Select(func).SequenceParallel();
 
     /// <summary>
     /// Awaits all tasks concurrently, then partitions the results into successes and failures.

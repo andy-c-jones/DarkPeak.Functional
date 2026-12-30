@@ -20,6 +20,148 @@ public class ResultExtensionsShould
 
     private record TestItem(int Id, string Name);
 
+    public enum Conversion { Ok, Created, NoContent, OkAsync, CreatedAsync, NoContentAsync }
+
+    private sealed record ExecutedResponse(int Status, string? RetryAfter, JsonElement? Body);
+
+    private static async Task<IResult> Convert(Result<TestItem, Error> result, Conversion conversion) =>
+        conversion switch
+        {
+            Conversion.Ok => result.ToIResult(),
+            Conversion.Created => result.ToCreatedResult(item => $"/items/{item.Id}"),
+            Conversion.NoContent => result.ToNoContentResult(),
+            Conversion.OkAsync => await Task.FromResult(result).ToIResult(),
+            Conversion.CreatedAsync => await Task.FromResult(result).ToCreatedResult(item => $"/items/{item.Id}"),
+            Conversion.NoContentAsync => await Task.FromResult(result).ToNoContentResult(),
+            _ => throw new ArgumentOutOfRangeException(nameof(conversion)),
+        };
+
+    // Runs the IResult against a real HttpContext, as the endpoint would, and reads what reached the response.
+    private static async Task<ExecutedResponse> Execute(IResult result)
+    {
+        await using var services = new ServiceCollection().AddLogging().BuildServiceProvider();
+        var context = new DefaultHttpContext { RequestServices = services };
+        using var body = new MemoryStream();
+        context.Response.Body = body;
+
+        await result.ExecuteAsync(context);
+
+        var status = context.Response.StatusCode;
+        var retryAfter = context.Response.Headers.RetryAfter.SingleOrDefault();
+        if (body.Length == 0)
+        {
+            return new ExecutedResponse(status, retryAfter, Body: null);
+        }
+
+        using var json = JsonDocument.Parse(body.ToArray());
+        return new ExecutedResponse(status, retryAfter, json.RootElement.Clone());
+    }
+
+    #endregion
+
+    #region Executed Error Responses
+
+    [Test]
+    [Arguments(Conversion.Ok)]
+    [Arguments(Conversion.Created)]
+    [Arguments(Conversion.NoContent)]
+    [Arguments(Conversion.OkAsync)]
+    [Arguments(Conversion.CreatedAsync)]
+    [Arguments(Conversion.NoContentAsync)]
+    public async Task Execute_open_circuit_as_503_with_retry_after(Conversion conversion)
+    {
+        var error = new CircuitBreakerOpenError
+        {
+            Message = "Inventory circuit is open",
+            Code = "CIRCUIT_OPEN",
+            RetryAfter = TimeSpan.FromMilliseconds(29_001),
+        };
+
+        var response = await Execute(await Convert(Result.Failure<TestItem, Error>(error), conversion));
+
+        await Assert.That(response.Status).IsEqualTo(StatusCodes.Status503ServiceUnavailable);
+        await Assert.That(response.RetryAfter).IsEqualTo("30");
+        var body = response.Body!.Value;
+        await Assert.That(body.GetProperty("status").GetInt32()).IsEqualTo(503);
+        await Assert.That(body.GetProperty("title").GetString()).IsEqualTo("Service Unavailable");
+        await Assert.That(body.GetProperty("detail").GetString()).IsEqualTo("Inventory circuit is open");
+        await Assert.That(body.GetProperty("errorCode").GetString()).IsEqualTo("CIRCUIT_OPEN");
+    }
+
+    [Test]
+    [Arguments(1201, "2")]
+    [Arguments(0, "0")]
+    [Arguments(-1, null)]
+    [Arguments(null, null)]
+    public async Task Execute_open_circuit_with_retry_after_only_for_a_known_delay(int? milliseconds, string? expected)
+    {
+        // A half-open circuit that is waiting for its probe rejects with no RetryAfter.
+        var error = new CircuitBreakerOpenError
+        {
+            Message = "Inventory circuit is open",
+            RetryAfter = milliseconds is { } value ? TimeSpan.FromMilliseconds(value) : null,
+        };
+
+        var response = await Execute(Result.Failure<TestItem, Error>(error).ToIResult());
+
+        await Assert.That(response.Status).IsEqualTo(StatusCodes.Status503ServiceUnavailable);
+        await Assert.That(response.RetryAfter).IsEqualTo(expected);
+    }
+
+    [Test]
+    [Arguments(Conversion.Ok)]
+    [Arguments(Conversion.Created)]
+    [Arguments(Conversion.NoContent)]
+    [Arguments(Conversion.OkAsync)]
+    [Arguments(Conversion.CreatedAsync)]
+    [Arguments(Conversion.NoContentAsync)]
+    public async Task Execute_bulkhead_rejection_as_503_without_retry_after(Conversion conversion)
+    {
+        var error = new BulkheadRejectedError { Message = "Inventory is at capacity", MaxConcurrency = 4, MaxQueueSize = 0 };
+
+        var response = await Execute(await Convert(Result.Failure<TestItem, Error>(error), conversion));
+
+        await Assert.That(response.Status).IsEqualTo(StatusCodes.Status503ServiceUnavailable);
+        await Assert.That(response.RetryAfter).IsNull();
+        var body = response.Body!.Value;
+        await Assert.That(body.GetProperty("status").GetInt32()).IsEqualTo(503);
+        await Assert.That(body.GetProperty("title").GetString()).IsEqualTo("Service Unavailable");
+        await Assert.That(body.GetProperty("detail").GetString()).IsEqualTo("Inventory is at capacity");
+    }
+
+    [Test]
+    public async Task Execute_every_error_with_the_status_ToProblemDetails_reports()
+    {
+        (Error Error, int Status)[] cases =
+        [
+            (new ValidationError { Message = "invalid" }, 422),
+            (new BadRequestError { Message = "bad" }, 400),
+            (new NotFoundError { Message = "missing" }, 404),
+            (new ForbiddenError { Message = "forbidden" }, 403),
+            (new ConflictError { Message = "conflict" }, 409),
+            (new RateLimitError { Message = "limited", RetryAfter = TimeSpan.FromSeconds(1) }, 429),
+            (new ExternalServiceError { Message = "upstream" }, 502),
+            (new CircuitBreakerOpenError { Message = "open" }, 503),
+            (new BulkheadRejectedError { Message = "full" }, 503),
+            (new TimeoutError { Message = "slow" }, 504),
+            (new InternalError { Message = "bug" }, 500),
+            (new CustomTestError { Message = "custom" }, 500),
+        ];
+
+        foreach (var (error, status) in cases)
+        {
+            var response = await Execute(Result.Failure<TestItem, Error>(error).ToIResult());
+
+            await Assert.That(response.Status).IsEqualTo(status);
+            await Assert.That(error.ToProblemDetails().Status).IsEqualTo(status);
+            await Assert.That(response.Body!.Value.GetProperty("status").GetInt32()).IsEqualTo(status);
+        }
+
+        var unauthorized = await Execute(Result.Failure<TestItem, Error>(new UnauthorizedError { Message = "who" }).ToIResult());
+        await Assert.That(unauthorized.Status).IsEqualTo(401);
+        await Assert.That(unauthorized.Body).IsNull();
+    }
+
     #endregion
 
     #region ToIResult Success Tests

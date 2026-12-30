@@ -150,9 +150,15 @@ internal sealed class KafkaHarness : ITransportHarness
     public string NewQueue()
     {
         var name = $"{_prefix}.{Guid.NewGuid():N}";
-        _admin.CreateTopicsAsync([new TopicSpecification { Name = name, NumPartitions = 2, ReplicationFactor = 1 }])
-            .GetAwaiter().GetResult();
-        return name;
+        var pending = KafkaTopicReadiness.WaitAsync(async readiness =>
+        {
+            using var admin = new AdminClientBuilder(Options.Client).Build();
+            var remaining = readiness.Remaining;
+            await admin.CreateTopicsAsync([new TopicSpecification { Name = name, NumPartitions = 2, ReplicationFactor = 1 }],
+                new CreateTopicsOptions { OperationTimeout = remaining, RequestTimeout = remaining });
+            await readiness.PollAsync(admin.GetMetadata, new Dictionary<string, int> { [name] = 2 }, _ => { });
+        }, Patience, TimeProvider.System, CancellationToken.None).GetAwaiter().GetResult();
+        return pending == ErrorCode.NoError ? name : throw new TimeoutException($"Kafka source topic was not ready ({pending}).");
     }
 
     internal List<TopicMetadata> Topics() =>

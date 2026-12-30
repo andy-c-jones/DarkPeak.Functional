@@ -6,7 +6,7 @@ namespace DarkPeak.Functional;
 public enum CacheEventKind
 {
     /// <summary>
-    /// A lookup was answered by the in-memory cache.
+    /// A lookup was answered by the in-memory cache or joined a load already in progress.
     /// </summary>
     MemoryHit,
 

@@ -134,17 +134,26 @@ var result = await dbContext.ExecuteInTransactionAsync(async ctx =>
 });
 ```
 
+## Cancellation
+
+Pass the caller's `CancellationToken` to queries, saves and transactions. For a key lookup use `dbContext.FindResultAsync<Product>([id], cancellationToken)`; the `params` overload has no token. An already cancelled token or an `OperationCanceledException` thrown while the token is cancelled propagates as `OperationCanceledException`, not a `Failure`.
+
+Both `ExecuteInTransactionAsync` overloads use the token to begin the transaction. Pass it to each operation inside the delegate as well. If the delegate throws on caller cancellation or succeeds after cancellation, the wrapper rolls back before throwing. A returned `Failure` still rolls back and is returned unchanged. The wrapper checks cancellation just before committing and uses `CancellationToken.None` for both commit and rollback so cancellation cannot interrupt either once started.
+
+If rollback or async disposal fails while propagating caller cancellation, the `OperationCanceledException` keeps the caller's token and exposes the cleanup error in `InnerException`.
+
 ## Error Handling
 
-EF Core's own exception hierarchy is mapped to typed errors:
+Exceptions other than caller cancellation are mapped to typed errors. This includes failures to begin a transaction, in which case the delegate does not run and there is no transaction to roll back.
 
 | Exception | Error Type | Description |
 |-----------|-----------|-------------|
 | `DbUpdateConcurrencyException` | `ConcurrencyError` | Optimistic concurrency conflict |
 | `DbUpdateException` | `SaveChangesError` | Save operation failure |
+| `TimeoutException` or `OperationCanceledException` without caller cancellation | `TimeoutError` | Timeout (code `TIMEOUT`) |
 | Other exceptions | `EntityFrameworkError` | General EF Core error |
 
-All three types inherit from `EntityFrameworkError`, which inherits from `Error`.
+`ConcurrencyError` and `SaveChangesError` derive from `EntityFrameworkError`. `TimeoutError` derives directly from `Error`.
 
 ```csharp
 var result = await dbContext.SaveChangesResultAsync();
@@ -163,6 +172,9 @@ result.TapError(error =>
             break;
         case EntityFrameworkError ef:
             logger.LogError("EF error: {Message}", ef.Message);
+            break;
+        case TimeoutError timeout:
+            logger.LogWarning("Database timed out: {Message}", timeout.Message);
             break;
     }
 });
@@ -196,7 +208,7 @@ No provider-specific classification is performed. Consumers who need to distingu
 
 ### Serializing EF Core Errors
 
-To send results carrying these errors through JSON, register them with the options. They use the `entityFramework`, `concurrency` and `saveChanges` discriminators, and also work when the declared error type is `EntityFrameworkError`:
+Register the EF-specific errors with the JSON options. They use the `entityFramework`, `concurrency` and `saveChanges` discriminators, and also work when the declared error type is `EntityFrameworkError`. The core `TimeoutError` needs no registration; use `Error` as the declared error type to include it.
 
 ```csharp
 var options = new JsonSerializerOptions(JsonSerializerDefaults.Web).AddEntityFrameworkErrorTypes();

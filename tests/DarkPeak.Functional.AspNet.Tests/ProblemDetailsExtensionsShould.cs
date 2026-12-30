@@ -107,6 +107,25 @@ public class ProblemDetailsExtensionsShould
     }
 
     [Test]
+    public async Task ToProblemDetails_maps_CircuitBreakerOpenError_and_BulkheadRejectedError_to_503()
+    {
+        Error[] errors =
+        [
+            new CircuitBreakerOpenError { Message = "Inventory circuit is open", RetryAfter = TimeSpan.FromSeconds(30) },
+            new BulkheadRejectedError { Message = "Inventory is at capacity", MaxConcurrency = 4 },
+        ];
+
+        foreach (var error in errors)
+        {
+            var problemDetails = error.ToProblemDetails();
+
+            await Assert.That(problemDetails.Status).IsEqualTo(StatusCodes.Status503ServiceUnavailable);
+            await Assert.That(problemDetails.Title).IsEqualTo("Service Unavailable");
+            await Assert.That(problemDetails.Detail).IsEqualTo(error.Message);
+        }
+    }
+
+    [Test]
     public async Task ToProblemDetails_maps_InternalError_to_500()
     {
         var error = new InternalError { Message = "Unexpected failure", ExceptionType = "NullReferenceException" };

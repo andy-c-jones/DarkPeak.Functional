@@ -1,5 +1,6 @@
 using DarkPeak.Functional;
 using DarkPeak.Functional.Extensions;
+using TUnit.Assertions.Enums;
 
 namespace DarkPeak.Functional.Tests;
 
@@ -677,6 +678,45 @@ public class OptionExtensionsShould
     }
 
     // SequenceParallel
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task Parallel_returns_none_while_an_earlier_task_is_still_running(bool traverse)
+    {
+        var slow = new TaskCompletionSource<Option<int>>();
+        var fast = new TaskCompletionSource<Option<int>>();
+        var tasks = new[] { slow.Task, fast.Task };
+        var result = traverse ? tasks.TraverseParallel(task => task) : tasks.SequenceParallel();
+
+        fast.SetResult(Option.None<int>());
+        await Assert.That((await result.WaitAsync(TimeSpan.FromSeconds(5))).IsNone).IsTrue();
+        slow.SetResult(Option.Some(1));
+    }
+
+    [Test]
+    public async Task Parallel_propagates_a_fault_or_cancellation_without_waiting()
+    {
+        var pending = new TaskCompletionSource<Option<int>>().Task;
+        var fault = Task.FromException<Option<int>>(new InvalidOperationException("boom"));
+        var cancelled = Task.FromCanceled<Option<int>>(new CancellationToken(canceled: true));
+
+        var sequence = new[] { pending, fault }.SequenceParallel();
+        var traversal = new[] { pending, cancelled }.TraverseParallel(task => task);
+        await Assert.That(sequence.IsFaulted).IsTrue();
+        await Assert.That(async () => await sequence).Throws<InvalidOperationException>();
+        await Assert.That(traversal.IsCanceled).IsTrue();
+    }
+
+    [Test]
+    public async Task Parallel_keeps_input_order_and_duplicate_tasks()
+    {
+        var slow = new TaskCompletionSource<Option<int>>();
+        var result = new[] { slow.Task, Task.FromResult(Option.Some(2)), slow.Task }.SequenceParallel();
+        slow.SetResult(Option.Some(1));
+
+        await Assert.That((await result).GetValueOrThrow()).IsEquivalentTo([1, 2, 1], CollectionOrdering.Matching);
+    }
 
     [Test]
     public async Task SequenceParallel_all_some_returns_values()

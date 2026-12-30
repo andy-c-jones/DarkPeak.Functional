@@ -12,8 +12,10 @@ namespace DarkPeak.Functional.EntityFramework;
 /// These methods manage the full transaction lifecycle using
 /// <see cref="Microsoft.EntityFrameworkCore.Infrastructure.DatabaseFacade.BeginTransactionAsync"/>.
 /// If the delegate returns a <see cref="Failure{T, TError}"/>, the transaction is rolled back
-/// and the failure is propagated. If an exception is thrown, the transaction is rolled back
-/// and the exception is mapped to a typed <see cref="Error"/>.
+/// and the failure is propagated. Caller cancellation throws <see cref="OperationCanceledException"/>
+/// after attempting rollback. If cleanup fails during cancellation, the cancellation exception
+/// carries the cleanup error as its inner exception. Other exceptions, including failures to
+/// begin the transaction, are mapped to a typed <see cref="Error"/>.
 /// </para>
 /// <para>
 /// <strong>Note:</strong> The delegate receives the same <see cref="DbContext"/> instance,
@@ -53,7 +55,8 @@ public static class DbContextTransactionExtensions
     /// An asynchronous delegate that receives the <see cref="DbContext"/>
     /// and returns a <see cref="Result{T, TError}"/>.
     /// </param>
-    /// <param name="cancellationToken">A cancellation token to cancel the operation.</param>
+    /// <param name="cancellationToken">Checked before beginning the transaction and before committing.
+    /// Pass it to the calls inside <paramref name="operation"/> too. Commit and rollback run without it.</param>
     /// <returns>
     /// A <see cref="Result{T, TError}"/> containing the delegate's result on success
     /// (transaction committed), or a typed <see cref="Error"/> on failure (transaction rolled back).
@@ -87,27 +90,42 @@ public static class DbContextTransactionExtensions
         Func<DbContext, Task<Result<T, Error>>> operation,
         CancellationToken cancellationToken = default)
     {
-        await using var transaction = await context.Database.BeginTransactionAsync(cancellationToken);
-
+        cancellationToken.ThrowIfCancellationRequested();
+        OperationCanceledException? cancellation = null;
         try
         {
-            var result = await operation(context);
-
-            return await result.MatchAsync<Result<T, Error>>(
-                success: async value =>
+            await using var transaction = await context.Database.BeginTransactionAsync(cancellationToken);
+            var committed = false;
+            try
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var result = await operation(context);
+                if (result.IsSuccess)
                 {
-                    await transaction.CommitAsync(cancellationToken);
-                    return Result.Success<T, Error>(value);
-                },
-                failure: async error =>
-                {
-                    await transaction.RollbackAsync(cancellationToken);
-                    return Result.Failure<T, Error>(error);
-                });
+                    cancellationToken.ThrowIfCancellationRequested();
+                    await transaction.CommitAsync(CancellationToken.None);
+                    committed = true;
+                }
+                return result;
+            }
+            catch (OperationCanceledException ex) when (cancellationToken.IsCancellationRequested)
+            {
+                // Rollback or async disposal can replace the exception while unwinding.
+                cancellation = ex;
+                throw;
+            }
+            finally
+            {
+                if (!committed)
+                    await transaction.RollbackAsync(CancellationToken.None);
+            }
         }
-        catch (Exception ex)
+        catch (Exception cleanup) when (cancellation is not null && !ReferenceEquals(cleanup, cancellation))
         {
-            await transaction.RollbackAsync(cancellationToken);
+            throw new OperationCanceledException(cancellation.Message, cleanup, cancellationToken);
+        }
+        catch (Exception ex) when (!EfExceptionMapper.IsCallerCancellation(ex, cancellationToken))
+        {
             return Result.Failure<T, Error>(EfExceptionMapper.Map(ex));
         }
     }

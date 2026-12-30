@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
@@ -31,6 +32,13 @@ namespace DarkPeak.Functional.Http;
 ///   <item><term>5xx Server Error</term><description><see cref="ExternalServiceError"/></description></item>
 ///   <item><term>Other</term><description><see cref="HttpError"/></description></item>
 /// </list>
+/// <para>
+/// <strong>Error messages:</strong> <see cref="Error.Message"/> is the response body. When the body is empty,
+/// whitespace or unreadable it is the reason phrase, then the standard text for the status code (for example
+/// <c>Not Found</c>), so no mapped error has a blank message. <see cref="Error.Code"/> is the numeric status code.
+/// <see cref="HttpError.ResponseBody"/>, <see cref="HttpError.ReasonPhrase"/> and
+/// <see cref="ExternalServiceError.InnerMessage"/> keep the raw values from the response.
+/// </para>
 /// <para>
 /// <strong>Transport errors:</strong> Network failures, DNS errors, and timeouts are captured
 /// as <see cref="HttpRequestError"/> with the original exception details preserved.
@@ -962,57 +970,57 @@ public static class HttpClientExtensions
     {
         var body = await ReadResponseBody(response, cancellationToken);
         var statusCode = response.StatusCode;
-        var reasonPhrase = response.ReasonPhrase ?? statusCode.ToString();
+        var message = DescribeFailure(statusCode, response.ReasonPhrase, body);
+        var code = ((int)statusCode).ToString(CultureInfo.InvariantCulture);
 
         Error error = statusCode switch
         {
-            HttpStatusCode.BadRequest => new BadRequestError
-            {
-                Message = body ?? reasonPhrase,
-                Code = ((int)statusCode).ToString()
-            },
-            HttpStatusCode.Unauthorized => new UnauthorizedError
-            {
-                Message = body ?? reasonPhrase,
-                Code = ((int)statusCode).ToString()
-            },
-            HttpStatusCode.Forbidden => new ForbiddenError
-            {
-                Message = body ?? reasonPhrase,
-                Code = ((int)statusCode).ToString()
-            },
-            HttpStatusCode.NotFound => new NotFoundError
-            {
-                Message = body ?? reasonPhrase,
-                Code = ((int)statusCode).ToString()
-            },
-            HttpStatusCode.Conflict => new ConflictError
-            {
-                Message = body ?? reasonPhrase,
-                Code = ((int)statusCode).ToString()
-            },
-            HttpStatusCode.UnprocessableEntity => new ValidationError
-            {
-                Message = body ?? reasonPhrase,
-                Code = ((int)statusCode).ToString()
-            },
+            HttpStatusCode.BadRequest => new BadRequestError { Message = message, Code = code },
+            HttpStatusCode.Unauthorized => new UnauthorizedError { Message = message, Code = code },
+            HttpStatusCode.Forbidden => new ForbiddenError { Message = message, Code = code },
+            HttpStatusCode.NotFound => new NotFoundError { Message = message, Code = code },
+            HttpStatusCode.Conflict => new ConflictError { Message = message, Code = code },
+            HttpStatusCode.UnprocessableEntity => new ValidationError { Message = message, Code = code },
             _ when (int)statusCode >= 500 => new ExternalServiceError
             {
-                Message = body ?? reasonPhrase,
-                Code = ((int)statusCode).ToString(),
+                Message = message,
+                Code = code,
                 InnerMessage = body
             },
             _ => new HttpError
             {
-                Message = body ?? reasonPhrase,
+                Message = message,
                 StatusCode = statusCode,
-                ReasonPhrase = reasonPhrase,
+                ReasonPhrase = response.ReasonPhrase,
                 ResponseBody = body,
-                Code = ((int)statusCode).ToString()
+                Code = code
             }
         };
 
         return Result.Failure<T, Error>(error);
+    }
+
+    /// <summary>
+    /// Chooses the message of an error response: the body, else the reason phrase, else the standard text for the
+    /// status code, else the status code itself, so that a response with a blank body and reason still explains itself.
+    /// </summary>
+    private static string DescribeFailure(HttpStatusCode statusCode, string? reasonPhrase, string? body)
+    {
+        if (!string.IsNullOrWhiteSpace(body))
+        {
+            return body;
+        }
+
+        if (!string.IsNullOrWhiteSpace(reasonPhrase))
+        {
+            return reasonPhrase;
+        }
+
+        // A response whose reason phrase was never set reports the standard text for its status code.
+        using var standard = new HttpResponseMessage(statusCode);
+        return string.IsNullOrWhiteSpace(standard.ReasonPhrase)
+            ? $"HTTP {(int)statusCode} with no response body or reason phrase."
+            : standard.ReasonPhrase;
     }
 
     /// <summary>

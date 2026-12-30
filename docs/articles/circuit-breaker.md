@@ -112,6 +112,8 @@ result.TapError(error =>
 });
 ```
 
+Returned from a minimal API endpoint with [`ToIResult`](aspnet.md#error-to-status-mapping), the error becomes `503 Service Unavailable`, with a `Retry-After` header when `RetryAfter` is set.
+
 ## Observability
 
 Monitor state transitions for logging, metrics, or alerting:

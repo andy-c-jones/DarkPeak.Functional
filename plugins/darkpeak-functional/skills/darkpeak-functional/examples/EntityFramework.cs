@@ -73,7 +73,7 @@ public static class StoreMessages
         NotFoundError notFound => notFound.Message,
         ConcurrencyError concurrency => $"Changed by someone else: {string.Join(", ", concurrency.ConflictingEntries)}",
         SaveChangesError { SqlState: "23505" } => "That value already exists",
-        EntityFrameworkError { Code: "CANCELLED" } => "The request was cancelled",
+        TimeoutError => "The database did not respond in time",
         Error other => other.Message,
     };
 }

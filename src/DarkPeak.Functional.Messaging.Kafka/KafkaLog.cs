@@ -23,4 +23,10 @@ internal static partial class KafkaLog
 
     [LoggerMessage(606, LogLevel.Error, "Kafka consumer stopped after {ErrorType}")]
     internal static partial void ConsumerFailed(ILogger logger, string errorType);
+
+    [LoggerMessage(607, LogLevel.Debug, "Kafka is waiting for {Count} new topics to appear in cluster metadata ({Code})")]
+    internal static partial void AwaitingTopics(ILogger logger, int count, ErrorCode code);
+
+    [LoggerMessage(608, LogLevel.Warning, "Kafka topic setup did not complete within the broker timeout ({Code})")]
+    internal static partial void TopicsNotReady(ILogger logger, ErrorCode code);
 }

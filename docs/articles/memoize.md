@@ -22,6 +22,8 @@ var config1 = loadConfig(); // computes once
 var config2 = loadConfig(); // cached
 ```
 
+Concurrent calls share one attempt. If it throws, the callers waiting for it see the exception and the next call tries again. The first successful value is kept for the lifetime of the delegate.
+
 ## Multi-Argument
 
 Two-argument functions use `ValueTuple` as the cache key:
@@ -88,7 +90,9 @@ var cachedFetch = Memoize.FuncAsync<string, ApiResponse>(
     opts => opts.WithExpiration(TimeSpan.FromSeconds(30)));
 ```
 
-Without a provider, the in-memory cache stores the in-flight `Task` itself, so a `Task` that faults stays cached and every later call for that key rethrows its exception (until the entry expires or is evicted). With a provider, the first call that misses reads the provider, runs the function and stores the value; calls for the same key that arrive meanwhile wait for it and receive its value, its exception or its cancellation. An exception or cancellation is not cached, so the next call runs the function again. No lock is held while the provider or the function is awaited, so calls for other keys are never delayed. `MemoizeResult.FuncAsync` shares in-flight calls the same way and never caches a failure.
+With or without a provider, callers that join a load receive its value, exception or cancellation. Cancellation leaves each caller's task canceled with the same token. If the function throws before returning a task, faults or is canceled, the next call tries again. Only completed values enter the cache, so a pending load cannot expire or evict another entry. The TTL starts when the value is stored.
+
+`Memoize` treats a returned `Failure` like any other value. Use `MemoizeResult.Func` or `MemoizeResult.FuncAsync` to share a `Failure` with current callers but cache only `Success` values.
 
 ## Distributed Cache Support
 
@@ -175,11 +179,10 @@ The handler receives a `CacheEvent` with the cache name and one of these kinds:
 - A single lookup can raise more than one event: for example an expired entry raises `Expiration` followed by `Miss`, and a miss that fills a full cache raises `Miss` followed by `Eviction`.
 - `MemoizeResult` caches only successes, so a call whose function returns a failure raises `Miss` and is not stored; the next call raises `Miss` again and runs the function again. Calls that waited for that failed computation raise `MemoryHit` and receive the same failure.
 
-Memoized functions also feed the OpenTelemetry-compatible `darkpeak.functional.cache.requests` and `darkpeak.functional.cache.evictions` counters, tagged with the cache name when you set one. The overloads without a `configure` callback emit the same counters without a name, but have no options to attach a handler to. See [OpenTelemetry](telemetry.md#caches). To log the events, add `WithLogging(logger)` from the [Logging package](logging.md#logging-caches).
+Keyed memoized functions also feed the OpenTelemetry-compatible `darkpeak.functional.cache.requests` and `darkpeak.functional.cache.evictions` counters, tagged with the cache name when you set one. The overloads without a `configure` callback emit the same counters without a name, but have no options to attach a handler to. See [OpenTelemetry](telemetry.md#caches). To log the events, add `WithLogging(logger)` from the [Logging package](logging.md#logging-caches).
 
 ## Thread Safety
 
-All memoization is thread-safe:
-- Simple (no-options) variants use `ConcurrentDictionary`
-- Options-based variants use a `lock`-protected LRU cache
-- Async variants prevent thundering-herd: without a provider the cache stores a `Lazy<Task<T>>`; with a provider, and in `MemoizeResult.FuncAsync`, concurrent misses for one key wait for a single computation, with no lock held while it runs
+`Memoize` and `MemoizeResult` share one load per key **per memoized delegate**, synchronously and asynchronously. A distributed provider shares values, not in-flight work, across processes.
+
+A slow function or provider call does not hold the cache lock, so hits and misses for other keys can proceed. Your function and provider must support concurrent calls for different keys. Synchronous calls for the same missing key wait for the shared load; use an async overload for asynchronous I/O.

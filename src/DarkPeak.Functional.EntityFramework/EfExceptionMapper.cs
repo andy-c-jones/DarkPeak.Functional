@@ -9,15 +9,16 @@ namespace DarkPeak.Functional.EntityFramework;
 /// </summary>
 /// <remarks>
 /// <para>
-/// Only EF Core's own exception hierarchy is used for classification:
 /// <see cref="DbUpdateConcurrencyException"/> maps to <see cref="ConcurrencyError"/>,
-/// <see cref="DbUpdateException"/> maps to <see cref="SaveChangesError"/>, and everything
-/// else maps to <see cref="EntityFrameworkError"/>. No provider-specific classification
-/// is performed.
+/// <see cref="DbUpdateException"/> maps to <see cref="SaveChangesError"/>, and timeouts
+/// and non-caller cancellations map to <see cref="TimeoutError"/>.
 /// </para>
 /// </remarks>
 internal static class EfExceptionMapper
 {
+    internal static bool IsCallerCancellation(Exception ex, CancellationToken cancellationToken) =>
+        ex is OperationCanceledException && cancellationToken.IsCancellationRequested;
+
     /// <summary>
     /// Maps an exception to the most specific <see cref="Error"/> subtype
     /// within the EF Core exception hierarchy.
@@ -37,10 +38,10 @@ internal static class EfExceptionMapper
                 .ToList()
         },
         DbUpdateException updateEx => MapDbUpdateException(updateEx),
-        OperationCanceledException cancelEx => new EntityFrameworkError
+        OperationCanceledException or TimeoutException => new TimeoutError
         {
-            Message = cancelEx.Message,
-            Code = "CANCELLED"
+            Message = ex.Message,
+            Code = "TIMEOUT"
         },
         _ => new EntityFrameworkError
         {

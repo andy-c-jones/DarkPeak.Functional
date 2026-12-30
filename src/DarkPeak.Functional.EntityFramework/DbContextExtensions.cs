@@ -11,7 +11,8 @@ namespace DarkPeak.Functional.EntityFramework;
 /// <para>
 /// These extensions eliminate the need for try/catch blocks around EF Core calls by capturing
 /// exceptions as typed <see cref="Error"/> values. Each method delegates to the corresponding
-/// EF Core method and maps exceptions to the appropriate error type.
+/// EF Core method and maps exceptions to the appropriate error type. Caller cancellation
+/// propagates as <see cref="OperationCanceledException"/> rather than a failure.
 /// </para>
 /// <para>
 /// <strong>Exception mapping:</strong>
@@ -23,6 +24,7 @@ namespace DarkPeak.Functional.EntityFramework;
 ///   </listheader>
 ///   <item><term><see cref="DbUpdateConcurrencyException"/></term><description><see cref="ConcurrencyError"/></description></item>
 ///   <item><term><see cref="DbUpdateException"/></term><description><see cref="SaveChangesError"/></description></item>
+///   <item><term>Timeout or cancellation not requested by the caller</term><description><see cref="TimeoutError"/></description></item>
 ///   <item><term>Other exceptions</term><description><see cref="EntityFrameworkError"/></description></item>
 /// </list>
 /// </remarks>
@@ -66,12 +68,13 @@ public static class DbContextExtensions
         this DbContext context,
         CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         try
         {
             var count = await context.SaveChangesAsync(cancellationToken);
             return Result.Success<int, Error>(count);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!EfExceptionMapper.IsCallerCancellation(ex, cancellationToken))
         {
             return Result.Failure<int, Error>(EfExceptionMapper.Map(ex));
         }
@@ -100,23 +103,10 @@ public static class DbContextExtensions
     ///     failure: error => $"Error: {error.Message}");
     /// </code>
     /// </example>
-    public static async Task<Result<Option<T>, Error>> FindResultAsync<T>(
+    public static Task<Result<Option<T>, Error>> FindResultAsync<T>(
         this DbContext context,
-        params object?[] keyValues) where T : class
-    {
-        try
-        {
-            var entity = await context.Set<T>().FindAsync(keyValues);
-            var option = entity is not null
-                ? Option.Some(entity)
-                : Option.None<T>();
-            return Result.Success<Option<T>, Error>(option);
-        }
-        catch (Exception ex)
-        {
-            return Result.Failure<Option<T>, Error>(EfExceptionMapper.Map(ex));
-        }
-    }
+        params object?[] keyValues) where T : class =>
+        context.FindResultAsync<T>(keyValues, CancellationToken.None);
 
     /// <summary>
     /// Finds an entity with the given primary key values, supporting cancellation.
@@ -140,6 +130,7 @@ public static class DbContextExtensions
         object?[] keyValues,
         CancellationToken cancellationToken) where T : class
     {
+        cancellationToken.ThrowIfCancellationRequested();
         try
         {
             var entity = await context.Set<T>().FindAsync(keyValues, cancellationToken);
@@ -148,7 +139,7 @@ public static class DbContextExtensions
                 : Option.None<T>();
             return Result.Success<Option<T>, Error>(option);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!EfExceptionMapper.IsCallerCancellation(ex, cancellationToken))
         {
             return Result.Failure<Option<T>, Error>(EfExceptionMapper.Map(ex));
         }
@@ -179,6 +170,7 @@ public static class DbContextExtensions
         this IQueryable<T> query,
         CancellationToken cancellationToken = default) where T : class
     {
+        cancellationToken.ThrowIfCancellationRequested();
         try
         {
             var entity = await query.FirstOrDefaultAsync(cancellationToken);
@@ -187,7 +179,7 @@ public static class DbContextExtensions
                 : Option.None<T>();
             return Result.Success<Option<T>, Error>(option);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!EfExceptionMapper.IsCallerCancellation(ex, cancellationToken))
         {
             return Result.Failure<Option<T>, Error>(EfExceptionMapper.Map(ex));
         }
@@ -217,6 +209,7 @@ public static class DbContextExtensions
         this IQueryable<T> query,
         CancellationToken cancellationToken = default) where T : class
     {
+        cancellationToken.ThrowIfCancellationRequested();
         try
         {
             var entity = await query.SingleOrDefaultAsync(cancellationToken);
@@ -233,7 +226,7 @@ public static class DbContextExtensions
                 Code = "MULTIPLE_RESULTS"
             });
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!EfExceptionMapper.IsCallerCancellation(ex, cancellationToken))
         {
             return Result.Failure<Option<T>, Error>(EfExceptionMapper.Map(ex));
         }
@@ -261,6 +254,7 @@ public static class DbContextExtensions
         this IQueryable<T> query,
         CancellationToken cancellationToken = default) where T : class
     {
+        cancellationToken.ThrowIfCancellationRequested();
         try
         {
             var entity = await query.FirstAsync(cancellationToken);
@@ -274,7 +268,7 @@ public static class DbContextExtensions
                 Code = "EMPTY_RESULT_SET"
             });
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!EfExceptionMapper.IsCallerCancellation(ex, cancellationToken))
         {
             return Result.Failure<T, Error>(EfExceptionMapper.Map(ex));
         }
@@ -303,6 +297,7 @@ public static class DbContextExtensions
         this IQueryable<T> query,
         CancellationToken cancellationToken = default) where T : class
     {
+        cancellationToken.ThrowIfCancellationRequested();
         try
         {
             var entity = await query.SingleAsync(cancellationToken);
@@ -316,7 +311,7 @@ public static class DbContextExtensions
                 Code = "INVALID_RESULT_SET"
             });
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!EfExceptionMapper.IsCallerCancellation(ex, cancellationToken))
         {
             return Result.Failure<T, Error>(EfExceptionMapper.Map(ex));
         }
@@ -348,12 +343,13 @@ public static class DbContextExtensions
         this IQueryable<T> query,
         CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         try
         {
             var list = await query.ToListAsync(cancellationToken);
             return Result.Success<List<T>, Error>(list);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!EfExceptionMapper.IsCallerCancellation(ex, cancellationToken))
         {
             return Result.Failure<List<T>, Error>(EfExceptionMapper.Map(ex));
         }
@@ -383,12 +379,13 @@ public static class DbContextExtensions
         this IQueryable<T> query,
         CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         try
         {
             var count = await query.CountAsync(cancellationToken);
             return Result.Success<int, Error>(count);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!EfExceptionMapper.IsCallerCancellation(ex, cancellationToken))
         {
             return Result.Failure<int, Error>(EfExceptionMapper.Map(ex));
         }
@@ -418,12 +415,13 @@ public static class DbContextExtensions
         this IQueryable<T> query,
         CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         try
         {
             var any = await query.AnyAsync(cancellationToken);
             return Result.Success<bool, Error>(any);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!EfExceptionMapper.IsCallerCancellation(ex, cancellationToken))
         {
             return Result.Failure<bool, Error>(EfExceptionMapper.Map(ex));
         }

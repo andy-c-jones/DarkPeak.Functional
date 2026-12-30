@@ -714,7 +714,44 @@ public class TaskResultExtensionsShould
     [Arguments(EarlyExit.Exception, true)]
     [Arguments(EarlyExit.Cancellation, false)]
     [Arguments(EarlyExit.Cancellation, true)]
-    public async Task Join_observes_the_fault_of_a_task_it_did_not_wait_for(EarlyExit exit, bool alreadyFaulted)
+    public Task Join_observes_the_fault_of_a_task_it_did_not_wait_for(EarlyExit exit, bool alreadyFaulted) =>
+        AssertNoUnobservedFaults(marker => JoinThenFaultTheOtherTaskAsync(exit, alreadyFaulted, marker));
+
+    [Test]
+    [NotInParallel]
+    public Task Parallel_operations_observe_later_faults_after_an_early_return_or_a_synchronous_throw() =>
+        AssertNoUnobservedFaults(FaultAfterEarlyExitAsync);
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static async Task FaultAfterEarlyExitAsync(string marker)
+    {
+        var joinSibling = new TaskCompletionSource<Option<string>>();
+        var sequenceSibling = new TaskCompletionSource<Result<int, Error>>();
+        var traversalSibling = new TaskCompletionSource<Option<int>>();
+        var enumerated = new TaskCompletionSource<Result<int, Error>>();
+
+        IEnumerable<Task<Result<int, Error>>> ThrowingSource()
+        {
+            yield return enumerated.Task;
+            throw new FormatException();
+        }
+
+        var join = Task.FromResult(Option.None<int>()).Join(joinSibling.Task);
+        var sequence = new[] { sequenceSibling.Task, FailureAsync<int, Error>(new ConflictError { Message = "failed" }) }
+            .SequenceParallel();
+        await Assert.That(join.IsCompletedSuccessfully).IsTrue();
+        await Assert.That(sequence.IsCompletedSuccessfully).IsTrue();
+        await Assert.That(async () => await ThrowingSource().SequenceParallel()).Throws<FormatException>();
+        await Assert.That(async () => await new[] { 1, 2 }.TraverseParallel(i =>
+            i == 1 ? traversalSibling.Task : throw new InvalidOperationException())).Throws<InvalidOperationException>();
+
+        joinSibling.SetException(new Exception(marker));
+        sequenceSibling.SetException(new Exception(marker));
+        traversalSibling.SetException(new Exception(marker));
+        enumerated.SetException(new Exception(marker));
+    }
+
+    private static async Task AssertNoUnobservedFaults(Func<string, Task> run)
     {
         var marker = Guid.NewGuid().ToString();
         var unobserved = 0;
@@ -727,7 +764,7 @@ public class TaskResultExtensionsShould
         TaskScheduler.UnobservedTaskException += handler;
         try
         {
-            await JoinThenFaultTheOtherTaskAsync(exit, alreadyFaulted, marker);
+            await run(marker);
             for (var i = 0; i < 3; i++)
             {
                 GC.Collect();

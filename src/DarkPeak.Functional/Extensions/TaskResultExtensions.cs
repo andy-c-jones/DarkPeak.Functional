@@ -1,3 +1,5 @@
+using static DarkPeak.Functional.Extensions.FailFast;
+
 namespace DarkPeak.Functional.Extensions;
 
 /// <summary>
@@ -340,60 +342,6 @@ public static class TaskResultExtensions
         return await FirstFailureAsync(Watch(first), Watch(second), Watch(third), Watch(fourth), Watch(fifth), Watch(sixth), Watch(seventh), Watch(eighth)) is { } error
             ? Result.Failure<(T1, T2, T3, T4, T5, T6, T7, T8), TError>(error)
             : first.Result.Join(second.Result, third.Result, fourth.Result, fifth.Result, sixth.Result, seventh.Result, eighth.Result);
-    }
-
-    // Waits until every task has completed with a success, or until one completes with a failure, throws or is
-    // canceled, whichever comes first. The task that Task.WhenAny reports is checked first; tasks that are already
-    // complete when Join starts, or that complete before it resumes, are checked in argument order. The tasks are
-    // watched directly rather than through wrapper tasks, so Join leaves no faulted task of its own unobserved, and
-    // when it returns or throws early it observes the faults of the tasks it has not checked, without awaiting them.
-    private static async Task<TError?> FirstFailureAsync<TError>(params (Task Task, Func<TError?> Failure)[] watched)
-        where TError : Error
-    {
-        var pending = new List<(Task Task, Func<TError?> Failure)>(watched);
-        Task? reported = null;
-        while (pending.Count > 0)
-        {
-            var completed = pending
-                .Where(entry => entry.Task.IsCompleted)
-                .OrderBy(entry => ReferenceEquals(entry.Task, reported) ? 0 : 1)
-                .ToList();
-
-            foreach (var entry in completed)
-            {
-                pending.Remove(entry);
-                if (!entry.Task.IsCompletedSuccessfully)
-                {
-                    ObserveFaults(pending);
-                    await entry.Task;
-                }
-
-                if (entry.Failure() is { } error)
-                {
-                    ObserveFaults(pending);
-                    return error;
-                }
-            }
-
-            if (pending.Count > 0)
-                reported = await Task.WhenAny(pending.Select(entry => entry.Task));
-        }
-
-        return null;
-    }
-
-    // Reading Exception marks a faulted task as observed. The continuation only runs if the task faults.
-    private static void ObserveFaults<TError>(List<(Task Task, Func<TError?> Failure)> entries)
-        where TError : Error
-    {
-        foreach (var (task, _) in entries)
-        {
-            _ = task.ContinueWith(
-                static faulted => _ = faulted.Exception,
-                CancellationToken.None,
-                TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
-                TaskScheduler.Default);
-        }
     }
 
     private static (Task Task, Func<TError?> Failure) Watch<T, TError>(Task<Result<T, TError>> task)

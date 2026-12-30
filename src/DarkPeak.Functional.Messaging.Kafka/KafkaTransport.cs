@@ -108,17 +108,17 @@ public sealed class KafkaTransport : IMessageTransport, IRequestReplyTransport, 
 
         try
         {
-            await KafkaTopics.EnsureAsync(_options, endpoint.Queue, instance is not null, token);
+            var topology = await KafkaTopics.EnsureAsync(_options, endpoint.Queue, instance is not null, _time, _logger, token);
             token.ThrowIfCancellationRequested();
-            var consumer = new KafkaConsumer(_options, endpoint, process, instance, PublishAsync, _time, _logger);
-            return await consumer.StartAsync(token);
+            return await topology.BindAsync(_ =>
+                new KafkaConsumer(_options, endpoint, process, instance, PublishAsync, _time, _logger).StartAsync(token));
         }
         catch (KafkaException e)
         {
             KafkaLog.ClientError(_logger, e.Error.Code);
             return Result.Failure<IConsumerHandle, Error>(new MessagingConfigurationError
             {
-                Message = "Cannot start the Kafka consumer. Check permissions, the source topic and auxiliary topics.",
+                Message = $"Cannot start the Kafka consumer ({e.Error.Code}). Check permissions, the source topic and auxiliary topics.",
                 Code = e.Error.Code.ToString(),
             });
         }
