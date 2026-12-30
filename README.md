@@ -70,6 +70,7 @@ The core package also emits OpenTelemetry-compatible metrics and traces for the 
 ```csharp
 using DarkPeak.Functional;
 using DarkPeak.Functional.Extensions;
+using DarkPeak.Functional.Http;
 
 // Cache successful fetches for 5 minutes — failures are never cached
 var fetchUser = MemoizeResult.FuncAsync<int, User, Error>(
@@ -80,10 +81,10 @@ var fetchOrder = MemoizeResult.FuncAsync<int, Order, Error>(
     id => httpClient.GetResultAsync<Order>($"/orders/{id}"),
     opts => opts.WithExpiration(TimeSpan.FromMinutes(5)));
 
-// Run both fetches concurrently, then chain the result
+// Run both fetches concurrently; Join returns the first failure without waiting for the other fetch
 var summary = await fetchUser(42)
-    .Join(fetchOrder(7))                                     // concurrent via Task.WhenAll
-    .Map((user, order) => new Summary(user.Name, order.Total))
+    .Join(fetchOrder(7))                                     // Result<(User, Order), Error>
+    .Map(pair => new Summary(pair.Item1.Name, pair.Item2.Total))
     .Tap(s => logger.LogInformation("Built summary for {Name}", s.Name))
     .TapError(err => logger.LogError("Failed: {Msg}", err.Message));
 ```
