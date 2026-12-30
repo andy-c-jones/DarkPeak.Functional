@@ -127,7 +127,9 @@ builder.Services.AddOpenTelemetry()
 | Counters | `darkpeak.functional.bulkhead.rejections`, `darkpeak.functional.timeout.expirations` | none |
 | Histogram (`s`) | `darkpeak.functional.pipeline.step.duration` | step name, pipeline name (named pipelines), `error.type` (failures) |
 | Counters | `darkpeak.functional.cache.requests`, `darkpeak.functional.cache.evictions` | `...cache.result`, `...cache.layer`, `...cache.eviction.reason`, `...cache.name` (named caches) |
-| Histogram (`s`) | `darkpeak.functional.mediator.request.duration` | `darkpeak.functional.mediator.message.type`, `error.type` (failures) |
+| Histogram (`s`) | `darkpeak.functional.mediator.request.duration` | `darkpeak.functional.mediator.message.type`, `error.type` (failed results, exceptions and cancellations) |
+
+For [Mediator](mediator.md#telemetry), caller cancellation tags both the span and the duration histogram with `error.type` = `OperationCanceledException` but leaves the span status unset. Do not count every tagged duration as a failure.
 
 ## Do not hand-roll
 

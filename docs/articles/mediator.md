@@ -172,7 +172,7 @@ It uses the same meter and activity source name as the rest of the library, so `
 | Signal | Name | Notes |
 |--------|------|-------|
 | Span | `mediator.request` | Attribute `darkpeak.functional.mediator.message.type` (the message type name). A failed result sets the status to `Error` and `error.type` to the `Error` subtype name. |
-| Histogram | `darkpeak.functional.mediator.request.duration` | Unit `s`. Tags `darkpeak.functional.mediator.message.type` and, for failures, `error.type`. |
+| Histogram | `darkpeak.functional.mediator.request.duration` | Unit `s`. Tags: `darkpeak.functional.mediator.message.type`, `error.type` (failed results, exceptions and cancellations). |
 | Logs | Category `DarkPeak.Functional.Mediator` | 101 `RequestStarted` (Debug), 102 `RequestSucceeded` (Debug), 103 `RequestFailed` (Warning, with `ErrorType` and `ErrorMessage`), 104 `RequestThrew` (Error, with the exception), 105 `RequestCancelled` (Debug) |
 
 The message type tag is the type's simple name and the tags are otherwise fixed, so cardinality stays low. Error messages are never put on the span, only in the log.

@@ -33,8 +33,9 @@ namespace DarkPeak.Functional.Mediator;
 /// </para>
 /// <para>
 /// A cancelled request (an <see cref="OperationCanceledException"/> while the token is cancelled) is not an error:
-/// the span status stays unset, the <c>error.type</c> attribute is set to <c>OperationCanceledException</c>, it is
-/// logged at <see cref="LogLevel.Debug"/>, and the exception is rethrown. This holds on either side of
+/// the span status stays unset and both the span and the duration histogram carry
+/// <c>error.type</c> = <c>OperationCanceledException</c>. The behavior logs the cancellation at
+/// <see cref="LogLevel.Debug"/> and rethrows the exception. This holds on either side of
 /// <see cref="ResultExceptionHandler{TMessage, TResponse}"/>, which does not convert the caller's cancellation.
 /// </para>
 /// <para>

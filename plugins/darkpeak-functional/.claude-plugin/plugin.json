@@ -1,6 +1,6 @@
 {
   "name": "darkpeak-functional",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Triggers on all C# writing. Steers agents to strictly functional, immutable C# (records, unions, LINQ) and to the DarkPeak.Functional libraries.",
   "author": {
     "name": "Andrew Jones"
