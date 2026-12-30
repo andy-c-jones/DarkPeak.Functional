@@ -1,6 +1,8 @@
 using System.Diagnostics;
 using System.Diagnostics.Metrics;
+using System.Threading.RateLimiting;
 using DarkPeak.Functional.Extensions;
+using Microsoft.Extensions.Time.Testing;
 using TUnit.Assertions.Enums;
 
 namespace DarkPeak.Functional.Tests;
@@ -297,6 +299,102 @@ public class TelemetryShould
 
         await Assert.That(capture.For("darkpeak.functional.timeout.expirations")).IsEmpty();
         await Assert.That(capture.Span("timeout").Status).IsEqualTo(ActivityStatusCode.Unset);
+    }
+
+    #endregion
+
+    #region Rate limiting
+
+    [Test]
+    public async Task Record_admission_separately_from_the_operation_result()
+    {
+        using var capture = new TelemetryCapture();
+        using var policy = RateLimit.WithSlidingWindow(1, TimeSpan.FromMinutes(5), 3).Build();
+        policy.Execute(() => Result.Failure<int, Error>(ServiceDown));
+        await policy.ExecuteAsync(_ => Task.FromResult(Result.Success<int, Error>(1)));
+
+        var attempts = capture.For("darkpeak.functional.rate_limit.acquisitions");
+        await Assert.That(attempts).Count().IsEqualTo(2);
+        await Assert.That(attempts[0].Unit).IsEqualTo("{attempt}");
+        await Assert.That(attempts[0].Tags["darkpeak.functional.rate_limit.outcome"]).IsEqualTo("acquired");
+        await Assert.That(attempts[1].Tags["darkpeak.functional.rate_limit.outcome"]).IsEqualTo("rejected");
+        await Assert.That(attempts[1].Tags["darkpeak.functional.rate_limit.strategy"]).IsEqualTo("sliding_window");
+        await Assert.That(attempts[1].Tags.Count).IsEqualTo(2);
+        await Assert.That(capture.ForDouble("darkpeak.functional.rate_limit.queue.duration")).IsEmpty();
+        await Assert.That(capture.Activities[0].GetTagItem("error.type")).IsEqualTo("ExternalServiceError");
+        await Assert.That(capture.Activities[1].Status).IsEqualTo(ActivityStatusCode.Error);
+        await Assert.That(capture.Activities[1].GetTagItem("error.type")).IsEqualTo("RateLimitError");
+    }
+
+    [Test]
+    [Arguments("acquired")]
+    [Arguments("queue_timeout")]
+    [Arguments("disposed")]
+    [Arguments("cancelled")]
+    public async Task Measure_pending_waits_once_without_including_operation_time(string outcome)
+    {
+        using var capture = new TelemetryCapture();
+        var clock = new FakeTimeProvider();
+        using var source = new CancellationTokenSource();
+        using var limiter = new ConcurrencyLimiter(new ConcurrencyLimiterOptions { PermitLimit = 1, QueueLimit = 1 });
+        using var held = limiter.AttemptAcquire();
+        using var policy = new RateLimitPolicy(limiter, "fixed_window",
+            TimeSpan.FromSeconds(outcome == "queue_timeout" ? 2 : 10), null, clock);
+        var waiting = policy.ExecuteAsync(_ =>
+        {
+            clock.Advance(TimeSpan.FromSeconds(20));
+            return Task.FromResult(Result.Success<int, Error>(1));
+        }, source.Token);
+
+        clock.Advance(TimeSpan.FromSeconds(2));
+        var safety = TimeSpan.FromSeconds(5);
+        switch (outcome)
+        {
+            case "disposed":
+                policy.Dispose();
+                await Assert.That(() => waiting.WaitAsync(safety)).Throws<ObjectDisposedException>();
+                break;
+            case "cancelled":
+                source.Cancel();
+                await Assert.That(() => waiting.WaitAsync(safety)).Throws<OperationCanceledException>();
+                break;
+            case "acquired":
+                held.Dispose();
+                await Assert.That((await waiting.WaitAsync(safety)).IsSuccess).IsTrue();
+                break;
+            case "queue_timeout":
+                await Assert.That((await waiting.WaitAsync(safety)).IsFailure).IsTrue();
+                break;
+        }
+
+        var duration = capture.ForDouble("darkpeak.functional.rate_limit.queue.duration").Single();
+        await Assert.That(duration.Unit).IsEqualTo("s");
+        await Assert.That(duration.Value).IsEqualTo(2d);
+        const string outcomeTag = "darkpeak.functional.rate_limit.outcome";
+        await Assert.That(duration.Tags[outcomeTag]).IsEqualTo(outcome);
+        await Assert.That(capture.For("darkpeak.functional.rate_limit.acquisitions").Single().Tags[outcomeTag]).IsEqualTo(outcome);
+        var span = capture.Span("rate_limit");
+        await Assert.That(span.GetTagItem(outcomeTag)).IsEqualTo(outcome);
+        await Assert.That(span.Status).IsEqualTo(outcome == "queue_timeout" ? ActivityStatusCode.Error : ActivityStatusCode.Unset);
+    }
+
+    [Test]
+    public async Task Place_the_rate_limit_between_the_attempt_timeout_and_breaker()
+    {
+        using var capture = new TelemetryCapture();
+        using var quota = RateLimit.WithTokenBucket(1, 1, TimeSpan.FromMinutes(1)).Build();
+        var policy = ResiliencePolicy.Create<Error>()
+            .WithCircuitBreaker(b => b.WithFailureThreshold(2))
+            .WithRetry(r => r.WithTimeout(TimeSpan.FromSeconds(5)))
+            .WithRateLimit(quota)
+            .Build();
+
+        await policy.ExecuteAsync<int>(_ => Task.FromResult(Result.Success<int, Error>(1)));
+
+        var span = capture.Span("rate_limit");
+        await Assert.That(capture.Span("circuit_breaker").Parent).IsSameReferenceAs(span);
+        await Assert.That(span.Parent).IsSameReferenceAs(capture.Span("timeout"));
+        await Assert.That(span.GetTagItem("darkpeak.functional.rate_limit.strategy")).IsEqualTo("token_bucket");
     }
 
     #endregion

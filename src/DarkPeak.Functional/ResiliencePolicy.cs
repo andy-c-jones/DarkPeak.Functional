@@ -1,8 +1,15 @@
 namespace DarkPeak.Functional;
 
+// The composite can wrap arbitrary success types, but only an Error builder can accept a rate limit.
+internal interface IAttemptPolicy<TError> where TError : Error
+{
+    Task<Result<T, TError>> ExecuteAsync<T>(
+        Func<CancellationToken, Task<Result<T, TError>>> func, CancellationToken cancellationToken);
+}
+
 /// <summary>
 /// Composite resilience policy that chains multiple resilience strategies
-/// (Timeout, Retry, Circuit Breaker, Bulkhead) in a unified, composable way.
+/// (Timeout, Retry, Rate Limit, Circuit Breaker, Bulkhead) in a unified, composable way.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -10,6 +17,7 @@ namespace DarkPeak.Functional;
 /// <list type="number">
 ///   <item><description>Overall Timeout (wraps everything)</description></item>
 ///   <item><description>Retry (with optional per-attempt timeout)</description></item>
+///   <item><description>Rate Limit (charges each attempt)</description></item>
 ///   <item><description>Circuit Breaker (protects downstream)</description></item>
 ///   <item><description>Bulkhead (limits concurrency)</description></item>
 /// </list>
@@ -48,6 +56,7 @@ public sealed class ResiliencePolicy<TError> where TError : Error
     private readonly TimeoutPolicy? _overallTimeout;
     private readonly RetryPolicy? _retry;
     private readonly TimeoutPolicy? _perAttemptTimeout;
+    private readonly IAttemptPolicy<TError>? _rateLimit;
     private readonly CircuitBreakerPolicy? _circuitBreaker;
     private readonly BulkheadPolicy? _bulkhead;
 
@@ -55,12 +64,14 @@ public sealed class ResiliencePolicy<TError> where TError : Error
         TimeoutPolicy? overallTimeout,
         RetryPolicy? retry,
         TimeoutPolicy? perAttemptTimeout,
+        IAttemptPolicy<TError>? rateLimit,
         CircuitBreakerPolicy? circuitBreaker,
         BulkheadPolicy? bulkhead)
     {
         _overallTimeout = overallTimeout;
         _retry = retry;
         _perAttemptTimeout = perAttemptTimeout;
+        _rateLimit = rateLimit;
         _circuitBreaker = circuitBreaker;
         _bulkhead = bulkhead;
     }
@@ -77,7 +88,7 @@ public sealed class ResiliencePolicy<TError> where TError : Error
         // Build the execution pipeline from innermost to outermost
         Func<CancellationToken, Task<Result<T, TError>>> pipeline = func;
 
-        // 4. Bulkhead (innermost - limits concurrency)
+        // Bulkhead (innermost - limits concurrency)
         if (_bulkhead is not null)
         {
             var capturedBulkhead = _bulkhead;
@@ -85,7 +96,7 @@ public sealed class ResiliencePolicy<TError> where TError : Error
             pipeline = ct => capturedBulkhead.ExecuteAsync(capturedPipeline, ct);
         }
 
-        // 3. Circuit Breaker (protects downstream)
+        // Circuit Breaker (protects downstream)
         if (_circuitBreaker is not null)
         {
             var capturedBreaker = _circuitBreaker;
@@ -93,7 +104,14 @@ public sealed class ResiliencePolicy<TError> where TError : Error
             pipeline = ct => capturedBreaker.ExecuteAsync(capturedPipeline, ct);
         }
 
-        // 2. Per-attempt timeout (wraps each retry attempt)
+        // A local denial must not count as a downstream circuit breaker failure.
+        if (_rateLimit is not null)
+        {
+            var capturedPipeline = pipeline;
+            pipeline = ct => _rateLimit.ExecuteAsync(capturedPipeline, ct);
+        }
+
+        // Per-attempt timeout (includes time spent waiting for a permit)
         if (_perAttemptTimeout is not null)
         {
             var capturedTimeout = _perAttemptTimeout;
@@ -101,7 +119,7 @@ public sealed class ResiliencePolicy<TError> where TError : Error
             pipeline = ct => capturedTimeout.ExecuteAsync(capturedPipeline, ct);
         }
 
-        // 1b. Retry (wraps per-attempt timeout, circuit breaker, bulkhead)
+        // Retry
         if (_retry is not null)
         {
             var capturedRetry = _retry;
@@ -109,7 +127,7 @@ public sealed class ResiliencePolicy<TError> where TError : Error
             pipeline = ct => capturedRetry.ExecuteAsync(capturedPipeline, ct);
         }
 
-        // 1a. Overall timeout (outermost - wraps everything)
+        // Overall timeout (outermost - wraps everything)
         if (_overallTimeout is not null)
         {
             return await _overallTimeout.ExecuteAsync(pipeline, cancellationToken);
@@ -148,6 +166,7 @@ public sealed class ResiliencePolicyBuilder<TError> where TError : Error
     private TimeoutPolicy? _perAttemptTimeout;
     private CircuitBreakerPolicy? _circuitBreaker;
     private BulkheadPolicy? _bulkhead;
+    internal IAttemptPolicy<TError>? RateLimit { get; set; }
 
     /// <summary>
     /// Configures an overall timeout that wraps the entire operation.
@@ -173,7 +192,7 @@ public sealed class ResiliencePolicyBuilder<TError> where TError : Error
 
     /// <summary>
     /// Configures a retry policy with an optional per-attempt timeout.
-    /// The retry policy wraps the circuit breaker and bulkhead.
+    /// The retry policy wraps the rate limit, circuit breaker and bulkhead.
     /// </summary>
     /// <param name="configure">A function to configure the retry policy.</param>
     public ResiliencePolicyBuilder<TError> WithRetry(Func<RetryPolicyBuilder, RetryPolicyBuilder> configure)
@@ -187,7 +206,7 @@ public sealed class ResiliencePolicyBuilder<TError> where TError : Error
 
     /// <summary>
     /// Configures a circuit breaker policy.
-    /// The circuit breaker sits between retry and bulkhead.
+    /// The circuit breaker sits inside the rate limit and outside the bulkhead.
     /// </summary>
     /// <param name="configure">A function to configure the circuit breaker starting with a default configuration.</param>
     public ResiliencePolicyBuilder<TError> WithCircuitBreaker(Func<CircuitBreakerPolicyBuilder, CircuitBreakerPolicyBuilder> configure)
@@ -220,6 +239,7 @@ public sealed class ResiliencePolicyBuilder<TError> where TError : Error
             _overallTimeout,
             _retry,
             _perAttemptTimeout,
+            RateLimit,
             _circuitBreaker,
             _bulkhead);
     }
@@ -412,6 +432,18 @@ public sealed class BulkheadPolicyBuilder
 /// </summary>
 public static class ResiliencePolicy
 {
+    /// <summary>
+    /// Borrows a shared rate limit for each attempt, inside both timeouts and outside the circuit breaker.
+    /// The caller retains ownership. Use <see cref="RetryPolicyBuilder.WithRetryWhen"/> to exclude local denials.
+    /// </summary>
+    public static ResiliencePolicyBuilder<Error> WithRateLimit(this ResiliencePolicyBuilder<Error> builder, RateLimitPolicy policy)
+    {
+        ArgumentNullException.ThrowIfNull(builder);
+        ArgumentNullException.ThrowIfNull(policy);
+        builder.RateLimit = policy;
+        return builder;
+    }
+
     /// <summary>
     /// Creates a new resilience policy builder.
     /// </summary>

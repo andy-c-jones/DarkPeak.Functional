@@ -93,17 +93,23 @@ Meter `DarkPeak.Functional`.
 | `darkpeak.functional.retry.attempts` | Counter | `{attempt}` | Retries started after a failed attempt | `error.type` |
 | `darkpeak.functional.circuit_breaker.state_transitions` | Counter | `{transition}` | Circuit breaker state changes | `darkpeak.functional.circuit_breaker.state.from`, `darkpeak.functional.circuit_breaker.state.to` (`closed`, `open`, `half_open`) |
 | `darkpeak.functional.bulkhead.rejections` | Counter | `{rejection}` | Requests rejected because the bulkhead was full | none |
+| `darkpeak.functional.rate_limit.acquisitions` | Counter | `{attempt}` | Every attempt to acquire a permit | `darkpeak.functional.rate_limit.strategy`, `darkpeak.functional.rate_limit.outcome` |
+| `darkpeak.functional.rate_limit.queue.duration` | Histogram | `s` | Pending waits only, excluding operation time | `darkpeak.functional.rate_limit.strategy`, `darkpeak.functional.rate_limit.outcome` |
 | `darkpeak.functional.timeout.expirations` | Counter | `{timeout}` | Operations that exceeded their timeout | none |
 | `darkpeak.functional.pipeline.step.duration` | Histogram | `s` | Duration of pipeline steps | `darkpeak.functional.pipeline.step.name`, `darkpeak.functional.pipeline.name` (named pipelines only), `error.type` (failed steps only) |
 | `darkpeak.functional.cache.requests` | Counter | `{request}` | Lookups in a memoized function, split into hits and misses | `darkpeak.functional.cache.result` (`hit`, `miss`), `darkpeak.functional.cache.layer` (`memory`, `provider`; hits only), `darkpeak.functional.cache.name` (named caches only) |
 | `darkpeak.functional.cache.evictions` | Counter | `{eviction}` | Entries dropped from an in-memory cache | `darkpeak.functional.cache.eviction.reason` (`size`, `expired`), `darkpeak.functional.cache.name` (named caches only) |
-| `darkpeak.functional.mediator.request.duration` | Histogram | `s` | Duration of [Mediator](mediator.md#telemetry-and-logging) requests that return a `Result` | `darkpeak.functional.mediator.message.type`, `error.type` (failed requests only) |
+| `darkpeak.functional.mediator.request.duration` | Histogram | `s` | Duration of [Mediator](mediator.md#telemetry-and-logging) requests with a `Result` response type | `darkpeak.functional.mediator.message.type`, `error.type` (failed results, exceptions and cancellations) |
 
-Every tag is low cardinality: `error.type` is the name of an `Error` subtype, the circuit state is one of three fixed values, and the pipeline and step names are the fixed names you give them in code. Do not build those names from request data. The instruments carry no per-request or per-user values.
+Every tag is low cardinality: `error.type` names an `Error` subtype or an exception type, the circuit state is one of three fixed values, and the pipeline and step names are the fixed names you give them in code. Do not build those names from request data. The instruments carry no per-request or per-user values.
 
 The meter reports the retries that were *started*, so a call that succeeds on its first attempt adds nothing, and a call that fails after three attempts adds two. The final failure is visible on the span (see below).
 
 The pipeline histogram has no separate failure counter: the count of measurements that carry `error.type` is the number of failed steps. The histogram suggests second-scale bucket boundaries (1 ms to 10 s) to the SDK through `InstrumentAdvice`, because the SDK's default boundaries are tuned for milliseconds.
+
+### Rate limits
+
+Group [rate limit](rate-limiting.md) attempts by strategy (`fixed_window`, `sliding_window`, `token_bucket`) and outcome. Sum `rejected` and `queue_timeout` for the refusal count. `cancelled` and `disposed` are not refusals. `acquired` describes admission, not success: the operation can still fail. No client keys are recorded.
 
 ### Caches
 
@@ -131,6 +137,7 @@ Activity source `DarkPeak.Functional`. Each execution through a policy or a pipe
 | `circuit_breaker` | `CircuitBreakerPolicy` | `darkpeak.functional.circuit_breaker.state` (the state when the call arrived) |
 | `timeout` | `TimeoutPolicy` | none |
 | `bulkhead` | `BulkheadPolicy` | none |
+| `rate_limit` | `RateLimitPolicy`, including wait and admitted work | `darkpeak.functional.rate_limit.strategy`, `darkpeak.functional.rate_limit.outcome` |
 | `pipeline` | A built [`Pipeline`](pipeline.md) | `darkpeak.functional.pipeline.name` (named pipelines only) |
 | `pipeline.step` | One step of a pipeline | `darkpeak.functional.pipeline.step.name`, `darkpeak.functional.pipeline.step.index`, `darkpeak.functional.pipeline.name` (named pipelines only) |
 | `mediator.request` | A Mediator request that returns a `Result`, from `ResultTelemetryBehavior` | `darkpeak.functional.mediator.message.type` |
@@ -143,8 +150,9 @@ Policies composed with [`ResiliencePolicy`](resilience-policy.md) nest in the or
 timeout                      overall timeout
 └── retry                    attempt_count = 2
     └── timeout              per-attempt timeout
-        └── circuit_breaker  state = closed
-            └── bulkhead
+        └── rate_limit       outcome = acquired
+            └── circuit_breaker  state = closed
+                └── bulkhead
 ```
 
 Spans are children of whatever activity is current when the policy runs, so they appear under your HTTP request or message handler span automatically.
@@ -160,7 +168,9 @@ pipeline                     darkpeak.functional.pipeline.name = checkout
 
 When a step fails, the later steps do not run and have no span.
 
-A [Mediator](mediator.md#telemetry-and-logging) request that returns a `Result<T, Error>` gets a `mediator.request` span when you register `AddDarkPeakMediatorTelemetry()`, and everything the handler does is a child of it. A failed result marks the span the same way as above. Unlike the policies and pipelines, this behavior does record exceptions: one that reaches it sets the status to `Error` and `error.type` to the exception type name, and is rethrown unchanged. Whether it reaches it depends on where `ResultExceptionHandler` is registered; see [what it sees](mediator.md#what-it-sees-depends-on-where-the-exception-handler-sits). The caller's cancellation always reaches it, because the exception handler lets it through, and it is recorded as cancelled rather than failed.
+A [Mediator](mediator.md#telemetry-and-logging) request with a `Result<T, Error>` response type gets a `mediator.request` span when you register `AddDarkPeakMediatorTelemetry()`. A failed result sets the span status to `Error` and tags both the span and the duration histogram with the `Error` subtype. If a non-cancellation exception reaches the behavior instead, it sets the same status, uses the exception type for `error.type` and rethrows the exception unchanged. [Registration order](mediator.md#what-it-sees-depends-on-where-the-exception-handler-sits) determines which outcome telemetry sees.
+
+Caller cancellation is different. When the request token is cancelled, `ResultExceptionHandler` lets `OperationCanceledException` through. Telemetry tags both the span and the duration histogram with `error.type` = `OperationCanceledException`, leaves the span status unset and rethrows the exception. Successful requests omit `error.type`.
 
 > [!NOTE]
 > A policy or pipeline span records the outcome of the `Result` that passes through it. An exception thrown by your delegate or step (including cancellation) propagates unchanged and is not recorded; the surrounding span, such as the ASP.NET Core request, is the place that records it. The Mediator behavior is the exception to this.

@@ -77,6 +77,13 @@ internal static partial class LogMessages
         Message = "Cache {CacheName} dropped an entry ({CacheEvictionReason})")]
     internal static partial void CacheEntryDropped(ILogger logger, string cacheName, string cacheEvictionReason);
 
+    [LoggerMessage(
+        EventId = 10,
+        EventName = "RateLimitRejected",
+        Level = LogLevel.Warning,
+        Message = "Rate limit rejected a request ({ErrorCode}, retry after {RetryAfterMs} ms)")]
+    internal static partial void RateLimitRejected(ILogger logger, string? errorCode, double? retryAfterMs);
+
     internal static string ErrorType(Error error) => error.GetType().Name;
 
     // The user's own message template is logged as written, with the error appended as structured

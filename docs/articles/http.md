@@ -147,6 +147,7 @@ Non-success HTTP status codes are automatically mapped to the most specific `Err
 | 404 Not Found | `NotFoundError` |
 | 409 Conflict | `ConflictError` |
 | 422 Unprocessable Entity | `ValidationError` |
+| 429 Too Many Requests | `HttpError` with status and response body, not a local `RateLimitError` |
 | 5xx Server Error | `ExternalServiceError` |
 | Other | `HttpError` |
 

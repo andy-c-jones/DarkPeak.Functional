@@ -71,11 +71,14 @@ Errors are automatically mapped to HTTP status codes based on their type:
 | `UnauthorizedError` | 401 Unauthorized | Unauthorized |
 | `ForbiddenError` | 403 Forbidden | Forbidden |
 | `ConflictError` | 409 Conflict | Conflict |
+| `RateLimitError` | 429 Too Many Requests | Too Many Requests |
 | `ExternalServiceError` | 502 Bad Gateway | Bad Gateway |
 | `InternalError` | 500 Internal Server Error | Internal Server Error |
 | Any other `Error` | 500 Internal Server Error | Internal Server Error |
 
 `ValidationError` produces a `ValidationProblem` response with field-level errors preserved. `UnauthorizedError` produces a bare `401 Unauthorized` response with no body (matching ASP.NET conventions). All other errors produce a `Problem` response with ProblemDetails.
+
+For [rate limits](rate-limiting.md), the executing `IResult` also writes a `Retry-After` header when `RetryAfter` is nonnegative. A delay of 1.2 seconds becomes `Retry-After: 2`. Missing or negative hints produce no header. `ToProblemDetails()` creates only the body.
 
 ## ProblemDetails Conversion
 

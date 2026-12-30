@@ -1,6 +1,6 @@
 # Logging
 
-The `DarkPeak.Functional.Logging` package integrates DarkPeak.Functional with `Microsoft.Extensions.Logging`. It lets you log failed results declaratively instead of repeating `if (result is Failure) logger.LogWarning(...)` at every call site, and it logs what resilience policies, pipelines and memoized caches do: retry attempts, circuit breaker state transitions, bulkhead rejections, pipeline steps and cache hits, misses and evictions.
+The `DarkPeak.Functional.Logging` package integrates DarkPeak.Functional with `Microsoft.Extensions.Logging`. It lets you log failed results declaratively instead of repeating `if (result is Failure) logger.LogWarning(...)` at every call site, and it logs what resilience policies, pipelines and memoized caches do: retry attempts, circuit breaker state transitions, rate limit and bulkhead rejections, pipeline steps and cache hits, misses and evictions.
 
 The package depends only on the `ILogger` abstractions that ship in the .NET 11 shared framework. It does not bring a concrete logger, so it works with whichever provider your application configures (console, Serilog, OpenTelemetry, Application Insights, and so on).
 
@@ -104,6 +104,8 @@ var bulkhead = Bulkhead
     .WithLogging(logger);
 ```
 
+For a [rate limit](rate-limiting.md), call `WithLogging(logger)` on the immutable `RateLimitPolicyBuilder` before `Build()`. It logs local denials and queue expiry, not caller cancellation, shutdown or downstream failures.
+
 Inside a composite policy, call it on each builder:
 
 ```csharp
@@ -131,6 +133,7 @@ Each event has a stable event ID and name, so you can filter on it or alert on i
 | 1 | `RetryAttemptFailed` | `Warning` | `Attempt 1 failed with ExternalServiceError: service down. Retrying in 200 ms` | `Attempt`, `DelayMs`, `ErrorType`, `ErrorMessage` |
 | 2 | `CircuitBreakerStateChanged` | `Warning` when the circuit opens, otherwise `Information` | `Circuit breaker state changed from Closed to Open` | `PreviousState`, `NewState` |
 | 3 | `BulkheadRejected` | `Warning` | `Bulkhead rejected a request (max concurrency 1, max queue size 0)` | `MaxConcurrency`, `MaxQueueSize` |
+| 10 | `RateLimitRejected` | `Warning` | `Rate limit rejected a request (RATE_LIMITED, retry after 1000 ms)` | `ErrorCode`, `RetryAfterMs` (nullable) |
 
 The retry event is logged for each failed attempt that will be retried. The failure returned after the final attempt is not logged by the policy, so add `LogOnFailure` to the result if you want it.
 
@@ -214,6 +217,6 @@ Mediator requests are logged by the Mediator package's own behavior, not by this
 | `ResultLoggingExtensions` | `LogOnFailure` on `Result<T, TError>` and `Task<Result<T, TError>>`, with and without a `LogLevel` |
 | `OptionLoggingExtensions` | `LogOnNone` on `Option<T>` and `Task<Option<T>>`, with and without a `LogLevel` |
 | `ValidationLoggingExtensions` | `LogOnInvalid` on `Validation<T, TError>` and `Task<Validation<T, TError>>`, with and without a `LogLevel` |
-| `PolicyLoggingExtensions` | `WithLogging` on `RetryPolicy`, `CircuitBreakerPolicy`, `BulkheadPolicy`, `RetryPolicyBuilder`, `CircuitBreakerPolicyBuilder` and `BulkheadPolicyBuilder` |
+| `PolicyLoggingExtensions` | `WithLogging` on `RetryPolicy`, `CircuitBreakerPolicy`, `BulkheadPolicy`, `RetryPolicyBuilder`, `CircuitBreakerPolicyBuilder`, `BulkheadPolicyBuilder` and `RateLimitPolicyBuilder` |
 | `PipelineLoggingExtensions` | `WithLogging` on `Pipeline.IPipelineBuilder<TInput, TCurrent, TError>` and `Pipeline.IAsyncPipelineBuilder<TInput, TCurrent, TError>` |
 | `MemoizeLoggingExtensions` | `WithLogging` on `MemoizeOptions` |

@@ -165,6 +165,7 @@ public static class ProblemDetailsExtensions
         UnauthorizedError => (StatusCodes.Status401Unauthorized, "Unauthorized"),
         ForbiddenError => (StatusCodes.Status403Forbidden, "Forbidden"),
         ConflictError => (StatusCodes.Status409Conflict, "Conflict"),
+        RateLimitError => (StatusCodes.Status429TooManyRequests, "Too Many Requests"),
         ExternalServiceError => (StatusCodes.Status502BadGateway, "Bad Gateway"),
         InternalError => (StatusCodes.Status500InternalServerError, "Internal Server Error"),
         _ => (StatusCodes.Status500InternalServerError, "Internal Server Error")

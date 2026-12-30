@@ -69,6 +69,8 @@ public static string Describe(Error error) => error switch
 
 ## Gotchas
 
+- A remote 429 is an `HttpError` with status and response body, not the local policy's `RateLimitError`.
+
 - Pass `JsonSerializerOptions` on every JSON call. When `options` is null the helpers use `JsonSerializerOptions.Default`, which is case-sensitive and PascalCase. Verified with a stub handler: a camelCase body such as `{"id":"p1","name":"Widget","price":9.5}` returned `Success` with an all-default `Product` (no error), while `new JsonSerializerOptions(JsonSerializerDefaults.Web)` filled it correctly. ASP.NET Core APIs write camelCase by default, so this hits most real services. Request bodies use the same options.
 - Positional arguments after the uri are `options` then `cancellationToken` (and `configure` before `options` in the overloads that have it), so `GetResultAsync<T>(uri, Json, ct)` is valid.
 - Only `HttpRequestException` and `TaskCanceledException` become `HttpRequestError`; that includes cancellation by the caller. A `JsonException` from a malformed body is not caught and propagates.

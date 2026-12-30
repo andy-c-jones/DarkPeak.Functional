@@ -15,7 +15,7 @@ This package references only `Mediator.Abstractions`. The application also needs
 | Send | `SendResult(message, ct)` on `ISender` | Overloads for all five interfaces; returns `ValueTask<Result<T, Error>>` (`Result<Unit, Error>` for the non-generic ones) |
 | Self-validating message | `IValidate` | `bool IsValid([NotNullWhen(false)] out ValidationError? error)` |
 | Validate before the handler | `ResultValidationBehavior<TMessage, TResponse>` | Applies to messages implementing `IValidate`; an invalid message returns `Failure(error)` without calling the handler. `TResponse` is the whole `Result<T, Error>` |
-| Exceptions to failures | `ResultExceptionHandler<TMessage, TResponse>` | Any exception becomes `Failure(InternalError)` with `Message` and `ExceptionType` taken from the exception; the stack trace is dropped. Except the caller's cancellation: an `OperationCanceledException` while the request's token is cancelled is rethrown unchanged (one with an uncancelled token is still converted) |
+| Exceptions to failures | `ResultExceptionHandler<TMessage, TResponse>` | Caller cancellation propagates unchanged. Other exceptions, including `OperationCanceledException` with an uncancelled request token, become `Failure(InternalError)` with the exception's `Message` and `ExceptionType` but no stack trace |
 | Trace, measure and log requests | `ResultTelemetryBehavior<TMessage, TResponse>` | A `mediator.request` span, the `darkpeak.functional.mediator.request.duration` histogram and logs (category `DarkPeak.Functional.Mediator`, event IDs 101 to 105). Uses the `ILoggerFactory` from the container when there is one. See Telemetry below |
 | Register behaviors | `services.AddDarkPeakMediatorTelemetry()` then `services.AddDarkPeakMediatorBehaviors()`, after `AddMediator()` | Each call registers an open generic. The container closes it for every message that returns `Result<T, Error>` and skips every other message, so no per-message registration is needed. Registration order is pipeline order, outermost first: telemetry, then exception handler, then validation |
 | Custom behavior for every result | `TResponse : IFailable<TResponse, Error>` and `TResponse.Fail(error)` | `IFailable<TSelf, TError>` (core, implemented by `Result<T, TError>`) lets one open-generic behavior short-circuit with a failure without knowing `T`. `TryGetError` reads a failure without throwing |
@@ -133,7 +133,7 @@ public sealed class RejectWhenClosed<TMessage, TResponse>(IOrderWindow window) :
 | Signal | Name | Detail |
 |---|---|---|
 | Span | `mediator.request` | Attribute `darkpeak.functional.mediator.message.type` (message type name). A failed result sets the status to `Error` and `error.type` to the `Error` subtype name, for example `ValidationError` |
-| Histogram | `darkpeak.functional.mediator.request.duration` | Unit `s`; tags message type and, for a failure, `error.type` |
+| Histogram | `darkpeak.functional.mediator.request.duration` | Unit `s`; message type and `error.type` (failed results, exceptions and cancellations) |
 | Logs | category `DarkPeak.Functional.Mediator` | 101 started (Debug), 102 succeeded (Debug), 103 failed (Warning, with the error type and message), 104 threw (Error, with the exception), 105 cancelled (Debug) |
 
 It uses the shared meter and activity source named `DarkPeak.Functional`, so `WithDarkPeakFunctional()` from `DarkPeak.Functional.OpenTelemetry` subscribes to it (see [observability](observability.md)).
@@ -142,7 +142,7 @@ What it sees depends on where `ResultExceptionHandler` sits, because the handler
 
 - Telemetry registered before the handler (the default above): a throwing handler arrives as `Failure(InternalError)`. The span has `error.type` = `InternalError` and the log is the Warning 103 carrying the exception message, but no exception object or stack trace. An invalid message arrives as `Failure(ValidationError)`.
 - No handler inside the telemetry behavior (not registered, or registered outside it as in `AddOrderPipelineWithStackTraces`): the exception reaches the behavior. The span gets `error.type` = the exception type name, the log is the Error 104 with the exception attached, and the exception is rethrown unchanged for any outer handler.
-- A cancelled request (`OperationCanceledException` with a cancelled token) is not an error in either case, because the exception handler lets the caller's cancellation through: the span status stays unset, `error.type` is `OperationCanceledException`, it logs 105 at Debug, and the exception is rethrown to the caller.
+- For caller cancellation (`OperationCanceledException` with a cancelled request token), both the span and the duration histogram carry `error.type` = `OperationCanceledException`. In either order, the span status stays unset, the behavior logs 105 at Debug and the exception propagates to the caller.
 
 With no span listener, no enabled histogram and no logger enabled at Warning, the behavior passes straight to the next step and allocates nothing. A logger enabled at Warning keeps it on the measured path so failures can be logged. Measured in a scratch console with nothing listening: handler alone 3.8 ns, idle behavior 5.0 ns, behavior with a Warning logger 10.1 ns, all 0 bytes per call.
 

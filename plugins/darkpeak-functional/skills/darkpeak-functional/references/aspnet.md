@@ -25,6 +25,7 @@ Error to response (`ToIResult`, and the status inside `ToProblemDetails`):
 | `ForbiddenError` | 403 |
 | `NotFoundError` | 404 |
 | `ConflictError` | 409 |
+| `RateLimitError` | 429; the executing `IResult` sends a nonnegative `RetryAfter` hint rounded up to seconds as `Retry-After`. `ToProblemDetails` alone cannot set headers |
 | `ExternalServiceError` | 502 |
 | `InternalError` and any other `Error` (including `TimeoutError`, `BulkheadRejectedError`) | 500 |
 

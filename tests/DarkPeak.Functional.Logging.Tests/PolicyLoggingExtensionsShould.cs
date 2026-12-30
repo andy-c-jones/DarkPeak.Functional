@@ -7,6 +7,29 @@ public class PolicyLoggingExtensionsShould
 {
     private static Error ServiceDown => new ExternalServiceError { Message = "service down" };
 
+    [Test]
+    public async Task Log_rate_denials_between_the_users_callbacks_without_replacing_them()
+    {
+        var logger = new TestLogger();
+        var counts = new List<int>();
+        using var policy = RateLimit.WithTokenBucket(1, 1, TimeSpan.FromSeconds(30))
+            .OnRejected(() => counts.Add(logger.Entries.Count))
+            .WithLogging(logger)
+            .OnRejected(_ => counts.Add(logger.Entries.Count))
+            .Build();
+
+        policy.Execute(() => Result.Success<int, Error>(1));
+        await policy.ExecuteAsync(_ => Task.FromResult(Result.Success<int, Error>(2)));
+
+        await Assert.That(counts).IsEquivalentTo([0, 1], CollectionOrdering.Matching);
+        var entry = logger.Entries.Single();
+        await Assert.That(entry.Level).IsEqualTo(LogLevel.Warning);
+        await Assert.That(entry.EventId.Id).IsEqualTo(10);
+        await Assert.That(entry.EventId.Name).IsEqualTo("RateLimitRejected");
+        await Assert.That(entry.Properties["ErrorCode"]).IsEqualTo("RATE_LIMITED");
+        await Assert.That(entry.Properties["RetryAfterMs"]).IsEqualTo(30000d);
+    }
+
     #region Retry
 
     [Test]

@@ -4,6 +4,49 @@ namespace DarkPeak.Functional.Tests;
 
 public class ResiliencePolicyShould
 {
+    [Test]
+    public async Task Charge_each_outbound_attempt_without_retrying_or_breaking_on_a_local_denial()
+    {
+        var opened = 0;
+        var rejected = 0;
+        var calls = 0;
+        using var quota = RateLimit.WithFixedWindow(1, TimeSpan.FromHours(1)).OnRejected(() => rejected++).Build();
+        var policy = ResiliencePolicy.Create<Error>()
+            .WithCircuitBreaker(b => b.WithFailureThreshold(2).OnStateChange((_, _) => opened++))
+            .WithRateLimit(quota)
+            .WithRetry(r => r.WithMaxAttempts(3).WithRetryWhen(e => e is ExternalServiceError))
+            .Build();
+
+        var result = await policy.ExecuteAsync<int>(_ =>
+        {
+            calls++;
+            return Task.FromResult(Result.Failure<int, Error>(new ExternalServiceError { Message = "down" }));
+        });
+
+        await Assert.That(result is Failure<int, Error>(RateLimitError)).IsTrue();
+        await Assert.That(calls).IsEqualTo(1);
+        await Assert.That(rejected).IsEqualTo(1);
+        await Assert.That(opened).IsEqualTo(0);
+    }
+
+    [Test]
+    public async Task Wrapping_the_whole_composite_charges_once_per_inbound_request()
+    {
+        using var quota = RateLimit.WithFixedWindow(1, TimeSpan.FromHours(1)).Build();
+        var retry = ResiliencePolicy.Create<Error>().WithRetry(r => r.WithMaxAttempts(2)).Build();
+        var calls = 0;
+        Task<Result<int, Error>> Send(CancellationToken _) => Task.FromResult(++calls == 1
+            ? Result.Failure<int, Error>(new ExternalServiceError { Message = "retry" })
+            : Result.Success<int, Error>(42));
+
+        var run = Pipeline.Create<CancellationToken, Error>()
+            .ThenAsync("send", token => quota.ExecuteAsync(ct => retry.ExecuteAsync<int>(Send, ct), token))
+            .Build();
+        await Assert.That((await run(default)).GetValueOrThrow()).IsEqualTo(42);
+        await Assert.That(await run(default) is Failure<int, Error>(RateLimitError)).IsTrue();
+        await Assert.That(calls).IsEqualTo(2);
+    }
+
     #region Basic Composition
 
     [Test]
