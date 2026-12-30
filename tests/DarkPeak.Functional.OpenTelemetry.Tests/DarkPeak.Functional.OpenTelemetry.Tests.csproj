@@ -2,7 +2,7 @@
 
   <PropertyGroup>
     <OutputType>Exe</OutputType>
-    <!-- Run the suite against another OpenTelemetry version with -p:OpenTelemetryVersion=1.4.0 -->
+    <!-- Defaults to the latest 1.x SDK (what CI runs). Pin another with -p:OpenTelemetryVersion=1.9.0 -->
     <OpenTelemetryVersion Condition="'$(OpenTelemetryVersion)' == ''">1.*</OpenTelemetryVersion>
   </PropertyGroup>
 
