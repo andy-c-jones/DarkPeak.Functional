@@ -73,6 +73,26 @@ public abstract class OutboxStoreContract
     private static async Task<IReadOnlyList<OutboxClaim>> ClaimAsync(IOutboxStoreHarness harness, int max, TimeSpan? lease = null) =>
         ((Success<IReadOnlyList<OutboxClaim>, Error>)await harness.Store.ClaimAsync(max, lease ?? LongLease, CancellationToken.None)).Value;
 
+    private static readonly string[] Settlements = ["complete", "reschedule", "park"];
+
+    private static async Task<string> SettleAsync(IOutboxStoreHarness harness, string how, string id, Guid token)
+    {
+        var result = how switch
+        {
+            "complete" => await harness.Store.CompleteAsync(id, token, CancellationToken.None),
+            "reschedule" => await harness.Store.RescheduleAsync(
+                id, token, TimeSpan.Zero, new ExternalServiceError { Message = "broker down" }, CancellationToken.None),
+            _ => await harness.Store.ParkAsync(id, token, new PublishError { Message = "no such exchange" }, CancellationToken.None),
+        };
+
+        return result switch
+        {
+            Success<Unit, Error> => "ok",
+            Failure<Unit, Error>(ConflictError { Code: OutboxStoreErrors.LeaseLostCode }) => "lease lost",
+            Failure<Unit, Error>(var error) => error.GetType().Name,
+        };
+    }
+
     [Test]
     public async Task Claim_due_entries_oldest_first_up_to_the_maximum_with_everything_that_was_staged()
     {
@@ -138,9 +158,9 @@ public abstract class OutboxStoreContract
     {
         await using var harness = await CreateHarnessAsync();
         await harness.AddAsync(Entry("e-1"));
-        await ClaimAsync(harness, 10, ShortLease);
+        var claimed = await ClaimAsync(harness, 1, ShortLease);
 
-        await harness.Store.CompleteAsync("e-1", CancellationToken.None);
+        await Assert.That(await SettleAsync(harness, "complete", "e-1", claimed.Single().LeaseToken)).IsEqualTo("ok");
         await Task.Delay(ShortLease * 3);
 
         await Assert.That((await ClaimAsync(harness, 10)).Count).IsEqualTo(0);
@@ -157,9 +177,10 @@ public abstract class OutboxStoreContract
     {
         await using var harness = await CreateHarnessAsync();
         await harness.AddAsync(Entry("e-1"));
-        await ClaimAsync(harness, 10);
+        var claimed = await ClaimAsync(harness, 10);
 
-        await harness.Store.RescheduleAsync("e-1", ShortLease * 2, new ExternalServiceError { Message = "broker down" }, CancellationToken.None);
+        await harness.Store.RescheduleAsync(
+            "e-1", claimed.Single().LeaseToken, ShortLease * 2, new ExternalServiceError { Message = "broker down" }, CancellationToken.None);
 
         await Assert.That((await ClaimAsync(harness, 10)).Count).IsEqualTo(0);
         await Task.Delay(ShortLease * 4);
@@ -174,9 +195,9 @@ public abstract class OutboxStoreContract
     {
         await using var harness = await CreateHarnessAsync();
         await harness.AddAsync(Entry("e-1"));
-        await ClaimAsync(harness, 10);
+        var claimed = await ClaimAsync(harness, 10);
 
-        await harness.Store.ParkAsync("e-1", new PublishError { Message = "no such exchange" }, CancellationToken.None);
+        await harness.Store.ParkAsync("e-1", claimed.Single().LeaseToken, new PublishError { Message = "no such exchange" }, CancellationToken.None);
         await harness.Store.PurgeAsync(TimeSpan.Zero, CancellationToken.None);
 
         await Assert.That((await ClaimAsync(harness, 10)).Count).IsEqualTo(0);
@@ -198,7 +219,7 @@ public abstract class OutboxStoreContract
 
         await Assert.That(claimed.Select(claim => claim.Entry.Id)).IsEquivalentTo(["a-1", "b-1", "n-1", "n-2"]);
 
-        await harness.Store.CompleteAsync("a-1", CancellationToken.None);
+        await harness.Store.CompleteAsync("a-1", claimed.Single(claim => claim.Entry.Id == "a-1").LeaseToken, CancellationToken.None);
         var next = await ClaimAsync(harness, 10);
 
         await Assert.That(next.Select(claim => claim.Entry.Id)).IsEquivalentTo(["a-2"]);
@@ -210,9 +231,10 @@ public abstract class OutboxStoreContract
         await using var harness = await CreateHarnessAsync();
         await harness.AddAsync(Entry("a-1", "A"));
         await harness.AddAsync(Entry("a-2", "A"));
-        await ClaimAsync(harness, 10);
+        var claimed = await ClaimAsync(harness, 10);
 
-        await harness.Store.RescheduleAsync("a-1", ShortLease * 2, new ExternalServiceError { Message = "broker down" }, CancellationToken.None);
+        await harness.Store.RescheduleAsync(
+            "a-1", claimed.Single(claim => claim.Entry.Id == "a-1").LeaseToken, ShortLease * 2, new ExternalServiceError { Message = "broker down" }, CancellationToken.None);
 
         await Assert.That((await ClaimAsync(harness, 10)).Count).IsEqualTo(0);
         await Task.Delay(ShortLease * 4);
@@ -227,12 +249,101 @@ public abstract class OutboxStoreContract
         await using var harness = await CreateHarnessAsync();
         await harness.AddAsync(Entry("a-1", "A"));
         await harness.AddAsync(Entry("a-2", "A"));
-        await ClaimAsync(harness, 1);
+        var claimed = await ClaimAsync(harness, 1);
 
-        await harness.Store.ParkAsync("a-1", new PublishError { Message = "no such exchange" }, CancellationToken.None);
+        await harness.Store.ParkAsync("a-1", claimed.Single().LeaseToken, new PublishError { Message = "no such exchange" }, CancellationToken.None);
         var next = await ClaimAsync(harness, 10);
 
         await Assert.That(next.Select(claim => claim.Entry.Id)).IsEquivalentTo(["a-2"]);
+    }
+
+    [Test]
+    public async Task Give_every_claim_a_fresh_non_empty_lease_token()
+    {
+        await using var harness = await CreateHarnessAsync();
+        await harness.AddAsync(Entry("e-1"));
+        await harness.AddAsync(Entry("e-2"));
+
+        var first = await ClaimAsync(harness, 10, ShortLease);
+        await Task.Delay(ShortLease * 3);
+        var second = await ClaimAsync(harness, 10);
+
+        var tokens = first.Concat(second).Select(claim => claim.LeaseToken).ToList();
+        await Assert.That(tokens.Count).IsEqualTo(4);
+        await Assert.That(tokens.Contains(Guid.Empty)).IsFalse();
+        await Assert.That(tokens.Distinct().Count()).IsEqualTo(4);
+    }
+
+    [Test]
+    public async Task Reject_the_settlement_of_an_earlier_claim_and_let_the_current_owner_settle()
+    {
+        await using var harness = await CreateHarnessAsync();
+        foreach (var how in Settlements)
+            await harness.AddAsync(Entry($"e-{how}"));
+
+        var first = (await ClaimAsync(harness, 10, ShortLease)).ToDictionary(claim => claim.Entry.Id);
+        await Task.Delay(ShortLease * 3);
+        var second = (await ClaimAsync(harness, 10)).ToDictionary(claim => claim.Entry.Id);
+
+        foreach (var how in Settlements)
+            await Assert.That($"{how}: {await SettleAsync(harness, how, $"e-{how}", first[$"e-{how}"].LeaseToken)}").IsEqualTo($"{how}: lease lost");
+
+        // A stale reschedule or complete that had been applied would have freed, parked or removed the entry the current owner holds.
+        await Assert.That((await ClaimAsync(harness, 10)).Count).IsEqualTo(0);
+        await harness.Store.PurgeAsync(TimeSpan.Zero, CancellationToken.None);
+        foreach (var how in Settlements)
+        {
+            await Assert.That(await harness.ExistsAsync($"e-{how}")).IsTrue();
+            await Assert.That(await harness.IsParkedAsync($"e-{how}")).IsFalse();
+        }
+
+        foreach (var how in Settlements)
+            await Assert.That($"{how}: {await SettleAsync(harness, how, $"e-{how}", second[$"e-{how}"].LeaseToken)}").IsEqualTo($"{how}: ok");
+
+        var retried = await ClaimAsync(harness, 10);
+        await Assert.That(retried.Select(claim => (claim.Entry.Id, claim.Attempts))).IsEquivalentTo([("e-reschedule", 1)]);
+    }
+
+    [Test]
+    public async Task Reject_a_settlement_after_the_lease_expired_even_when_nobody_claimed_the_entry_again()
+    {
+        await using var harness = await CreateHarnessAsync();
+        foreach (var how in Settlements)
+            await harness.AddAsync(Entry($"e-{how}"));
+
+        var claimed = (await ClaimAsync(harness, 10, ShortLease)).ToDictionary(claim => claim.Entry.Id);
+        await Task.Delay(ShortLease * 3);
+
+        foreach (var how in Settlements)
+            await Assert.That($"{how}: {await SettleAsync(harness, how, $"e-{how}", claimed[$"e-{how}"].LeaseToken)}").IsEqualTo($"{how}: lease lost");
+
+        await Assert.That((await ClaimAsync(harness, 10)).Select(claim => claim.Entry.Id)).IsEquivalentTo(Settlements.Select(how => $"e-{how}"));
+        foreach (var how in Settlements)
+            await Assert.That(await harness.IsParkedAsync($"e-{how}")).IsFalse();
+    }
+
+    [Test]
+    public async Task Reject_a_settlement_with_a_token_that_was_never_issued_or_was_already_used()
+    {
+        await using var harness = await CreateHarnessAsync();
+        foreach (var how in Settlements)
+            await harness.AddAsync(Entry($"e-{how}"));
+
+        var claimed = (await ClaimAsync(harness, 10)).ToDictionary(claim => claim.Entry.Id);
+
+        foreach (var how in Settlements)
+        {
+            var id = $"e-{how}";
+            await Assert.That($"{how} (unknown token): {await SettleAsync(harness, how, id, Guid.NewGuid())}").IsEqualTo($"{how} (unknown token): lease lost");
+            await Assert.That($"{how} (empty token): {await SettleAsync(harness, how, id, Guid.Empty)}").IsEqualTo($"{how} (empty token): lease lost");
+            await Assert.That($"{how} (unknown entry): {await SettleAsync(harness, how, $"{id}-missing", claimed[id].LeaseToken)}").IsEqualTo($"{how} (unknown entry): lease lost");
+            await Assert.That($"{how} (first use): {await SettleAsync(harness, how, id, claimed[id].LeaseToken)}").IsEqualTo($"{how} (first use): ok");
+            await Assert.That($"{how} (reuse): {await SettleAsync(harness, how, id, claimed[id].LeaseToken)}").IsEqualTo($"{how} (reuse): lease lost");
+        }
+
+        // The reused tokens changed nothing: the sent entry stayed sent, the parked one parked, the rescheduled one waiting for its next claim.
+        await Assert.That(await harness.IsParkedAsync("e-park")).IsTrue();
+        await Assert.That((await ClaimAsync(harness, 10)).Select(claim => claim.Entry.Id)).IsEquivalentTo(["e-reschedule"]);
     }
 
     [Test]

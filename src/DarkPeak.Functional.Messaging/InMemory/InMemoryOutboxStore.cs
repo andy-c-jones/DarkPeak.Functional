@@ -26,6 +26,8 @@ public sealed class InMemoryOutboxStore(TimeProvider? time = null) : IOutboxStor
 
         public DateTimeOffset? LeasedUntil { get; set; }
 
+        public Guid LeaseToken { get; set; }
+
         public DateTimeOffset? DispatchedAt { get; set; }
 
         public DateTimeOffset? ParkedAt { get; set; }
@@ -102,7 +104,8 @@ public sealed class InMemoryOutboxStore(TimeProvider? time = null) : IOutboxStor
                     continue;
 
                 slot.LeasedUntil = now + lease;
-                claimed.Add(new OutboxClaim(slot.Entry, slot.Attempts));
+                slot.LeaseToken = Guid.NewGuid();
+                claimed.Add(new OutboxClaim(slot.Entry, slot.Attempts, slot.LeaseToken));
             }
 
             return Task.FromResult(Result.Success<IReadOnlyList<OutboxClaim>, Error>(claimed));
@@ -110,30 +113,24 @@ public sealed class InMemoryOutboxStore(TimeProvider? time = null) : IOutboxStor
     }
 
     /// <inheritdoc />
-    public Task<Result<Unit, Error>> CompleteAsync(string id, CancellationToken cancellationToken) =>
-        Update(id, slot =>
-        {
-            slot.DispatchedAt = _time.GetUtcNow();
-            slot.LeasedUntil = null;
-        });
+    public Task<Result<Unit, Error>> CompleteAsync(string id, Guid leaseToken, CancellationToken cancellationToken) =>
+        Settle(id, leaseToken, slot => slot.DispatchedAt = _time.GetUtcNow());
 
     /// <inheritdoc />
-    public Task<Result<Unit, Error>> RescheduleAsync(string id, TimeSpan delay, Error cause, CancellationToken cancellationToken) =>
-        Update(id, slot =>
+    public Task<Result<Unit, Error>> RescheduleAsync(string id, Guid leaseToken, TimeSpan delay, Error cause, CancellationToken cancellationToken) =>
+        Settle(id, leaseToken, slot =>
         {
             slot.Attempts++;
             slot.DueAt = _time.GetUtcNow() + delay;
-            slot.LeasedUntil = null;
             slot.LastError = Describe(cause);
         });
 
     /// <inheritdoc />
-    public Task<Result<Unit, Error>> ParkAsync(string id, Error cause, CancellationToken cancellationToken) =>
-        Update(id, slot =>
+    public Task<Result<Unit, Error>> ParkAsync(string id, Guid leaseToken, Error cause, CancellationToken cancellationToken) =>
+        Settle(id, leaseToken, slot =>
         {
             slot.Attempts++;
             slot.ParkedAt = _time.GetUtcNow();
-            slot.LeasedUntil = null;
             slot.LastError = Describe(cause);
         });
 
@@ -155,15 +152,22 @@ public sealed class InMemoryOutboxStore(TimeProvider? time = null) : IOutboxStor
         return text.Length <= 500 ? text : text[..500];
     }
 
-    private Task<Result<Unit, Error>> Update(string id, Action<Slot> change)
+    // One rule for every settlement: the entry is still pending and its live lease carries this token, otherwise nothing changes.
+    private Task<Result<Unit, Error>> Settle(string id, Guid leaseToken, Action<Slot> change)
     {
         lock (_gate)
         {
             var slot = _slots.Find(candidate => candidate.Entry.Id == id);
-            if (slot is null)
-                return Task.FromResult(Result.Failure<Unit, Error>(new NotFoundError { Message = $"No outbox entry {id}.", ResourceId = id }));
+            var holdsLease = slot is { IsWaiting: true, LeaseToken: var held, LeasedUntil: { } until }
+                && leaseToken != Guid.Empty
+                && held == leaseToken
+                && until > _time.GetUtcNow();
+            if (slot is null || !holdsLease)
+                return Task.FromResult(Result.Failure<Unit, Error>(OutboxStoreErrors.LeaseLost(id)));
 
             change(slot);
+            slot.LeasedUntil = null;
+            slot.LeaseToken = Guid.Empty;
             return Task.FromResult(Result.Success<Unit, Error>(Unit.Value));
         }
     }

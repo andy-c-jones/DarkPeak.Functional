@@ -41,3 +41,10 @@ Implement `IOutboxStoreHarness` (add an entry inside a transaction that commits 
 derive from `OutboxStoreContract`. `InMemoryOutboxStoreShould` is the reference. The suite pins down leases that exclude and expire, retry
 with a delay, parking, one entry per ordering key at a time in staging order (a parked entry leaves a gap), atomicity with the caller's
 transaction, and inbox deduplication per consumer.
+
+Settlement is fenced by a lease token. `ClaimAsync` gives every claim a fresh, non-empty `OutboxClaim.LeaseToken`, and `CompleteAsync`,
+`RescheduleAsync` and `ParkAsync` take it back. A store applies a settlement in one atomic step, only to an entry that is still pending and
+whose unexpired lease carries that token, and then clears the lease; for a token that is stale (the entry was claimed again), expired,
+never issued, empty, already used, or for an unknown entry it changes nothing and returns `OutboxStoreErrors.LeaseLost(id)`, a
+`ConflictError` with code `OUTBOX_LEASE_LOST`. In SQL that is one `UPDATE ... WHERE id = @id AND lease_token = @token AND lease_until > @now
+AND dispatched_at IS NULL AND parked_at IS NULL` and a check that one row was affected; the suite proves it for all three settlements.

@@ -36,14 +36,42 @@ public sealed record OutboxEntry
 /// <summary>An outbox entry leased to a dispatcher, with how many sends have already failed.</summary>
 /// <param name="Entry">The entry.</param>
 /// <param name="Attempts">How many sends have failed so far.</param>
-public sealed record OutboxClaim(OutboxEntry Entry, int Attempts);
+/// <param name="LeaseToken">
+/// Proves ownership of this claim. It is fresh and never <see cref="Guid.Empty"/> for every claim of an entry, and the dispatcher hands it
+/// back to <see cref="IOutboxStore.CompleteAsync"/>, <see cref="IOutboxStore.RescheduleAsync"/> or <see cref="IOutboxStore.ParkAsync"/>, so a
+/// dispatcher whose lease expired and was claimed by another cannot settle the other's claim.
+/// </param>
+public sealed record OutboxClaim(OutboxEntry Entry, int Attempts, Guid LeaseToken);
+
+/// <summary>The error every <see cref="IOutboxStore"/> returns when a settlement does not hold the live lease of its entry.</summary>
+public static class OutboxStoreErrors
+{
+    /// <summary>The <see cref="Error.Code"/> of the error returned for a stale, expired, unknown or already used lease token.</summary>
+    public const string LeaseLostCode = "OUTBOX_LEASE_LOST";
+
+    /// <summary>
+    /// Builds the error a store returns when a settlement's lease token is stale (the entry was claimed again), expired, never issued,
+    /// already used by a settlement, or the entry does not exist. The row is not changed.
+    /// </summary>
+    /// <param name="id">The entry id.</param>
+    /// <returns>A <see cref="ConflictError"/> with the code <see cref="LeaseLostCode"/>.</returns>
+    public static ConflictError LeaseLost(string id) => new()
+    {
+        Message = $"The lease on outbox entry {id} is no longer held by this dispatcher.",
+        Code = LeaseLostCode,
+        ConflictingResource = id,
+    };
+}
 
 /// <summary>
 /// The store seam of the transactional outbox. Writing an entry joins the caller's transaction, so it is an extension method of each
 /// store package; the dispatcher only needs the five operations below. A store guarantees that several dispatcher instances never claim
 /// the same entry at once, that an entry whose lease expired can be claimed again, and that an entry with an
 /// <see cref="OutboxEntry.OrderingKey"/> is claimed only when no earlier entry with the same key is still waiting to be sent (claimed, or
-/// rescheduled for later). Entries are ordered by the sequence in which they were staged, not by timestamp.
+/// rescheduled for later). Entries are ordered by the sequence in which they were staged, not by timestamp. Every claim gets a fresh,
+/// non-empty <see cref="OutboxClaim.LeaseToken"/>, and a settlement is applied in one atomic step only when the entry is still pending
+/// and its live (unexpired) lease carries that token; it then clears the lease. Otherwise the store changes nothing and returns
+/// <see cref="OutboxStoreErrors.LeaseLost"/>, which a dispatcher treats as "someone else owns this entry now".
 /// </summary>
 public interface IOutboxStore
 {
@@ -51,29 +79,32 @@ public interface IOutboxStore
     /// <param name="max">The most entries to lease.</param>
     /// <param name="lease">How long the lease lasts; an entry whose lease expired can be claimed again.</param>
     /// <param name="cancellationToken">Cancels the call.</param>
-    /// <returns>The claimed entries, oldest first.</returns>
+    /// <returns>The claimed entries, oldest first, each with a fresh lease token.</returns>
     Task<Result<IReadOnlyList<OutboxClaim>, Error>> ClaimAsync(int max, TimeSpan lease, CancellationToken cancellationToken);
 
     /// <summary>Marks an entry as sent.</summary>
     /// <param name="id">The entry id.</param>
+    /// <param name="leaseToken">The token of the claim being settled.</param>
     /// <param name="cancellationToken">Cancels the call.</param>
-    /// <returns>Success once recorded.</returns>
-    Task<Result<Unit, Error>> CompleteAsync(string id, CancellationToken cancellationToken);
+    /// <returns>Success once recorded, or <see cref="OutboxStoreErrors.LeaseLost"/> when the token does not hold the live lease.</returns>
+    Task<Result<Unit, Error>> CompleteAsync(string id, Guid leaseToken, CancellationToken cancellationToken);
 
     /// <summary>Releases an entry whose send failed and makes it due again after a delay, counting the failed attempt.</summary>
     /// <param name="id">The entry id.</param>
+    /// <param name="leaseToken">The token of the claim being settled.</param>
     /// <param name="delay">How long to wait before it is due again.</param>
     /// <param name="cause">Why the send failed; a store keeps its type name and a truncated message, never the metadata.</param>
     /// <param name="cancellationToken">Cancels the call.</param>
-    /// <returns>Success once recorded.</returns>
-    Task<Result<Unit, Error>> RescheduleAsync(string id, TimeSpan delay, Error cause, CancellationToken cancellationToken);
+    /// <returns>Success once recorded, or <see cref="OutboxStoreErrors.LeaseLost"/> when the token does not hold the live lease.</returns>
+    Task<Result<Unit, Error>> RescheduleAsync(string id, Guid leaseToken, TimeSpan delay, Error cause, CancellationToken cancellationToken);
 
     /// <summary>Gives up on an entry; it stays in the store for inspection, and later entries with the same ordering key go ahead (a gap, like a dead letter).</summary>
     /// <param name="id">The entry id.</param>
+    /// <param name="leaseToken">The token of the claim being settled.</param>
     /// <param name="cause">Why the send failed for good.</param>
     /// <param name="cancellationToken">Cancels the call.</param>
-    /// <returns>Success once recorded.</returns>
-    Task<Result<Unit, Error>> ParkAsync(string id, Error cause, CancellationToken cancellationToken);
+    /// <returns>Success once recorded, or <see cref="OutboxStoreErrors.LeaseLost"/> when the token does not hold the live lease.</returns>
+    Task<Result<Unit, Error>> ParkAsync(string id, Guid leaseToken, Error cause, CancellationToken cancellationToken);
 
     /// <summary>Deletes sent entries older than a given age.</summary>
     /// <param name="olderThan">The age after which sent entries go.</param>
