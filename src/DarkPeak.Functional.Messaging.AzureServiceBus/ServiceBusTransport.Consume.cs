@@ -38,8 +38,7 @@ public sealed partial class ServiceBusTransport
             ? new SessionConsumer(_context, endpoint, process, Closed)
             : new QueueConsumer(_context, endpoint, process, Closed);
 
-        _consumers.TryAdd(consumer, 0);
-        consumer.Start();
+        Register(consumer);
         return Result.Success<IConsumerHandle, Error>(consumer);
     }
 

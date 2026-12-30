@@ -26,6 +26,12 @@ internal static class ServiceBusProperties
     /// <summary>The longest message id, session id and reply session id Service Bus accepts.</summary>
     public const int MaxIdLength = 128;
 
+    /// <summary>The largest value of one message property Service Bus accepts, in UTF-8 bytes (32 KB).</summary>
+    public const int MaxPropertyBytes = 32 * 1024;
+
+    /// <summary>The largest total of the properties of a message, user and system, Service Bus accepts, in UTF-8 bytes (64 KB).</summary>
+    public const int MaxHeaderBytes = 64 * 1024;
+
     /// <summary>The longest error message kept on a dead letter.</summary>
     public const int MaxErrorMessageLength = 200;
 
@@ -86,11 +92,25 @@ internal static class ServiceBusMessageMapper
             ReplyToSessionId = message.ReplyTo?.Session,
         };
 
+        // The broker refuses a message whose properties are too big, and a native batch holding it with it. A message certainly over a documented limit fails
+        // alone, here. The sizes are lower bounds (the UTF-8 bytes of the values), so a message the broker would accept is never refused.
+        var headerBytes = Utf8Bytes(sbMessage.MessageId) + Utf8Bytes(sbMessage.Subject) + Utf8Bytes(sbMessage.CorrelationId) + Utf8Bytes(sbMessage.ContentType)
+            + Utf8Bytes(sbMessage.SessionId) + Utf8Bytes(sbMessage.ReplyTo) + Utf8Bytes(sbMessage.ReplyToSessionId) + Utf8Bytes(message.MessageId);
         foreach (var (name, value) in message.Headers)
         {
-            if (!string.IsNullOrEmpty(name) && value is not null && !ServiceBusProperties.IsTransportOwned(name))
-                sbMessage.ApplicationProperties[name] = value;
+            if (string.IsNullOrEmpty(name) || value is null || ServiceBusProperties.IsTransportOwned(name))
+                continue;
+
+            var size = Utf8Bytes(value);
+            if (size > ServiceBusProperties.MaxPropertyBytes)
+                return Rejected(message, "HEADER_TOO_LARGE", $"A header value is larger than the {ServiceBusProperties.MaxPropertyBytes / 1024} KB Service Bus allows for one message property.");
+
+            headerBytes += size;
+            sbMessage.ApplicationProperties[name] = value;
         }
+
+        if (headerBytes > ServiceBusProperties.MaxHeaderBytes)
+            return Rejected(message, "HEADER_TOTAL_TOO_LARGE", $"The headers and properties of the message together are larger than the {ServiceBusProperties.MaxHeaderBytes / 1024} KB Service Bus allows.");
 
         sbMessage.ApplicationProperties[ServiceBusProperties.MessageId] = message.MessageId;
         return Result.Success<ServiceBusMessage, Error>(sbMessage);
@@ -294,6 +314,8 @@ internal static class ServiceBusMessageMapper
         text is { Length: > 0 and <= 9 } && int.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out var count) && count >= 1
             ? count.ToString(CultureInfo.InvariantCulture)
             : null;
+
+    private static int Utf8Bytes(string? text) => text is null ? 0 : Encoding.UTF8.GetByteCount(text);
 
     private static Result<ServiceBusMessage, Error> Rejected(OutboundMessage message, string code, string text) =>
         Result.Failure<ServiceBusMessage, Error>(new PublishError { Message = text, Code = code, Destination = message.Destination });

@@ -128,6 +128,31 @@ public sealed class ServiceBusRequestReplyShould
     }
 
     [Test]
+    public async Task Release_the_session_and_refuse_a_channel_that_was_still_opening_when_the_transport_was_disposed()
+    {
+        await using var rig = WithReplyQueue();
+        rig.AddQueue("replies", sessions: true);
+        var hold = rig.HoldFirst("accept-session");
+        var opening = Task.Run(() => rig.Transport.OpenReplyChannelAsync(new Recorder().Processor, CancellationToken.None));
+
+        try
+        {
+            await Eventually.HoldsAsync(() => hold.Reached, "the channel is accepting its session");
+            await rig.DisposeAsync();
+        }
+        finally
+        {
+            hold.Release();
+        }
+
+        var thrown = await Capture.ThrownAsync(() => opening);
+
+        await Assert.That(thrown is ObjectDisposedException).IsTrue();
+        await Assert.That(rig.Bus.Entries()).Contains("release-session replies");
+        await Assert.That(rig.Log.With(421)).IsEmpty();
+    }
+
+    [Test]
     public async Task Keep_a_reply_session_when_a_reply_cannot_be_completed()
     {
         await using var rig = WithReplyQueue();

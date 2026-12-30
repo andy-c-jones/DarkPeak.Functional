@@ -54,6 +54,21 @@ public sealed class ServiceBusStartShould
     }
 
     [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task Say_so_when_the_connection_does_not_reach_the_queue(bool ordered)
+    {
+        await using var rig = Rig.Create();
+        rig.AddQueue("q", sessions: ordered);
+        rig.Bus.EntityPath = "another";
+
+        var error = await FailureOfAsync(rig, new ConsumeEndpoint { Queue = "q", Name = "n", Ordered = ordered });
+
+        await Assert.That(error).IsTypeOf<MessagingConfigurationError>();
+        await Assert.That(error.Code).IsEqualTo("INVALID_REQUEST");
+    }
+
+    [Test]
     public async Task Say_so_when_the_credential_is_refused_without_repeating_what_the_sdk_said()
     {
         await using var rig = Rig.Create();

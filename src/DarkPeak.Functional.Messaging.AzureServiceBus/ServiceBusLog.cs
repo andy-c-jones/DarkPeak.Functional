@@ -100,4 +100,7 @@ internal static partial class ServiceBusLog
 
     [LoggerMessage(EventId = 431, Level = LogLevel.Warning, Message = "A message of an ordered session on queue {Queue} could not be settled; the session is released once its deliveries in flight have finished, so that the broker hands the message out again before any newer one.")]
     public static partial void SessionGivenUp(this ILogger logger, string queue);
+
+    [LoggerMessage(EventId = 432, Level = LogLevel.Warning, Message = "Service Bus refused a batch of {Count} messages for queue {Queue} ({Reason}); its messages are sent one at a time, so that only the one the broker refuses fails.")]
+    public static partial void BatchRefused(this ILogger logger, string queue, string reason, int count);
 }

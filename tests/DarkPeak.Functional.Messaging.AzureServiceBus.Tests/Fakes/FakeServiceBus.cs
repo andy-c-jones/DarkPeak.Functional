@@ -35,6 +35,15 @@ internal sealed class FakeServiceBus
     /// <summary>Gets or sets a value indicating whether a native batch whose messages belong to different sessions is refused, as a partitioned entity does.</summary>
     public bool RefuseBatchesAcrossSessions { get; set; }
 
+    /// <summary>
+    /// Gets or sets a hook asked about every message that reaches the broker in a send or a schedule; the exception it returns is thrown, as the service
+    /// refuses a message it does not like. A batch is refused as a whole, before anything is stored.
+    /// </summary>
+    public Func<ServiceBusMessage, Exception?>? Refuse { get; set; }
+
+    /// <summary>Gets or sets the only entity the client may reach, as a connection string with an <c>EntityPath</c> does: any other name is an <see cref="ArgumentException"/>.</summary>
+    public string? EntityPath { get; set; }
+
     /// <summary>Gets or sets a hook called with the operation and the queue before every operation; throw from it to fail the operation.</summary>
     public Action<string, string>? Fault { get; set; }
 

@@ -16,7 +16,7 @@ internal sealed class QueueConsumer(ServiceBusContext context, ConsumeEndpoint e
         var failures = 0;
         while (!stop.IsCancellationRequested)
         {
-            // A faulted consumer waits here until it is resumed, without holding a receiver.
+            // A consumer that has not started yet waits here until it is resumed.
             await Gate.WaitUntilOpenAsync(stop);
             var epoch = Gate.Token;
             var inFlight = new InFlight();
@@ -29,7 +29,8 @@ internal sealed class QueueConsumer(ServiceBusContext context, ConsumeEndpoint e
                     PrefetchCount = Context.Options.PrefetchCount,
                 });
 
-                await ReceiveLoopAsync(receiver, inFlight, stop, () => failures = 0);
+                failures = 0;
+                await ReceiveLoopAsync(receiver, inFlight, stop);
                 return;
             }
             catch (OperationCanceledException) when (stop.IsCancellationRequested)
@@ -50,13 +51,19 @@ internal sealed class QueueConsumer(ServiceBusContext context, ConsumeEndpoint e
         }
     }
 
-    private async Task ReceiveLoopAsync(ServiceBusReceiver receiver, InFlight inFlight, CancellationToken stop, Action healthy)
+    // One receiver serves the consumer for as long as it runs, as the SDK's own processor does: the receiver re-opens its link by itself after a failure, so a
+    // failed receive is recovered from here, on the same receiver, and never waits for the deliveries in flight (a slow handler would otherwise stall the whole
+    // consumer). Pausing and faulting keep the receiver and park the loop at the gate.
+    private async Task ReceiveLoopAsync(ServiceBusReceiver receiver, InFlight inFlight, CancellationToken stop)
     {
+        var failures = 0;
         while (!stop.IsCancellationRequested)
         {
             await Gate.WaitUntilOpenAsync(stop);
-            using var linked = CancellationTokenSource.CreateLinkedTokenSource(Gate.Token, stop);
+            var epoch = Gate.Token;
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(epoch, stop);
             var held = 0;
+            Exception? failure = null;
             try
             {
                 await Slots.WaitAsync(linked.Token);
@@ -65,7 +72,7 @@ internal sealed class QueueConsumer(ServiceBusContext context, ConsumeEndpoint e
                     held++;
 
                 var messages = await receiver.ReceiveMessagesAsync(held, Context.Options.ReceiveWaitTime, linked.Token);
-                healthy();
+                failures = 0;
                 MarkRunning();
                 var receivedAt = Context.Time.GetUtcNow();
 
@@ -86,10 +93,20 @@ internal sealed class QueueConsumer(ServiceBusContext context, ConsumeEndpoint e
             {
                 // Paused or stopping: the gate and the loop condition decide what happens next.
             }
+            catch (Exception exception)
+            {
+                failure = exception;
+            }
             finally
             {
                 if (held > 0)
                     Slots.Release(held);
+            }
+
+            if (failure is not null)
+            {
+                failures++;
+                await RecoverAsync(failure, failures, epoch, stop);
             }
         }
     }

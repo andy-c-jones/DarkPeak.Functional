@@ -244,6 +244,95 @@ public sealed class ServiceBusConsumerLifecycleShould
     }
 
     [Test]
+    public async Task Go_on_receiving_after_a_failed_receive_while_a_slow_delivery_is_still_in_flight()
+    {
+        await using var rig = Rig.Create(fakeClock: true);
+        var queue = rig.AddQueue();
+        var receives = 0;
+        rig.Bus.Fault = (operation, _) =>
+        {
+            // The receive that follows the first message fails once, while the first delivery is still being handled.
+            if (operation == "receive" && Interlocked.Increment(ref receives) == 2)
+                throw new ServiceBusException("the service is busy", ServiceBusFailureReason.ServiceBusy);
+        };
+
+        var slow = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var recorder = new Recorder(async (delivery, _, _) =>
+        {
+            if (delivery.MessageId == "m-1")
+                await slow.Task;
+
+            return new Acknowledge();
+        });
+        var consumer = await rig.StartAsync("q", recorder.Processor, concurrency: 2);
+        try
+        {
+            await rig.SendAsync("q", "m-1");
+            await recorder.NextAsync();
+            await Eventually.HoldsAsync(() => consumer.Status.State == ConsumerState.Recovering, "the failed receive is reported");
+
+            await rig.SendAsync("q", "m-2");
+            await Eventually.AdvanceUntilAsync(rig.Clock, TimeSpan.FromSeconds(1), () => recorder.Calls == 2, "m-2 is received while m-1 is still being handled");
+            await Eventually.HoldsAsync(() => rig.Bus.Entries().Contains("complete q m-2"), "m-2 is completed");
+
+            await Assert.That(slow.Task.IsCompleted).IsFalse();
+            await Assert.That(rig.Bus.Entries()).DoesNotContain("complete q m-1");
+            await Assert.That(consumer.Status.State).IsEqualTo(ConsumerState.Running);
+        }
+        finally
+        {
+            // A failing assertion must not leave the handler blocked, or the rig could not shut the consumer down.
+            slow.TrySetResult();
+        }
+
+        await Eventually.HoldsAsync(() => queue.LiveCount == 0, "m-1 is completed once its handler returns");
+    }
+
+    [Test]
+    public async Task Receive_on_as_soon_as_a_faulted_consumer_is_resumed_whatever_deliveries_are_still_in_flight()
+    {
+        await using var rig = Rig.Create(fakeClock: true);
+        var queue = rig.AddQueue();
+        var receives = 0;
+        rig.Bus.Fault = (operation, _) =>
+        {
+            if (operation == "receive" && Interlocked.Increment(ref receives) == 2)
+                throw new ServiceBusException("the entity is disabled", ServiceBusFailureReason.MessagingEntityDisabled);
+        };
+
+        var slow = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var recorder = new Recorder(async (delivery, _, _) =>
+        {
+            if (delivery.MessageId == "m-1")
+                await slow.Task;
+
+            return new Acknowledge();
+        });
+        var consumer = await rig.StartAsync("q", recorder.Processor, concurrency: 2);
+        try
+        {
+            await rig.SendAsync("q", "m-1");
+            await recorder.NextAsync();
+            await Eventually.HoldsAsync(() => consumer.Status.State == ConsumerState.Faulted, "the failure faults the consumer while m-1 is being handled");
+
+            await consumer.ResumeAsync(CancellationToken.None);
+            await rig.SendAsync("q", "m-2");
+            var next = await recorder.NextAsync();
+
+            await Assert.That(next.MessageId).IsEqualTo("m-2");
+            await Assert.That(slow.Task.IsCompleted).IsFalse();
+            await Assert.That(consumer.Status.State).IsEqualTo(ConsumerState.Running);
+        }
+        finally
+        {
+            // The delivery that was in flight when the consumer faulted still settles through its own receiver.
+            slow.TrySetResult();
+        }
+
+        await Eventually.HoldsAsync(() => queue.LiveCount == 0, "both messages are completed");
+    }
+
+    [Test]
     public async Task Stop_its_consumers_and_close_its_senders_and_client_when_the_transport_is_disposed()
     {
         var rig = Rig.Create();
@@ -262,6 +351,33 @@ public sealed class ServiceBusConsumerLifecycleShould
         await Assert.That(rig.Bus.ClientsDisposed).IsEqualTo(1);
         await Assert.That(await Capture.ThrownAsync(() => rig.SendAsync("a", "m-2")) is ObjectDisposedException).IsTrue();
         await Assert.That(await Capture.ThrownAsync(() => rig.StartAsync("a", new Recorder().Processor)) is ObjectDisposedException).IsTrue();
+    }
+
+    [Test]
+    [Arguments(false, "peek")]
+    [Arguments(true, "accept-session")]
+    public async Task Refuse_a_consumer_whose_start_was_still_checking_the_queue_when_the_transport_was_disposed(bool ordered, string probe)
+    {
+        await using var rig = Rig.Create();
+        rig.AddQueue(sessions: ordered);
+        var hold = rig.HoldFirst(probe);
+        var endpoint = new ConsumeEndpoint { Queue = "q", Name = "late", MaxConcurrency = 1, Ordered = ordered };
+        var starting = Task.Run(() => rig.Transport.StartConsumingAsync(endpoint, new Recorder().Processor, CancellationToken.None));
+
+        try
+        {
+            await Eventually.HoldsAsync(() => hold.Reached, "the start is checking the queue");
+            await rig.DisposeAsync();
+        }
+        finally
+        {
+            hold.Release();
+        }
+
+        var thrown = await Capture.ThrownAsync(() => starting);
+
+        await Assert.That(thrown is ObjectDisposedException).IsTrue();
+        await Assert.That(rig.Log.With(401)).IsEmpty();
     }
 
     [Test]

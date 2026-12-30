@@ -114,6 +114,18 @@ public sealed partial class ServiceBusTransport : IMessageTransport, IRequestRep
 
     private void ThrowIfDisposed() => ObjectDisposedException.ThrowIf(_disposing, this);
 
+    // A consumer is registered, and started, under the gate that sets _disposing, so disposal always sees a consumer that was started and never one that is
+    // still on its way: a start that was already awaiting the broker when the disposal began is refused here instead of leaking a running consumer.
+    private void Register(ConsumerEngine consumer)
+    {
+        lock (_disposeGate)
+        {
+            ThrowIfDisposed();
+            _consumers.TryAdd(consumer, 0);
+            consumer.Start();
+        }
+    }
+
     private ServiceBusSender SenderFor(string queue) =>
         _senders.GetOrAdd(queue, static (name, client) => client.CreateSender(name), _client);
 

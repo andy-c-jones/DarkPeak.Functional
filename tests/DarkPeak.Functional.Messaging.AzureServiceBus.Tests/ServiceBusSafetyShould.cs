@@ -22,7 +22,7 @@ public sealed class ServiceBusSafetyShould
     private static readonly HashSet<string> AllowedParameters =
     [
         "logger", "consumer", "queue", "ordered", "maxConcurrency", "window", "reason", "exceptionType", "delay", "why", "messageId", "attempt",
-        "action", "maxDuration", "gracePeriod",
+        "action", "maxDuration", "gracePeriod", "count",
     ];
 
     [Test]
@@ -186,6 +186,38 @@ public sealed class ServiceBusSafetyShould
         }
 
         await Assert.That(errors.Count).IsEqualTo(6);
+    }
+
+    [Test]
+    [Arguments(Refusals.TooLarge)]
+    [Arguments(Refusals.NotAllowed)]
+    [Arguments(Refusals.Invalid)]
+    [Arguments(Refusals.Unsupported)]
+    [Arguments(Refusals.General)]
+    public async Task Never_log_or_report_what_a_refused_batch_carries_while_its_messages_are_sent_one_at_a_time(string refusal)
+    {
+        await using var rig = Rig.Create();
+        rig.AddQueue();
+        rig.Bus.Refuse = message => message.ApplicationProperties.ContainsKey("x-poison") ? Refusals.Create(refusal, SdkText) : null;
+
+        OutboundMessage Sensitive(string id, bool poison) => Messages.Outbound("q", id, null) with
+        {
+            Body = Encoding.UTF8.GetBytes($$"""{"card":"{{Card}}"}"""),
+            CorrelationId = Correlation,
+            Headers = poison
+                ? new Dictionary<string, string> { ["x-tenant"] = HeaderValue, ["x-poison"] = HeaderValue }
+                : new Dictionary<string, string> { ["x-tenant"] = HeaderValue },
+        };
+
+        var results = await rig.Transport.SendBatchAsync([Sensitive("m-1", false), Sensitive("m-2", true), Sensitive("m-3", false)], CancellationToken.None);
+
+        var error = ((Failure<Unit, Error>)results[1]).Error;
+        var text = $"{error.Code} {error.Message} {string.Join(" ", error.Metadata?.Values.Select(value => value.ToString()) ?? [])}";
+        foreach (var secret in Secrets)
+            await Assert.That(text).DoesNotContain(secret);
+
+        await Assert.That(rig.Log.With(432).Length).IsEqualTo(1);
+        await AssertSafeAsync(rig.Log);
     }
 
     private static async Task SendSensitiveAsync(Rig rig, string queue, string id, string key)

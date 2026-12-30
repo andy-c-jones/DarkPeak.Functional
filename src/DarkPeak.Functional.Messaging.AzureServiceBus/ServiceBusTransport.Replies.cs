@@ -55,8 +55,17 @@ public sealed partial class ServiceBusTransport
         };
 
         var consumer = new SessionConsumer(_context, endpoint, onReply, Closed, sessionId, receiver);
-        _consumers.TryAdd(consumer, 0);
-        consumer.Start();
+        try
+        {
+            Register(consumer);
+        }
+        catch
+        {
+            // The session was accepted before the consumer existed, and only a running consumer would release it.
+            await _context.CloseAsync(receiver, queue);
+            throw;
+        }
+
         _logger.ReplyChannelOpened(queue);
         return Result.Success<IReplyChannel, Error>(new ReplyChannel(consumer, new ReplyAddress(queue, sessionId), queue, _logger));
     }

@@ -54,6 +54,42 @@ public sealed class ServiceBusMessageMapperShould
     }
 
     [Test]
+    [Arguments("x", 32768, true)]
+    [Arguments("x", 32769, false)]
+    [Arguments("é", 16384, true)]
+    [Arguments("é", 16385, false)]
+    public async Task Refuse_a_header_value_over_the_brokers_limit_for_one_property_counting_bytes(string character, int count, bool accepted)
+    {
+        var outbound = Messages.Outbound("q", "m-1") with { Headers = Header("big", string.Concat(Enumerable.Repeat(character, count))) };
+
+        var mapped = ServiceBusMessageMapper.ToMessage(outbound);
+
+        await Assert.That(mapped is Success<ServiceBusMessage, Error>).IsEqualTo(accepted);
+        if (!accepted)
+        {
+            var error = ((Failure<ServiceBusMessage, Error>)mapped).Error;
+            await Assert.That(error).IsTypeOf<PublishError>();
+            await Assert.That(error.Code).IsEqualTo("HEADER_TOO_LARGE");
+            await Assert.That(error.Message).DoesNotContain("big");
+        }
+    }
+
+    [Test]
+    [Arguments(2, true)]
+    [Arguments(3, false)]
+    public async Task Refuse_headers_that_together_are_over_the_brokers_limit_for_a_message_header(int headers, bool accepted)
+    {
+        var values = Enumerable.Range(1, headers).ToDictionary(i => $"h-{i}", _ => new string('x', 30_000));
+        var outbound = Messages.Outbound("q", "m-1") with { Headers = values };
+
+        var mapped = ServiceBusMessageMapper.ToMessage(outbound);
+
+        await Assert.That(mapped is Success<ServiceBusMessage, Error>).IsEqualTo(accepted);
+        if (!accepted)
+            await Assert.That(((Failure<ServiceBusMessage, Error>)mapped).Error.Code).IsEqualTo("HEADER_TOTAL_TOO_LARGE");
+    }
+
+    [Test]
     public async Task Keep_the_logical_id_for_a_publish_and_derive_an_id_for_a_replay()
     {
         var publish = Mapped(Messages.Outbound("q", "m-1"));

@@ -223,6 +223,148 @@ public sealed class ServiceBusSendShould
     }
 
     [Test]
+    [Arguments(Refusals.TooLarge, "MESSAGE_TOO_LARGE")]
+    [Arguments(Refusals.NotAllowed, "BROKER_REJECTED")]
+    [Arguments(Refusals.Invalid, "INVALID_REQUEST")]
+    [Arguments(Refusals.Unsupported, "UNKNOWN")]
+    [Arguments(Refusals.General, "BROKER_REJECTED")]
+    public async Task Send_the_messages_of_a_refused_batch_one_at_a_time_so_that_only_the_message_the_broker_refuses_fails(string refusal, string code)
+    {
+        await using var rig = Rig.Create();
+        var queue = rig.AddQueue();
+        rig.Bus.Refuse = Poisoned(refusal);
+
+        var results = await rig.Transport.SendBatchAsync([Messages.Outbound("q", "a"), Poison("b"), Messages.Outbound("q", "c")], CancellationToken.None);
+
+        await Assert.That(results.Select(result => result is Success<Unit, Error>).ToArray()).IsEquivalentTo([true, false, true], CollectionOrdering.Matching);
+        await Assert.That(((Failure<Unit, Error>)results[1]).Error.Code).IsEqualTo(code);
+        await Assert.That(string.Join(",", queue.Live().Select(message => message.Id))).IsEqualTo("a,c");
+        var logged = rig.Log.With(432).Single();
+        await Assert.That(logged.Property("Count")).IsEqualTo(3);
+        await Assert.That(logged.Property("Reason")).IsEqualTo(refusal);
+    }
+
+    [Test]
+    [Arguments(ServiceBusFailureReason.ServiceTimeout, "TIMEOUT")]
+    [Arguments(ServiceBusFailureReason.QuotaExceeded, "QUOTA_EXCEEDED")]
+    public async Task Fail_the_whole_batch_and_send_nothing_again_when_the_refusal_says_nothing_about_its_messages(ServiceBusFailureReason reason, string code)
+    {
+        await using var rig = Rig.Create();
+        var queue = rig.AddQueue();
+        rig.Bus.Fault = (operation, _) =>
+        {
+            if (operation == "send-batch")
+                throw new ServiceBusException("failed", reason);
+        };
+
+        var results = await rig.Transport.SendBatchAsync([Messages.Outbound("q", "a"), Messages.Outbound("q", "b"), Messages.Outbound("q", "c")], CancellationToken.None);
+
+        await Assert.That(string.Join(",", results.Select(result => ((Failure<Unit, Error>)result).Error.Code))).IsEqualTo($"{code},{code},{code}");
+        await Assert.That(queue.LiveCount).IsEqualTo(0);
+        await Assert.That(rig.Log.With(432)).IsEmpty();
+    }
+
+    [Test]
+    public async Task Fail_the_whole_batch_and_send_nothing_again_when_the_sdk_reports_a_broker_condition_it_does_not_know()
+    {
+        await using var rig = Rig.Create();
+        var queue = rig.AddQueue();
+        rig.Bus.Fault = (operation, _) =>
+        {
+            if (operation == "send-batch")
+                throw Refusals.UnknownCondition("failed");
+        };
+
+        var results = await rig.Transport.SendBatchAsync([Messages.Outbound("q", "a"), Messages.Outbound("q", "b"), Messages.Outbound("q", "c")], CancellationToken.None);
+
+        // The batch may have been accepted before the failure showed, so sending its messages again could duplicate them.
+        await Assert.That(string.Join(",", results.Select(result => ((Failure<Unit, Error>)result).Error.Code))).IsEqualTo("BROKER_ERROR,BROKER_ERROR,BROKER_ERROR");
+        await Assert.That(queue.LiveCount).IsEqualTo(0);
+        await Assert.That(rig.Log.With(432)).IsEmpty();
+    }
+
+    [Test]
+    [Arguments(Refusals.TooLarge, "MESSAGE_TOO_LARGE")]
+    [Arguments(Refusals.NotAllowed, "BROKER_REJECTED")]
+    public async Task Stop_the_messages_of_an_ordering_key_at_the_first_failure_and_go_on_with_the_other_keys(string refusal, string code)
+    {
+        await using var rig = Rig.Create();
+        var queue = rig.AddQueue(sessions: true);
+        rig.Bus.Refuse = Poisoned(refusal);
+
+        var results = await rig.Transport.SendBatchAsync(
+            [
+                Messages.Outbound("q", "A1", "A"),
+                Poison("A2", "A"),
+                Messages.Outbound("q", "A3", "A"),
+                Messages.Outbound("q", "B1", "B"),
+                Messages.Outbound("q", "B2", "B"),
+            ],
+            CancellationToken.None);
+
+        // A2 is refused on its own and A3 must not overtake it, so A3 is not sent; key B does not care.
+        await Assert.That(results.Select(result => result is Success<Unit, Error>).ToArray()).IsEquivalentTo([true, false, false, true, true], CollectionOrdering.Matching);
+        await Assert.That(((Failure<Unit, Error>)results[1]).Error.Code).IsEqualTo(code);
+        await Assert.That(((Failure<Unit, Error>)results[2]).Error.Code).IsEqualTo("ORDER_BLOCKED");
+        await Assert.That(string.Join(",", queue.Live().Select(message => message.Id))).IsEqualTo("A1,B1,B2");
+    }
+
+    [Test]
+    public async Task Not_send_the_next_batch_of_an_ordering_key_after_one_failed()
+    {
+        await using var rig = Rig.Create();
+        var queue = rig.AddQueue(sessions: true);
+        rig.Bus.MaxBatchBytes = 1200;
+        var refused = 1;
+        rig.Bus.Fault = (operation, _) =>
+        {
+            if (operation == "send-batch" && Interlocked.Exchange(ref refused, 0) == 1)
+                throw new ServiceBusException("the service is busy", ServiceBusFailureReason.ServiceBusy);
+        };
+
+        OutboundMessage Sized(string id) => Messages.Outbound("q", id, "A") with { Body = new byte[300] };
+
+        var results = await rig.Transport.SendBatchAsync([Sized("a"), Sized("b"), Sized("c"), Sized("d")], CancellationToken.None);
+
+        // Two fit in a batch: the first batch (a, b) is refused, and c and d, newer messages of the same key, must not be sent past them.
+        await Assert.That(string.Join(",", results.Select(result => ((Failure<Unit, Error>)result).Error.Code))).IsEqualTo("SERVER_BUSY,SERVER_BUSY,ORDER_BLOCKED,ORDER_BLOCKED");
+        await Assert.That(queue.LiveCount).IsEqualTo(0);
+    }
+
+    [Test]
+    public async Task Fail_a_destination_the_connection_does_not_reach_as_a_result_and_never_throw_for_it()
+    {
+        await using var rig = Rig.Create();
+        var queue = rig.AddQueue();
+        rig.Bus.EntityPath = "q";
+
+        var single = await rig.Transport.SendAsync(Messages.Outbound("other", "m-1"), CancellationToken.None);
+        var results = await rig.Transport.SendBatchAsync(
+            [Messages.Outbound("q", "m-2"), Messages.Outbound("other", "m-3"), Messages.Outbound("other", "m-4")], CancellationToken.None);
+
+        await Assert.That(((Failure<Unit, Error>)single).Error.Code).IsEqualTo("INVALID_REQUEST");
+        await Assert.That(results.Select(result => result is Success<Unit, Error>).ToArray()).IsEquivalentTo([true, false, false], CollectionOrdering.Matching);
+        await Assert.That(((Failure<Unit, Error>)results[1]).Error.Code).IsEqualTo("INVALID_REQUEST");
+        await Assert.That(((PublishError)((Failure<Unit, Error>)results[2]).Error).Destination).IsEqualTo("other");
+        await Assert.That(string.Join(",", queue.Live().Select(message => message.Id))).IsEqualTo("m-2");
+    }
+
+    [Test]
+    public async Task Fail_a_message_whose_headers_are_over_the_limit_alone_and_send_the_others_of_its_batch()
+    {
+        await using var rig = Rig.Create();
+        var queue = rig.AddQueue();
+        var huge = Messages.Outbound("q", "b") with { Headers = new Dictionary<string, string> { ["big"] = new string('x', 40_000) } };
+
+        var results = await rig.Transport.SendBatchAsync([Messages.Outbound("q", "a"), huge, Messages.Outbound("q", "c")], CancellationToken.None);
+
+        await Assert.That(results.Select(result => result is Success<Unit, Error>).ToArray()).IsEquivalentTo([true, false, true], CollectionOrdering.Matching);
+        await Assert.That(((Failure<Unit, Error>)results[1]).Error.Code).IsEqualTo("HEADER_TOO_LARGE");
+        await Assert.That(string.Join(",", queue.Live().Select(message => message.Id))).IsEqualTo("a,c");
+        await Assert.That(rig.Log.With(432)).IsEmpty();
+    }
+
+    [Test]
     public async Task Schedule_the_delayed_messages_of_a_batch_one_by_one_and_report_what_cannot_be_sent_next_to_what_can()
     {
         await using var rig = Rig.Create(fakeClock: true);
@@ -244,4 +386,11 @@ public sealed class ServiceBusSendShould
         await Assert.That(rig.Bus.Entries()).Contains("schedule q later");
         await Assert.That(queue.LiveCount).IsEqualTo(2);
     }
+
+    // The service refuses a message with this header, as it refuses one with an invalid property, and a batch that holds it with it.
+    private static OutboundMessage Poison(string id, string? key = null) =>
+        Messages.Outbound("q", id, key) with { Headers = new Dictionary<string, string> { ["poison"] = "yes" } };
+
+    private static Func<ServiceBusMessage, Exception?> Poisoned(string refusal) =>
+        message => message.ApplicationProperties.ContainsKey("poison") ? Refusals.Create(refusal, "the service did not accept the message") : null;
 }

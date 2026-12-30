@@ -48,6 +48,7 @@ public sealed class ServiceBusFailuresShould
         await Assert.That(ServiceBusFailures.IsMisconfiguration(new ServiceBusException("x", ServiceBusFailureReason.GeneralError))).IsTrue();
         await Assert.That(ServiceBusFailures.IsMisconfiguration(new UnauthorizedAccessException())).IsTrue();
         await Assert.That(ServiceBusFailures.IsMisconfiguration(new InvalidOperationException())).IsTrue();
+        await Assert.That(ServiceBusFailures.IsMisconfiguration(new ArgumentException("x"))).IsTrue();
         await Assert.That(ServiceBusFailures.IsMisconfiguration(new ObjectDisposedException("x"))).IsFalse();
         await Assert.That(ServiceBusFailures.IsMisconfiguration(new ServiceBusException("x", ServiceBusFailureReason.ServiceBusy))).IsFalse();
         await Assert.That(ServiceBusFailures.IsMisconfiguration(new ServiceBusException("x", ServiceBusFailureReason.ServiceTimeout))).IsFalse();
@@ -110,11 +111,75 @@ public sealed class ServiceBusFailuresShould
     }
 
     [Test]
+    [Arguments(ServiceBusFailureReason.GeneralError, true)]
+    [Arguments(ServiceBusFailureReason.MessageSizeExceeded, true)]
+    [Arguments(ServiceBusFailureReason.ServiceBusy, false)]
+    [Arguments(ServiceBusFailureReason.ServiceTimeout, false)]
+    [Arguments(ServiceBusFailureReason.ServiceCommunicationProblem, false)]
+    [Arguments(ServiceBusFailureReason.MessagingEntityNotFound, false)]
+    [Arguments(ServiceBusFailureReason.MessagingEntityDisabled, false)]
+    [Arguments(ServiceBusFailureReason.QuotaExceeded, false)]
+    public async Task Resend_a_refused_batch_one_message_at_a_time_only_when_a_message_can_be_at_fault(ServiceBusFailureReason reason, bool expected)
+    {
+        await Assert.That(ServiceBusFailures.IsContentRefusal(new ServiceBusException("x", reason))).IsEqualTo(expected);
+    }
+
+    [Test]
+    public async Task Resend_a_refused_batch_one_message_at_a_time_after_a_refusal_by_the_sdk_but_not_after_other_failures()
+    {
+        await Assert.That(ServiceBusFailures.IsContentRefusal(new ArgumentException("x"))).IsTrue();
+        await Assert.That(ServiceBusFailures.IsContentRefusal(new InvalidOperationException())).IsTrue();
+        await Assert.That(ServiceBusFailures.IsContentRefusal(new NotSupportedException())).IsTrue();
+        await Assert.That(ServiceBusFailures.IsContentRefusal(Refusals.UnknownCondition("x"))).IsFalse();
+        await Assert.That(ServiceBusFailures.IsContentRefusal(new ObjectDisposedException("x"))).IsFalse();
+        await Assert.That(ServiceBusFailures.IsContentRefusal(new UnauthorizedAccessException())).IsFalse();
+        await Assert.That(ServiceBusFailures.IsContentRefusal(new TimeoutException())).IsFalse();
+        await Assert.That(ServiceBusFailures.IsContentRefusal(new IOException())).IsFalse();
+        await Assert.That(ServiceBusFailures.IsContentRefusal(new OperationCanceledException())).IsFalse();
+    }
+
+    [Test]
+    public async Task Describe_a_broker_condition_the_sdk_does_not_know_as_a_broker_error_and_not_as_a_rejection()
+    {
+        var error = ServiceBusFailures.ToPublishError(Refusals.UnknownCondition("secret"), "orders");
+
+        await Assert.That(error.Code).IsEqualTo("BROKER_ERROR");
+        await Assert.That(error.Message).DoesNotContain("secret");
+        await Assert.That(error.Metadata!["reason"]).IsEqualTo("GeneralError");
+        await Assert.That((bool)error.Metadata!["transient"]).IsTrue();
+        await Assert.That(ServiceBusFailures.IsMisconfiguration(Refusals.UnknownCondition("x"))).IsFalse();
+        await Assert.That(ServiceBusFailures.Classify(Refusals.UnknownCondition("x"))).IsEqualTo(ConsumerFailure.Transient);
+    }
+
+    [Test]
     public async Task Describe_a_message_that_does_not_fit_in_a_batch()
     {
         var error = ServiceBusFailures.TooLarge("orders");
 
         await Assert.That(error.Code).IsEqualTo("MESSAGE_TOO_LARGE");
         await Assert.That(error.Destination).IsEqualTo("orders");
+    }
+
+    [Test]
+    public async Task Describe_a_message_held_back_by_an_earlier_one_with_its_ordering_key()
+    {
+        var error = ServiceBusFailures.Blocked("orders");
+
+        await Assert.That(error.Code).IsEqualTo("ORDER_BLOCKED");
+        await Assert.That(error.Destination).IsEqualTo("orders");
+        await Assert.That(error.Message).Contains("orders");
+    }
+
+    [Test]
+    public async Task Give_a_request_the_sdk_refuses_as_invalid_a_stable_code_without_the_sdks_text()
+    {
+        var error = ServiceBusFailures.ToPublishError(new ArgumentException("secret-entity-path"), "orders");
+        var consumer = ServiceBusFailures.ToConsumerError(new ArgumentException("secret-entity-path"), "orders");
+
+        await Assert.That(error.Code).IsEqualTo("INVALID_REQUEST");
+        await Assert.That(error.Message).DoesNotContain("secret");
+        await Assert.That(consumer).IsTypeOf<MessagingConfigurationError>();
+        await Assert.That(consumer.Code).IsEqualTo("INVALID_REQUEST");
+        await Assert.That(consumer.Message).DoesNotContain("secret");
     }
 }

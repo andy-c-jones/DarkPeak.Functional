@@ -31,10 +31,12 @@ public sealed partial class ServiceBusTransport
 
     /// <summary>
     /// Sends several messages with the broker's native batches, one result each and in order. Messages for one destination and one ordering key share
-    /// batches (a new batch starts when one is full, and a message too large for an empty batch fails on its own); a batch is accepted or refused as a
-    /// whole. A native batch never mixes ordering keys: a partitioned entity routes a message by its session id and refuses a batch whose messages
-    /// belong to different sessions, so a batch of many keys costs one send per key. Messages with a <see cref="OutboundMessage.DeliverAfter"/> are
-    /// scheduled one by one.
+    /// batches (a new batch starts when one is full, and a message too large for an empty batch, or with headers over the broker's limits, fails on its
+    /// own); a batch is accepted or refused as a whole, except that a batch the broker refuses for what one of its messages can contain is sent again message
+    /// by message, so that only the message at fault fails. A native batch never mixes ordering keys: a partitioned entity routes a message by its session id
+    /// and refuses a batch whose messages belong to different sessions, so a batch of many keys costs one send per key. The messages of one key are sent in
+    /// order and stop at the first failure (the rest fail with the code <c>ORDER_BLOCKED</c>), so that a retry cannot put a newer message ahead of an older
+    /// one. Messages with a <see cref="OutboundMessage.DeliverAfter"/> are scheduled one by one.
     /// </summary>
     /// <param name="messages">The messages.</param>
     /// <param name="cancellationToken">Cancels the send.</param>
@@ -116,10 +118,31 @@ public sealed partial class ServiceBusTransport
         }
     }
 
+    // Sends the messages of one destination and one session (or of none) as native batches. A message that cannot be sent fails alone. A batch the broker refuses
+    // fails whole, unless the refusal can be about what one message contains: then its messages are sent one at a time, so that only the offender fails. The
+    // messages of an ordering key stop at the first one that fails and the rest are not sent: a retry must never put a newer message ahead of an older one.
     private async Task SendGroupAsync(string destination, List<Pending> group, Result<Unit, Error>[] results, CancellationToken cancellationToken)
     {
-        var sender = SenderFor(destination);
+        var ordered = group[0].Message.SessionId is not null;
         var next = 0;
+
+        void FailRest(Error error)
+        {
+            for (; next < group.Count; next++)
+                results[group[next].Index] = Result.Failure<Unit, Error>(error);
+        }
+
+        ServiceBusSender sender;
+        try
+        {
+            sender = SenderFor(destination);
+        }
+        catch (Exception exception)
+        {
+            FailRest(ServiceBusFailures.ToPublishError(exception, destination));
+            return;
+        }
+
         while (next < group.Count)
         {
             ServiceBusMessageBatch batch;
@@ -133,16 +156,15 @@ public sealed partial class ServiceBusTransport
             }
             catch (Exception exception)
             {
-                for (var i = next; i < group.Count; i++)
-                    results[group[i].Index] = Result.Failure<Unit, Error>(ServiceBusFailures.ToPublishError(exception, destination));
-
+                FailRest(ServiceBusFailures.ToPublishError(exception, destination));
                 return;
             }
 
             using (batch)
             {
-                var members = new List<int>();
-                while (next < group.Count)
+                var members = new List<Pending>();
+                var blocked = false;
+                while (next < group.Count && !blocked)
                 {
                     var item = group[next];
                     bool added;
@@ -154,18 +176,20 @@ public sealed partial class ServiceBusTransport
                     {
                         results[item.Index] = Result.Failure<Unit, Error>(ServiceBusFailures.ToPublishError(exception, destination));
                         next++;
+                        blocked = ordered;
                         continue;
                     }
 
                     if (added)
                     {
-                        members.Add(item.Index);
+                        members.Add(item);
                         next++;
                     }
                     else if (batch.Count == 0)
                     {
                         results[item.Index] = Result.Failure<Unit, Error>(ServiceBusFailures.TooLarge(destination));
                         next++;
+                        blocked = ordered;
                     }
                     else
                     {
@@ -173,27 +197,67 @@ public sealed partial class ServiceBusTransport
                     }
                 }
 
-                if (members.Count == 0)
-                    continue;
+                if (members.Count > 0 && !await SendMembersAsync(sender, batch, destination, members, ordered, results, cancellationToken))
+                    blocked = ordered;
 
-                try
+                if (blocked)
                 {
-                    await sender.SendMessagesAsync(batch, cancellationToken);
-                    foreach (var index in members)
-                        results[index] = Sent;
-                }
-                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-                {
-                    throw;
-                }
-                catch (Exception exception)
-                {
-                    var failure = Result.Failure<Unit, Error>(ServiceBusFailures.ToPublishError(exception, destination));
-                    foreach (var index in members)
-                        results[index] = failure;
+                    FailRest(ServiceBusFailures.Blocked(destination));
+                    return;
                 }
             }
         }
+    }
+
+    // Sends one batch and says whether every member was accepted.
+    private async Task<bool> SendMembersAsync(
+        ServiceBusSender sender, ServiceBusMessageBatch batch, string destination, List<Pending> members, bool ordered, Result<Unit, Error>[] results, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await sender.SendMessagesAsync(batch, cancellationToken);
+            foreach (var member in members)
+                results[member.Index] = Sent;
+
+            return true;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception exception) when (members.Count > 1 && ServiceBusFailures.IsContentRefusal(exception))
+        {
+            _logger.BatchRefused(destination, ServiceBusFailures.Reason(exception), members.Count);
+            return await SendSeparatelyAsync(destination, members, ordered, results, cancellationToken);
+        }
+        catch (Exception exception)
+        {
+            var failure = Result.Failure<Unit, Error>(ServiceBusFailures.ToPublishError(exception, destination));
+            foreach (var member in members)
+                results[member.Index] = failure;
+
+            return false;
+        }
+    }
+
+    // A refused batch means nothing was accepted, so each of its messages is sent on its own, in order. After the first failure an ordered group sends no more.
+    private async Task<bool> SendSeparatelyAsync(string destination, List<Pending> members, bool ordered, Result<Unit, Error>[] results, CancellationToken cancellationToken)
+    {
+        var allSent = true;
+        foreach (var member in members)
+        {
+            if (!allSent && ordered)
+            {
+                results[member.Index] = Result.Failure<Unit, Error>(ServiceBusFailures.Blocked(destination));
+                continue;
+            }
+
+            var outcome = await DeliverAsync(member.Source, member.Message, cancellationToken);
+            results[member.Index] = outcome;
+            allSent &= outcome is Success<Unit, Error>;
+        }
+
+        return allSent;
     }
 
     private readonly record struct Pending(int Index, OutboundMessage Source, ServiceBusMessage Message);

@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Text;
 using System.Threading.Channels;
+using Azure.Messaging.ServiceBus;
 using DarkPeak.Functional.Messaging.AzureServiceBus.Tests.Fakes;
 using Microsoft.Extensions.Time.Testing;
 
@@ -74,6 +75,66 @@ internal sealed class Rig : IAsyncDisposable
     }
 
     public ValueTask DisposeAsync() => Transport.DisposeAsync();
+
+    /// <summary>Holds the first call of a broker operation, on the thread that makes it, until <see cref="BrokerHold.Release"/> is called.</summary>
+    /// <param name="operation">The fault-hook operation name, such as <c>peek</c> or <c>accept-session</c>.</param>
+    /// <returns>The hold; it replaces the bus's fault hook.</returns>
+    public BrokerHold HoldFirst(string operation) => new(Bus, operation);
+}
+
+/// <summary>
+/// Holds the first call of one broker operation so that a test can act while a caller is waiting for the broker. The call blocks its thread, so run the
+/// caller with <see cref="Task.Run(Func{Task})"/>; the hold gives up after <see cref="Eventually.Limit"/>, so a test that fails cannot hang.
+/// </summary>
+internal sealed class BrokerHold
+{
+    private readonly ManualResetEventSlim _reached = new();
+    private readonly ManualResetEventSlim _released = new();
+    private int _held;
+
+    public BrokerHold(FakeServiceBus bus, string operation)
+    {
+        bus.Fault = (name, _) =>
+        {
+            if (name != operation || Interlocked.Exchange(ref _held, 1) != 0)
+                return;
+
+            _reached.Set();
+            _released.Wait(Eventually.Limit);
+        };
+    }
+
+    /// <summary>Gets a value indicating whether a call is being held.</summary>
+    public bool Reached => _reached.IsSet;
+
+    /// <summary>Lets the held call go on (and any later call through).</summary>
+    public void Release() => _released.Set();
+}
+
+/// <summary>
+/// The exceptions the SDK can throw when the service refuses a send. The kind is also the label the transport logs for the failure
+/// (<c>ServiceBusFailures.Reason</c>), so a test can compare the two.
+/// </summary>
+internal static class Refusals
+{
+    public const string TooLarge = "MessageSizeExceeded";
+    public const string NotAllowed = "InvalidOperationException";
+    public const string Invalid = "ArgumentException";
+    public const string Unsupported = "NotSupportedException";
+    public const string General = "GeneralError";
+
+    public static Exception Create(string kind, string text) => kind switch
+    {
+        TooLarge => new ServiceBusException(text, ServiceBusFailureReason.MessageSizeExceeded),
+        NotAllowed => new InvalidOperationException(text),
+        Invalid => new ArgumentException(text),
+        Unsupported => new NotSupportedException(text),
+        General => new ServiceBusException(text, ServiceBusFailureReason.GeneralError),
+        _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, "Not a known kind of refusal."),
+    };
+
+    /// <summary>The SDK reports a broker condition it does not know as a transient general error, after its own retries.</summary>
+    public static ServiceBusException UnknownCondition(string text) => new(true, text, "q", ServiceBusFailureReason.GeneralError, null);
 }
 
 /// <summary>Builds messages for the tests.</summary>

@@ -14,18 +14,34 @@ internal sealed class FakeServiceBusClient(FakeServiceBus bus) : ServiceBusClien
 
     public override bool IsClosed => Volatile.Read(ref _closed) != 0;
 
-    public override ServiceBusSender CreateSender(string queueOrTopicName) => new FakeSender(bus, queueOrTopicName);
+    public override ServiceBusSender CreateSender(string queueOrTopicName)
+    {
+        ValidateEntity(queueOrTopicName);
+        return new FakeSender(bus, queueOrTopicName);
+    }
 
-    public override ServiceBusSender CreateSender(string queueOrTopicName, ServiceBusSenderOptions options) => new FakeSender(bus, queueOrTopicName);
+    public override ServiceBusSender CreateSender(string queueOrTopicName, ServiceBusSenderOptions options)
+    {
+        ValidateEntity(queueOrTopicName);
+        return new FakeSender(bus, queueOrTopicName);
+    }
 
-    public override ServiceBusReceiver CreateReceiver(string queueName) => new FakeReceiver(bus, queueName, deadLetter: false);
+    public override ServiceBusReceiver CreateReceiver(string queueName)
+    {
+        ValidateEntity(queueName);
+        return new FakeReceiver(bus, queueName, deadLetter: false);
+    }
 
-    public override ServiceBusReceiver CreateReceiver(string queueName, ServiceBusReceiverOptions options) =>
-        new FakeReceiver(bus, queueName, options?.SubQueue == SubQueue.DeadLetter);
+    public override ServiceBusReceiver CreateReceiver(string queueName, ServiceBusReceiverOptions options)
+    {
+        ValidateEntity(queueName);
+        return new FakeReceiver(bus, queueName, options?.SubQueue == SubQueue.DeadLetter);
+    }
 
     public override async Task<ServiceBusSessionReceiver> AcceptNextSessionAsync(
         string queueName, ServiceBusSessionReceiverOptions? options = null, CancellationToken cancellationToken = default)
     {
+        ValidateEntity(queueName);
         var (session, owner, until) = await bus.Queue(queueName).AcceptSessionAsync(null, cancellationToken);
         return new FakeSessionReceiver(bus, queueName, session, owner, until);
     }
@@ -33,6 +49,7 @@ internal sealed class FakeServiceBusClient(FakeServiceBus bus) : ServiceBusClien
     public override async Task<ServiceBusSessionReceiver> AcceptSessionAsync(
         string queueName, string sessionId, ServiceBusSessionReceiverOptions? options = null, CancellationToken cancellationToken = default)
     {
+        ValidateEntity(queueName);
         var (session, owner, until) = await bus.Queue(queueName).AcceptSessionAsync(sessionId, cancellationToken);
         return new FakeSessionReceiver(bus, queueName, session, owner, until);
     }
@@ -43,6 +60,13 @@ internal sealed class FakeServiceBusClient(FakeServiceBus bus) : ServiceBusClien
             bus.CountClientDisposed();
 
         return ValueTask.CompletedTask;
+    }
+
+    // As the real client does for a connection string that carries an EntityPath.
+    private void ValidateEntity(string name)
+    {
+        if (bus.EntityPath is { } only && !string.Equals(only, name, StringComparison.OrdinalIgnoreCase))
+            throw new ArgumentException($"The connection is scoped to the entity '{only}'.", nameof(name));
     }
 }
 
@@ -63,6 +87,7 @@ internal sealed class FakeSender(FakeServiceBus bus, string queue) : ServiceBusS
     public override Task SendMessageAsync(ServiceBusMessage message, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        Inspect([message]);
         bus.Queue(queue).Enqueue(message, scheduledFor: null);
         return Task.CompletedTask;
     }
@@ -71,7 +96,9 @@ internal sealed class FakeSender(FakeServiceBus bus, string queue) : ServiceBusS
     {
         cancellationToken.ThrowIfCancellationRequested();
         var target = bus.Queue(queue);
-        foreach (var message in messages)
+        var all = messages.ToArray();
+        Inspect(all);
+        foreach (var message in all)
             target.Enqueue(message, scheduledFor: null);
 
         return Task.CompletedTask;
@@ -91,6 +118,7 @@ internal sealed class FakeSender(FakeServiceBus bus, string queue) : ServiceBusS
                 "Batching messages with distinct session ids is not supported for an entity with partitioning.", ServiceBusFailureReason.GeneralError, queue);
         }
 
+        Inspect(store);
         foreach (var message in store.ToArray())
             target.Enqueue(message, scheduledFor: null);
 
@@ -100,7 +128,21 @@ internal sealed class FakeSender(FakeServiceBus bus, string queue) : ServiceBusS
     public override Task<long> ScheduleMessageAsync(ServiceBusMessage message, DateTimeOffset scheduledEnqueueTime, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        Inspect([message]);
         return Task.FromResult(bus.Queue(queue).Enqueue(message, scheduledEnqueueTime));
+    }
+
+    // The service looks at every message of a send before it stores any.
+    private void Inspect(IEnumerable<ServiceBusMessage> messages)
+    {
+        if (bus.Refuse is not { } refuse)
+            return;
+
+        foreach (var message in messages)
+        {
+            if (refuse(message) is { } refusal)
+                throw refusal;
+        }
     }
 
     public override ValueTask<ServiceBusMessageBatch> CreateMessageBatchAsync(CancellationToken cancellationToken = default) =>
