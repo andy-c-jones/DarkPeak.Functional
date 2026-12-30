@@ -10,6 +10,7 @@ namespace DarkPeak.Functional;
 /// <para>
 /// The bulkhead policy limits the number of concurrent operations to prevent resource exhaustion.
 /// When the maximum concurrency is reached, new requests are queued up to the configured queue size.
+/// Slots pass to queued callers in FIFO order. A handoff never runs the waiting operation inline on release.
 /// If the queue is also full, requests are immediately rejected with <see cref="BulkheadRejectedError"/>.
 /// </para>
 /// <para>
@@ -167,11 +168,12 @@ internal sealed class BulkheadStateTracker
 {
     private readonly Lock _lock = new();
     private int _currentConcurrency;
-    private readonly Queue<TaskCompletionSource<bool>> _queue = new();
+    private readonly LinkedList<TaskCompletionSource<bool>> _queue = new();
 
     internal async Task<bool> TryAcquireAsync(int maxConcurrency, int maxQueueSize, CancellationToken cancellationToken)
     {
-        TaskCompletionSource<bool>? tcs = null;
+        LinkedListNode<TaskCompletionSource<bool>> waiter;
+        CancellationTokenRegistration registration;
 
         lock (_lock)
         {
@@ -189,58 +191,44 @@ internal sealed class BulkheadStateTracker
                 return false;
             }
 
-            // Queue the request
-            tcs = new TaskCompletionSource<bool>();
-            _queue.Enqueue(tcs);
+            waiter = _queue.AddLast(new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously));
+            registration = cancellationToken.Register(() => Cancel(waiter, cancellationToken));
         }
 
-        // Register cancellation
-        using var registration = cancellationToken.Register(() => tcs.TrySetCanceled(cancellationToken));
+        using (registration)
+            return await waiter.Value.Task;
+    }
 
-        try
+    private void Cancel(LinkedListNode<TaskCompletionSource<bool>> waiter, CancellationToken token)
+    {
+        lock (_lock)
         {
-            return await tcs.Task;
+            if (waiter.List is null)
+                return; // Release already handed this waiter a slot.
+
+            _queue.Remove(waiter);
         }
-        catch (OperationCanceledException)
-        {
-            // Remove from queue if still there; the caller's cancellation propagates, it is not a rejection.
-            lock (_lock)
-            {
-                if (_queue.Contains(tcs))
-                {
-                    var tempQueue = new Queue<TaskCompletionSource<bool>>(_queue.Count);
-                    while (_queue.Count > 0)
-                    {
-                        var item = _queue.Dequeue();
-                        if (item != tcs)
-                            tempQueue.Enqueue(item);
-                    }
-                    while (tempQueue.Count > 0)
-                        _queue.Enqueue(tempQueue.Dequeue());
-                }
-            }
-            throw;
-        }
+
+        waiter.Value.SetCanceled(token);
     }
 
     internal void Release()
     {
+        TaskCompletionSource<bool> next;
         lock (_lock)
         {
-            _currentConcurrency--;
-
-            // Try to dequeue and release a waiting task
-            while (_queue.Count > 0)
+            if (_queue.First is not { } waiter)
             {
-                var tcs = _queue.Dequeue();
-                if (tcs.TrySetResult(true))
-                {
-                    _currentConcurrency++;
-                    return;
-                }
-                // Task was cancelled, try next one
+                _currentConcurrency--;
+                return;
             }
+
+            // Transfer the existing slot without making it available to a new arrival.
+            next = waiter.Value;
+            _queue.RemoveFirst();
         }
+
+        next.SetResult(true);
     }
 }
 

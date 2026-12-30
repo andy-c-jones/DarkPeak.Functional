@@ -96,6 +96,47 @@ public class BulkheadPolicyShould
     }
 
     [Test]
+    public async Task Release_does_not_run_the_next_operation_inline()
+    {
+        var bulkhead = Bulkhead.WithMaxConcurrency(1).WithMaxQueueSize(1);
+        var releasing = new Lock();
+        await bulkhead.StateTracker.TryAcquireAsync(1, 1, CancellationToken.None);
+
+        var waiter = bulkhead.ExecuteAsync<bool>(_ => Task.FromResult(releasing.IsHeldByCurrentThread));
+        lock (releasing)
+            bulkhead.StateTracker.Release();
+
+        await Assert.That((await waiter.WaitAsync(TimeSpan.FromSeconds(5))).GetValueOrThrow()).IsFalse();
+    }
+
+    [Test]
+    public async Task Cancelling_a_waiter_frees_queue_capacity_and_preserves_fifo_order()
+    {
+        var bulkhead = Bulkhead.WithMaxConcurrency(1).WithMaxQueueSize(2);
+        var release = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var holder = bulkhead.ExecuteAsync<int>(_ => release.Task);
+        var order = new List<int>();
+        Task<int> Run(int value)
+        {
+            order.Add(value);
+            return Task.FromResult(value);
+        }
+
+        using var cancellation = new CancellationTokenSource();
+        var cancelled = bulkhead.ExecuteAsync<int>(_ => Run(1), cancellation.Token);
+        var next = bulkhead.ExecuteAsync<int>(_ => Run(2));
+        cancellation.Cancel();
+        var replacement = bulkhead.ExecuteAsync<int>(_ => Run(3));
+        var excess = bulkhead.ExecuteAsync<int>(_ => Run(4));
+
+        release.SetResult(0);
+        await Assert.That(async () => await cancelled).Throws<OperationCanceledException>();
+        await Task.WhenAll(holder, next, replacement, excess).WaitAsync(TimeSpan.FromSeconds(5));
+        await Assert.That((await excess).IsFailure).IsTrue();
+        await Assert.That(order).IsEquivalentTo([2, 3], CollectionOrdering.Matching);
+    }
+
+    [Test]
     public async Task ExecuteAsync_queues_requests_when_concurrency_limit_reached()
     {
         var bulkhead = Bulkhead.WithMaxConcurrency(2)
