@@ -130,20 +130,18 @@ jobs:
           dotnet test --project tests/DarkPeak.Functional.Storage.Tests --configuration Release
           --report-trx --results-directory TestResults/storage
 
+      # Reads the TRX, not the console: both cross-process cases (the race with each publish path, and the killed
+      # writer) must have run and passed on this operating system, and none of them may be skipped.
       - name: Check that the cross-process cases ran and passed
-        if: success() || failure()
-        shell: bash
+        shell: pwsh
         run: |
-          trx=$(find TestResults/storage -name '*.trx' | head -n 1)
-          test -n "$trx" || { echo "::error::no test result file was written"; exit 1; }
-          for name in \
-            Pick_exactly_one_winner_for_every_key_when_separate_processes_create_it_at_once \
-            Publish_nothing_when_a_writer_process_is_killed_in_the_middle_of_an_upload; do
-            if ! grep -Eq "testName=\"$name[^\"]*\"[^>]*outcome=\"Passed\"" "$trx"; then
-              echo "::error::$name did not run and pass on ${{ matrix.os }}"
-              exit 1
-            fi
-          done
+          $required = @(
+            'Pick_exactly_one_winner_for_every_key_when_separate_processes_create_it_at_once(default)',
+            'Pick_exactly_one_winner_for_every_key_when_separate_processes_create_it_at_once(hardlink)',
+            'Publish_nothing_when_a_writer_process_is_killed_in_the_middle_of_an_upload'
+          )
+          ./.github/scripts/Assert-TestResults.ps1 -ResultsDirectory TestResults/storage `
+            -Class LocalObjectStoreCrossProcessShould -MinimumPassed 3 -NoSkips -RequireTest $required
 
       - name: Upload test results
         if: always()
@@ -173,20 +171,25 @@ jobs:
         with:
           dotnet-version: 11.0.x
 
+      # --skipApiVersionCheck: the Azure SDK may ask for a service version that this Azurite release does not list.
       - name: Start Azurite
         run: >
           docker run -d --name azurite -p 127.0.0.1:10000:10000
-          mcr.microsoft.com/azure-storage/azurite
+          mcr.microsoft.com/azure-storage/azurite:3.38.0
           azurite-blob --blobHost 0.0.0.0 --skipApiVersionCheck
 
+      # The POSIX backend with its sidecar metadata mode (object metadata in a separate directory, not in extended
+      # attributes) is the configuration that the S3 suite was verified against. It listens on :7070 by default, and
+      # the SDK's default checksums are kept: do not set DARKPEAK_S3_EMULATOR_WHEN_REQUIRED.
       - name: Start versitygw
         run: |
-          mkdir -p "$RUNNER_TEMP/versitygw"
-          chmod 777 "$RUNNER_TEMP/versitygw"
+          mkdir -p "$RUNNER_TEMP/versitygw/data" "$RUNNER_TEMP/versitygw/meta"
+          chmod -R 777 "$RUNNER_TEMP/versitygw"
           docker run -d --name versitygw -p 127.0.0.1:7070:7070 \
-            -v "$RUNNER_TEMP/versitygw:/data" \
-            versity/versitygw:latest \
-            --access test --secret test posix /data
+            -v "$RUNNER_TEMP/versitygw/data:/data" \
+            -v "$RUNNER_TEMP/versitygw/meta:/meta" \
+            versity/versitygw:v1.12.0 \
+            --access test --secret test posix --sidecar /meta /data
 
       - name: Wait for the emulators
         shell: bash
@@ -205,25 +208,70 @@ jobs:
             fi
           done
 
-      # The summary has to show the emulator suites ran: a skipped fixture would otherwise look like a pass.
+      # Each emulator run reads its TRX: a fixture that was skipped (its gate variable missing) would otherwise pass.
+      # Only the two deliberate skips of the contract suite are allowed, and the named cases prove that the service
+      # was reached.
       - name: Test Azure Blob against Azurite
-        shell: bash
+        run: >
+          dotnet test --project tests/DarkPeak.Functional.Storage.AzureBlobs.Tests --configuration Release
+          --treenode-filter "/*/*/AzureBlobEmulatorContractShould/*"
+          --report-trx --results-directory TestResults/azurite
+
+      - name: Check that the Azurite fixtures ran and passed
+        shell: pwsh
         run: |
-          dotnet test --project tests/DarkPeak.Functional.Storage.AzureBlobs.Tests --configuration Release \
-            --treenode-filter "/*/*/AzureBlobEmulatorContractShould/*" | tee azurite.txt
-          grep -Eq 'succeeded: [1-9]' azurite.txt
+          $required = @(
+            'Create_only_conflicts_on_a_taken_key_and_keeps_the_original',
+            'Concurrent_create_only_has_exactly_one_winner',
+            'A_source_that_cancels_itself_propagates_its_own_exception_and_publishes_nothing',
+            'Azure_round_trip_objects_on_either_side_of_the_single_request_boundary',
+            'Azure_refuse_to_delete_an_object_that_has_snapshots_and_leave_it_in_place'
+          )
+          ./.github/scripts/Assert-TestResults.ps1 -ResultsDirectory TestResults/azurite `
+            -Class AzureBlobEmulatorContractShould -MinimumPassed 50 -RequireTest $required `
+            -AllowedSkipReason '^(The store is shared, so the root is not asserted\.|This fixture cannot address a container that does not exist\.)$'
 
       - name: Test S3 against the emulator
-        shell: bash
-        run: |
-          dotnet test --project tests/DarkPeak.Functional.Storage.S3.Tests --configuration Release \
-            --treenode-filter "/*/*/S3EmulatorContractShould/*" | tee s3-emulator.txt
-          grep -Eq 'succeeded: [1-9]' s3-emulator.txt
+        run: >
+          dotnet test --project tests/DarkPeak.Functional.Storage.S3.Tests --configuration Release
+          --treenode-filter "/*/*/S3EmulatorContractShould/*"
+          --report-trx --results-directory TestResults/s3-emulator
 
+      - name: Check that the S3 emulator fixtures ran and passed
+        shell: pwsh
+        run: |
+          $required = @(
+            'Create_only_conflicts_on_a_taken_key_and_keeps_the_original',
+            'Concurrent_create_only_has_exactly_one_winner',
+            'A_source_that_cancels_itself_propagates_its_own_exception_and_publishes_nothing',
+            'Leave_no_multipart_upload_behind_when_a_large_write_fails',
+            'Leave_the_existing_object_and_no_upload_when_a_large_create_only_write_loses_the_race',
+            'List_keys_that_the_service_has_to_url_encode'
+          )
+          ./.github/scripts/Assert-TestResults.ps1 -ResultsDirectory TestResults/s3-emulator `
+            -Class S3EmulatorContractShould -MinimumPassed 50 -RequireTest $required `
+            -AllowedSkipReason '^The store is shared, so the root is not asserted\.$'
+
+      # The floor of the AWSSDK.S3 range: the whole S3 test project builds and runs against it.
       - name: Test S3 with the oldest supported SDK
         run: >
           dotnet test --project tests/DarkPeak.Functional.Storage.S3.Tests --configuration Release
           -p:AwsSdkS3Version=4.0.18.3
+          --report-trx --results-directory TestResults/s3-oldest-sdk
+
+      - name: Check that the S3 emulator fixtures ran and passed with the oldest SDK
+        shell: pwsh
+        run: |
+          ./.github/scripts/Assert-TestResults.ps1 -ResultsDirectory TestResults/s3-oldest-sdk `
+            -Class S3EmulatorContractShould -MinimumPassed 50 `
+            -AllowedSkipReason '^The store is shared, so the root is not asserted\.$'
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: storage-emulators-trx
+          path: TestResults/**/*.trx
 
       - name: Emulator logs
         if: failure()

@@ -1,16 +1,51 @@
 name: Storage parity
 
-# Runs the shared storage contract suite against a real Azure Blob container and/or a real S3 bucket.
-# It only ever runs when someone starts it, and it uses real cloud resources that you provide:
+# Runs the shared storage contract suite against a real Azure Blob container and/or a real S3 bucket. It is never
+# part of CI or of a release: it runs only when someone starts it, and it uses cloud resources that you provide. It
+# holds no stored cloud credentials. Both providers use GitHub OIDC with short-lived tokens, so nothing in this
+# repository's secrets can reach a cloud.
 #
-#   Azure: secret STORAGE_PARITY_AZURE_CONTAINER_URL, the URL of a dedicated container with a SAS token that may
-#          read, write, list and delete blobs (a URL without a SAS token is used with DefaultAzureCredential, which
-#          needs an Azure login step that this workflow does not add).
-#   S3:    variables STORAGE_PARITY_AWS_ROLE_ARN (an OIDC-assumable role that may list, read, write and delete in the
-#          bucket and abort multipart uploads), STORAGE_PARITY_AWS_REGION and STORAGE_PARITY_S3_BUCKET.
+# WHAT RUNS
+#   Azure  AzureBlobParityContractShould: the whole contract against one container, as the identity that
+#          azure/login signs in, through DefaultAzureCredential and a plain container URL.
+#   S3     S3ParityContractShould: the whole contract and the S3-only cases against one bucket, as the
+#          parity role.
+#          S3ParityWithoutListPermissionShould (a missing key is a 403, not a 404, for a principal that may
+#          not list the bucket) runs only when STORAGE_PARITY_AWS_NOLIST_ROLE_ARN is set. Without it, those two cases
+#          are skipped and the job says so.
+#   Each run reads its TRX and fails when a class did not run, when a case that is not one of the contract's
+#   deliberate skips was skipped, or when too few cases passed. A parity run that tests nothing is a failure.
 #
-# Every test writes under parity/<run id>/ and the suite deletes exactly that prefix afterwards. Use a dedicated
-# container and bucket, and add an AbortIncompleteMultipartUpload lifecycle rule to the bucket.
+# WHAT DOES NOT RUN
+#   Emulators (ci.yml covers Azurite and an S3-compatible gateway), Azure accounts with a hierarchical namespace,
+#   S3 directory buckets (S3 Express), versioned or object-locked buckets, other clouds or other S3-compatible
+#   services. Nothing here creates, configures or deletes a container, a bucket, an identity or a role.
+#
+# CONFIGURATION (the repository environment "storage-parity"; restrict it to the main branch and require approval)
+#   All of it is configuration, not secrets: add them as environment variables.
+#   Azure  STORAGE_PARITY_AZURE_CLIENT_ID, STORAGE_PARITY_AZURE_TENANT_ID, STORAGE_PARITY_AZURE_SUBSCRIPTION_ID
+#            An app registration or managed identity with a federated credential whose subject is
+#            repo:andy-c-jones/DarkPeak.Functional:environment:storage-parity, and the role "Storage Blob Data
+#            Contributor" on the container only.
+#          STORAGE_PARITY_AZURE_CONTAINER_URL
+#            https://<account>.blob.core.windows.net/<container>, a dedicated container. A URL with a query string
+#            (a SAS token) is refused: it would be a secret, and it would bypass the login.
+#   S3     STORAGE_PARITY_AWS_ROLE_ARN, STORAGE_PARITY_AWS_REGION, STORAGE_PARITY_S3_BUCKET
+#            A role that trusts GitHub's OIDC provider for the same environment subject
+#            (repo:andy-c-jones/DarkPeak.Functional:environment:storage-parity), with these permissions on the bucket
+#            and on parity/*: s3:ListBucket, s3:ListBucketMultipartUploads, s3:GetObject, s3:PutObject,
+#            s3:DeleteObject, s3:AbortMultipartUpload.
+#          STORAGE_PARITY_AWS_NOLIST_ROLE_ARN (optional)
+#            A second role with the same trust, which may s3:GetObject, s3:PutObject and s3:DeleteObject under
+#            parity/*/nolist/* and must not have s3:ListBucket. Its temporary credentials are passed to the tests as
+#            step outputs; no access key is stored anywhere.
+#
+# CLEANUP
+#   Every case writes under parity/<run id>/ and the suite deletes exactly that prefix when its class finishes
+#   (objects, snapshots and incomplete multipart uploads). A run that is cancelled or killed leaves what it wrote, so
+#   use a dedicated container and bucket, and add lifecycle rules on the prefix parity/: expire the objects after a
+#   day, and on S3 also AbortIncompleteMultipartUpload. If versioning or soft delete is on, a delete leaves versions
+#   or markers behind: keep both off for these resources, or expire the noncurrent versions with the same rule.
 
 on:
   workflow_dispatch:
@@ -24,6 +59,7 @@ on:
         type: boolean
         default: false
 
+# id-token: write lets azure/login and configure-aws-credentials request the run's OIDC token.
 permissions:
   contents: read
   id-token: write
@@ -53,15 +89,40 @@ jobs:
     env:
       DARKPEAK_STORAGE_PARITY: '1'
       DARKPEAK_STORAGE_PARITY_RUN_ID: ${{ github.run_id }}-${{ github.run_attempt }}
-      DARKPEAK_AZURE_BLOB_CONTAINER_URL: ${{ secrets.STORAGE_PARITY_AZURE_CONTAINER_URL }}
+      DARKPEAK_AZURE_BLOB_CONTAINER_URL: ${{ vars.STORAGE_PARITY_AZURE_CONTAINER_URL }}
 
     steps:
-      - name: Require the container URL
+      - name: Require the configuration
+        shell: pwsh
+        env:
+          STORAGE_PARITY_AZURE_CLIENT_ID: ${{ vars.STORAGE_PARITY_AZURE_CLIENT_ID }}
+          STORAGE_PARITY_AZURE_TENANT_ID: ${{ vars.STORAGE_PARITY_AZURE_TENANT_ID }}
+          STORAGE_PARITY_AZURE_SUBSCRIPTION_ID: ${{ vars.STORAGE_PARITY_AZURE_SUBSCRIPTION_ID }}
+          STORAGE_PARITY_AZURE_CONTAINER_URL: ${{ vars.STORAGE_PARITY_AZURE_CONTAINER_URL }}
         run: |
-          if [ -z "$DARKPEAK_AZURE_BLOB_CONTAINER_URL" ]; then
-            echo "::error::Parity is enabled but the secret STORAGE_PARITY_AZURE_CONTAINER_URL is empty."
-            exit 1
-          fi
+          $problems = @()
+          $guid = '^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$'
+          foreach ($name in 'STORAGE_PARITY_AZURE_CLIENT_ID', 'STORAGE_PARITY_AZURE_TENANT_ID', 'STORAGE_PARITY_AZURE_SUBSCRIPTION_ID') {
+            $value = [Environment]::GetEnvironmentVariable($name)
+            if (-not $value) { $problems += "The variable $name is not set." }
+            elseif ($value -notmatch $guid) { $problems += "The variable $name is not a GUID." }
+          }
+
+          $url = $env:STORAGE_PARITY_AZURE_CONTAINER_URL
+          $uri = $null
+          if (-not $url) { $problems += 'The variable STORAGE_PARITY_AZURE_CONTAINER_URL is not set.' }
+          elseif (-not [Uri]::TryCreate($url, [UriKind]::Absolute, [ref] $uri) -or $uri.Scheme -ne 'https') {
+            $problems += 'STORAGE_PARITY_AZURE_CONTAINER_URL must be an https URL.'
+          }
+          elseif ($uri.Query -or $uri.Fragment) {
+            $problems += 'STORAGE_PARITY_AZURE_CONTAINER_URL must be a plain container URL: no SAS token or other query string.'
+          }
+          elseif ($uri.AbsolutePath.Trim('/') -eq '' -or $uri.AbsolutePath.Trim('/').Contains('/')) {
+            $problems += 'STORAGE_PARITY_AZURE_CONTAINER_URL must name exactly one container: https://<account>.blob.core.windows.net/<container>.'
+          }
+
+          foreach ($problem in $problems) { Write-Host "::error::$problem" }
+          if ($problems.Count -gt 0) { exit 1 }
 
       - name: Checkout
         uses: actions/checkout@v7
@@ -71,12 +132,33 @@ jobs:
         with:
           dotnet-version: 11.0.x
 
+      # DefaultAzureCredential picks this login up through the Azure CLI.
+      - name: Sign in to Azure with OIDC
+        uses: azure/login@v3
+        with:
+          client-id: ${{ vars.STORAGE_PARITY_AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.STORAGE_PARITY_AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.STORAGE_PARITY_AZURE_SUBSCRIPTION_ID }}
+
       - name: Test against Azure Blob Storage
-        shell: bash
+        run: >
+          dotnet test --project tests/DarkPeak.Functional.Storage.AzureBlobs.Tests --configuration Release
+          --treenode-filter "/*/*/AzureBlobParityContractShould/*"
+          --report-trx --results-directory TestResults/azure-parity
+
+      - name: Check that the parity fixtures ran and passed
+        shell: pwsh
         run: |
-          dotnet test --project tests/DarkPeak.Functional.Storage.AzureBlobs.Tests --configuration Release \
-            --treenode-filter "/*/*/AzureBlobParityContractShould/*" | tee parity.txt
-          grep -Eq 'succeeded: [1-9]' parity.txt
+          ./.github/scripts/Assert-TestResults.ps1 -ResultsDirectory TestResults/azure-parity `
+            -Class AzureBlobParityContractShould -MinimumPassed 50 `
+            -AllowedSkipReason '^(The store is shared, so the root is not asserted\.|This fixture cannot address a container that does not exist\.)$'
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: storage-parity-azure-trx
+          path: TestResults/azure-parity/**/*.trx
 
   s3:
     name: Amazon S3
@@ -92,14 +174,38 @@ jobs:
       DARKPEAK_S3_PARITY_REGION: ${{ vars.STORAGE_PARITY_AWS_REGION }}
 
     steps:
-      - name: Require the bucket and the role
+      - name: Require the configuration
+        shell: pwsh
         env:
-          ROLE: ${{ vars.STORAGE_PARITY_AWS_ROLE_ARN }}
+          STORAGE_PARITY_AWS_ROLE_ARN: ${{ vars.STORAGE_PARITY_AWS_ROLE_ARN }}
+          STORAGE_PARITY_AWS_NOLIST_ROLE_ARN: ${{ vars.STORAGE_PARITY_AWS_NOLIST_ROLE_ARN }}
+          STORAGE_PARITY_AWS_REGION: ${{ vars.STORAGE_PARITY_AWS_REGION }}
+          STORAGE_PARITY_S3_BUCKET: ${{ vars.STORAGE_PARITY_S3_BUCKET }}
         run: |
-          if [ -z "$DARKPEAK_S3_PARITY_BUCKET" ] || [ -z "$ROLE" ]; then
-            echo "::error::Parity is enabled but the variables STORAGE_PARITY_S3_BUCKET and STORAGE_PARITY_AWS_ROLE_ARN are not both set."
-            exit 1
-          fi
+          $problems = @()
+          foreach ($name in 'STORAGE_PARITY_AWS_ROLE_ARN', 'STORAGE_PARITY_AWS_REGION', 'STORAGE_PARITY_S3_BUCKET') {
+            if (-not [Environment]::GetEnvironmentVariable($name)) { $problems += "The variable $name is not set." }
+          }
+
+          $roleArn = '^arn:aws[a-z-]*:iam::[0-9]{12}:role/.+$'
+          foreach ($name in 'STORAGE_PARITY_AWS_ROLE_ARN', 'STORAGE_PARITY_AWS_NOLIST_ROLE_ARN') {
+            $value = [Environment]::GetEnvironmentVariable($name)
+            if ($value -and $value -notmatch $roleArn) { $problems += "The variable $name is not an IAM role ARN." }
+          }
+
+          if ($env:STORAGE_PARITY_AWS_REGION -and $env:STORAGE_PARITY_AWS_REGION -notmatch '^[a-z]{2}(-[a-z]+)+-[0-9]+$') {
+            $problems += 'The variable STORAGE_PARITY_AWS_REGION is not a region name such as eu-west-1.'
+          }
+
+          if ($env:STORAGE_PARITY_S3_BUCKET -and $env:STORAGE_PARITY_S3_BUCKET -notmatch '^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$') {
+            $problems += 'The variable STORAGE_PARITY_S3_BUCKET is not a bucket name.'
+          }
+
+          foreach ($problem in $problems) { Write-Host "::error::$problem" }
+          if ($problems.Count -gt 0) { exit 1 }
+          if (-not $env:STORAGE_PARITY_AWS_NOLIST_ROLE_ARN) {
+            Write-Host '::notice::STORAGE_PARITY_AWS_NOLIST_ROLE_ARN is not set, so the checks for a principal without list permission are skipped.'
+          }
 
       - name: Checkout
         uses: actions/checkout@v7
@@ -109,16 +215,52 @@ jobs:
         with:
           dotnet-version: 11.0.x
 
+      # Assumed first and exported only as masked step outputs, so that the environment is still free of credentials
+      # when the parity role is assumed with OIDC afterwards.
+      - name: Assume the role without list permission
+        id: nolist
+        if: ${{ vars.STORAGE_PARITY_AWS_NOLIST_ROLE_ARN != '' }}
+        uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ vars.STORAGE_PARITY_AWS_NOLIST_ROLE_ARN }}
+          aws-region: ${{ vars.STORAGE_PARITY_AWS_REGION }}
+          output-credentials: true
+          output-env-credentials: false
+
       - name: Assume the parity role
-        uses: aws-actions/configure-aws-credentials@v4
+        uses: aws-actions/configure-aws-credentials@v6
         with:
           role-to-assume: ${{ vars.STORAGE_PARITY_AWS_ROLE_ARN }}
           aws-region: ${{ vars.STORAGE_PARITY_AWS_REGION }}
 
-      # The checks for a principal that cannot list the bucket stay off: they need a second set of credentials.
+      # S3Parity* selects the contract class and the no-list class; the latter skips itself without the credentials.
       - name: Test against Amazon S3
-        shell: bash
+        env:
+          DARKPEAK_S3_PARITY_NOLIST_ACCESS_KEY: ${{ steps.nolist.outputs.aws-access-key-id }}
+          DARKPEAK_S3_PARITY_NOLIST_SECRET_KEY: ${{ steps.nolist.outputs.aws-secret-access-key }}
+          DARKPEAK_S3_PARITY_NOLIST_SESSION_TOKEN: ${{ steps.nolist.outputs.aws-session-token }}
+        run: >
+          dotnet test --project tests/DarkPeak.Functional.Storage.S3.Tests --configuration Release
+          --treenode-filter "/*/*/S3Parity*/*"
+          --report-trx --results-directory TestResults/s3-parity
+
+      - name: Check that the parity fixtures ran and passed
+        shell: pwsh
         run: |
-          dotnet test --project tests/DarkPeak.Functional.Storage.S3.Tests --configuration Release \
-            --treenode-filter "/*/*/S3ParityContractShould/*" | tee parity.txt
-          grep -Eq 'succeeded: [1-9]' parity.txt
+          ./.github/scripts/Assert-TestResults.ps1 -ResultsDirectory TestResults/s3-parity `
+            -Class S3ParityContractShould -MinimumPassed 50 `
+            -AllowedSkipReason '^The store is shared, so the root is not asserted\.$'
+
+      - name: Check that the checks without list permission ran and passed
+        if: ${{ vars.STORAGE_PARITY_AWS_NOLIST_ROLE_ARN != '' }}
+        shell: pwsh
+        run: |
+          ./.github/scripts/Assert-TestResults.ps1 -ResultsDirectory TestResults/s3-parity `
+            -Class S3ParityWithoutListPermissionShould -MinimumPassed 2 -NoSkips
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: storage-parity-s3-trx
+          path: TestResults/s3-parity/**/*.trx
