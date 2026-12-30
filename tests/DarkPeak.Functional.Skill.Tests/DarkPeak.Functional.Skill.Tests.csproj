@@ -1,0 +1,29 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <WarningsAsErrors>$(WarningsAsErrors);nullable;CS8509</WarningsAsErrors>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="TUnit" Version="1.*" />
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+
+  <!-- Every package: the skill examples compile against the real APIs, and the drift tests reflect over them. -->
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\DarkPeak.Functional\DarkPeak.Functional.csproj" />
+    <ProjectReference Include="..\..\src\DarkPeak.Functional.AspNet\DarkPeak.Functional.AspNet.csproj" />
+    <ProjectReference Include="..\..\src\DarkPeak.Functional.Dapper\DarkPeak.Functional.Dapper.csproj" />
+    <ProjectReference Include="..\..\src\DarkPeak.Functional.EntityFramework\DarkPeak.Functional.EntityFramework.csproj" />
+    <ProjectReference Include="..\..\src\DarkPeak.Functional.HealthChecks\DarkPeak.Functional.HealthChecks.csproj" />
+    <ProjectReference Include="..\..\src\DarkPeak.Functional.Http\DarkPeak.Functional.Http.csproj" />
+    <ProjectReference Include="..\..\src\DarkPeak.Functional.Mediator\DarkPeak.Functional.Mediator.csproj" />
+    <ProjectReference Include="..\..\src\DarkPeak.Functional.Redis\DarkPeak.Functional.Redis.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Include="..\..\plugins\darkpeak-functional\skills\darkpeak-functional\examples\**\*.cs" LinkBase="Examples" />
+  </ItemGroup>
+
+</Project>

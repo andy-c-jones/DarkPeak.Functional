@@ -6,6 +6,42 @@ A functional programming library for .NET 11 providing monadic types and railway
 
 > **2.0 is a breaking release.** It requires .NET 11 (C# 15), makes `Option`, `Result`, `Validation` and `Either` closed hierarchies, and removes `OneOf` in favour of C# 15 unions. Projects on .NET 10 should stay on 1.x. See [Migrating to 2.0](docs/articles/migrating-to-2.0.md).
 
+## Agent skill for strictly functional C# (opt-in)
+
+This repository is also a plugin marketplace with one plugin, `darkpeak-functional`, that makes AI coding agents (GitHub Copilot, Claude Code) write C# in an extremely functional style on top of these libraries: immutable records, C# 15 unions and closed hierarchies, LINQ over loops, `Option` instead of `null`, `Result` and `Validation` instead of exceptions, and the resilience, caching, HTTP, database and CQRS packages instead of hand-rolled helpers.
+
+> **Warning: the skill triggers on all C# writing.** It is not limited to DarkPeak or to requests that mention functional programming. Wherever it is installed, your agent loads it whenever it writes, edits, refactors, tests or reviews C#. **Install it only if you want all the C# your agents write to be in this extremely functional style.** It also:
+>
+> - **enforces a strictly functional style**: no mutable types or setters, no `null` for "missing", no exceptions for expected failures, and LINQ and pattern matching instead of loops and mutation. Untouched code is left alone;
+> - **may add package references**: `DarkPeak.Functional` the first time a .NET 11 project needs `Option`, `Result` or `Validation`, and an integration package only when it replaces hand-written code. It says so in its summary, and adds nothing when your repository instructions or you forbid new dependencies;
+> - **needs .NET 11 (C# 15) for the full style**: on .NET 10 or earlier it applies the style rules only and adds no 2.x packages.
+
+Install it for GitHub Copilot CLI:
+
+```bash
+copilot plugin marketplace add andy-c-jones/DarkPeak.Functional
+copilot plugin install darkpeak-functional@darkpeak-functional
+```
+
+For Claude Code, run these in a session (or as `claude plugin ...` in your shell):
+
+```text
+/plugin marketplace add andy-c-jones/DarkPeak.Functional
+/plugin install darkpeak-functional@darkpeak-functional
+```
+
+For VS Code, run **Chat: Open Customizations**, choose **Browse** then **Configure Marketplaces** then **Add Marketplace**, enter `andy-c-jones/DarkPeak.Functional`, and install `darkpeak-functional`. You can also add `"andy-c-jones/DarkPeak.Functional"` to the `chat.plugins.marketplaces` setting. VS Code also picks up plugins that you installed with the Copilot CLI.
+
+To turn it off or remove it:
+
+| Host | Disable | Uninstall |
+|------|---------|-----------|
+| Copilot CLI | `copilot plugin disable darkpeak-functional` | `copilot plugin uninstall darkpeak-functional`, then `copilot plugin marketplace remove darkpeak-functional` |
+| Claude Code | `/plugin disable darkpeak-functional@darkpeak-functional` | `/plugin uninstall darkpeak-functional@darkpeak-functional`, then `/plugin marketplace remove darkpeak-functional` |
+| VS Code | Disable it on the **Plugins** page of the Agent Customizations editor (per workspace is possible) | **Uninstall** on the same page |
+
+If your agent does not load the skill by itself, start with "For any C# work, load the darkpeak-functional skill first", or put that sentence in `AGENTS.md`. The skill, its references and how it is maintained are described in [plugins/darkpeak-functional](https://github.com/andy-c-jones/DarkPeak.Functional/tree/main/plugins/darkpeak-functional).
+
 ## Packages
 
 | Package | Version | Description |

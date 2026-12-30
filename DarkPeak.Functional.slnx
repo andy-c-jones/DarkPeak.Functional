@@ -19,4 +19,7 @@
     <Project Path="tests/DarkPeak.Functional.HealthChecks.Tests/DarkPeak.Functional.HealthChecks.Tests.csproj" />
     <Project Path="tests/DarkPeak.Functional.Mediator.Tests/DarkPeak.Functional.Mediator.Tests.csproj" />
   </Folder>
+  <Folder Name="/skill/">
+    <Project Path="tests/DarkPeak.Functional.Skill.Tests/DarkPeak.Functional.Skill.Tests.csproj" />
+  </Folder>
 </Solution>

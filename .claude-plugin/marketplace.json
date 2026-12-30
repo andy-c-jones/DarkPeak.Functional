@@ -1,0 +1,19 @@
+{
+  "name": "darkpeak-functional",
+  "owner": {
+    "name": "Andrew Jones"
+  },
+  "metadata": {
+    "description": "Agent skills from DarkPeak.Functional: strictly functional, immutable C# on .NET 11 built on the DarkPeak.Functional libraries."
+  },
+  "plugins": [
+    {
+      "name": "darkpeak-functional",
+      "source": "./plugins/darkpeak-functional",
+      "description": "Triggers on all C# writing. Steers agents to strictly functional, immutable C# (records, unions, LINQ) and to the DarkPeak.Functional libraries (Option, Result, Validation, resilience, caching, Http, AspNet, Dapper, EF Core, Mediator).",
+      "version": "0.1.0",
+      "category": "development",
+      "keywords": ["csharp", "dotnet", "functional", "immutable", "railway-oriented", "result", "option"]
+    }
+  ]
+}

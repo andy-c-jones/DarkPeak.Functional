@@ -1,0 +1,113 @@
+using DarkPeak.Functional;
+using DarkPeak.Functional.Extensions;
+using Timeout = DarkPeak.Functional.Timeout;
+
+namespace Examples.Resilience;
+
+public sealed record Quote(string Sku, decimal UnitPrice);
+
+public delegate Task<Result<Quote, Error>> FetchQuote(string sku, CancellationToken cancellationToken);
+
+// Policies hold shared state: build each one once per dependency and inject it, never per request.
+public static class QuotePolicies
+{
+    public static RetryPolicy TransientRetry(Action<int, Error> onRetry) =>
+        Retry.WithMaxAttempts(4)
+            .WithBackoff(Backoff.Exponential(TimeSpan.FromMilliseconds(200), 2.0, TimeSpan.FromSeconds(5)))
+            .WithRetryWhen(error => error is ExternalServiceError or TimeoutError)
+            .OnRetry(onRetry);
+
+    public static CircuitBreakerPolicy Breaker(Action<CircuitBreakerState, CircuitBreakerState> onStateChange) =>
+        CircuitBreaker.WithFailureThreshold(5)
+            .WithResetTimeout(TimeSpan.FromSeconds(30))
+            .WithBreakWhen(error => error is ExternalServiceError)
+            .OnStateChange(onStateChange);
+
+    public static BulkheadPolicy Limiter(Action onRejected) =>
+        Bulkhead.WithMaxConcurrency(8)
+            .WithMaxQueueSize(16)
+            .OnRejected(onRejected);
+
+    public static TimeoutPolicy Deadline(TimeSpan limit) =>
+        Timeout.Create()
+            .WithTimeout(limit)
+            .WithTimeoutError(elapsed => new TimeoutError
+            {
+                Message = $"Pricing call exceeded {limit.TotalSeconds:F0}s",
+                Timeout = limit,
+                Elapsed = elapsed,
+            });
+
+    // The composite always applies Timeout, then Retry (with a per-attempt timeout), then CircuitBreaker, then Bulkhead.
+    public static ResiliencePolicy<Error> Composite(
+        Action<int, Error> onRetry,
+        Action<CircuitBreakerState, CircuitBreakerState> onStateChange,
+        Action onRejected) =>
+        ResiliencePolicy.Create<Error>()
+            .WithTimeout(TimeSpan.FromSeconds(15))
+            .WithRetry(retry => retry
+                .WithMaxAttempts(3)
+                .WithBackoff(Backoff.Exponential(TimeSpan.FromMilliseconds(200)))
+                .WithRetryWhen(error => error is ExternalServiceError or TimeoutError)
+                .WithTimeout(TimeSpan.FromSeconds(3))
+                .OnRetry(onRetry))
+            .WithCircuitBreaker(breaker => breaker
+                .WithFailureThreshold(5)
+                .WithResetTimeout(TimeSpan.FromSeconds(30))
+                .WithBreakWhen(error => error is ExternalServiceError)
+                .OnStateChange(onStateChange))
+            .WithBulkhead(bulkhead => bulkhead
+                .WithMaxConcurrency(8)
+                .WithMaxQueueSize(16)
+                .OnRejected(onRejected))
+            .Build();
+}
+
+public static class SinglePolicies
+{
+    public static Task<Result<Quote, Error>> ThroughRetry(
+        RetryPolicy retry, FetchQuote fetch, string sku, CancellationToken cancellationToken) =>
+        retry.ExecuteAsync(ct => fetch(sku, ct), cancellationToken);
+
+    public static Task<Result<Quote, Error>> ThroughBreaker(
+        CircuitBreakerPolicy breaker, FetchQuote fetch, string sku, CancellationToken cancellationToken) =>
+        breaker.ExecuteAsync(ct => fetch(sku, ct), cancellationToken);
+
+    public static Task<Result<Quote, Error>> ThroughLimiter(
+        BulkheadPolicy limiter, FetchQuote fetch, string sku, CancellationToken cancellationToken) =>
+        limiter.ExecuteAsync(ct => fetch(sku, ct), cancellationToken);
+
+    // A plain-value operation needs explicit type arguments; the policy wraps its value in Success.
+    public static Task<Result<string, Error>> ReadWithDeadline(
+        TimeoutPolicy deadline, Func<CancellationToken, Task<string>> read, CancellationToken cancellationToken) =>
+        deadline.ExecuteAsync<string, Error>(read, cancellationToken);
+}
+
+public sealed class PricingGateway(FetchQuote fetch, ResiliencePolicy<Error> policy, Action<Error> log)
+{
+    public Task<Result<Quote, Error>> QuoteAsync(string sku, CancellationToken cancellationToken) =>
+        policy.ExecuteAsync(ct => fetch(sku, ct), cancellationToken);
+
+    public Task<string> LabelAsync(string sku, CancellationToken cancellationToken) =>
+        QuoteAsync(sku, cancellationToken)
+            .TapError(log)
+            .Map(quote => $"{quote.Sku}: {quote.UnitPrice:F2}")
+            .Match(label => label, Messages.For);
+}
+
+public static class Messages
+{
+    public static string For(Error error) => error switch
+    {
+        CircuitBreakerOpenError { RetryAfter: { } wait } => $"Pricing paused, retry in {wait.TotalSeconds:F0}s",
+        CircuitBreakerOpenError => "Pricing paused",
+        TimeoutError => "Pricing timed out",
+        BulkheadRejectedError => "Pricing is busy",
+        Error other => other.Message,
+    };
+
+    public static string Health(CircuitBreakerPolicy breaker) =>
+        breaker.GetSnapshot() is { State: CircuitBreakerState.Open, ConsecutiveFailures: var failures }
+            ? $"open after {failures} consecutive failures"
+            : "accepting requests";
+}
