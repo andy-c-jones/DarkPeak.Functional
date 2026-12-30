@@ -143,7 +143,7 @@ public static class ContractSupport
     {
         var sent = await harness.Transport.SendAsync(message, CancellationToken.None);
         if (sent is Failure<Unit, Error>(var error))
-            throw new InvalidOperationException($"Sending {message.MessageId} failed: {error.GetType().Name} {error.Message}");
+            throw new InvalidOperationException($"Sending {message.MessageId} failed: {Describe(error)}");
     }
 
     /// <summary>Starts a consumer and fails the test when it cannot start.</summary>
@@ -154,10 +154,17 @@ public static class ContractSupport
     public static async Task<IConsumerHandle> StartAsync(this ITransportHarness harness, ConsumeEndpoint endpoint, DeliveryProcessor processor)
     {
         var started = await harness.Transport.StartConsumingAsync(endpoint, processor, CancellationToken.None);
-        return started is Success<IConsumerHandle, Error>(var handle)
-            ? handle
-            : throw new InvalidOperationException($"The consumer did not start: {((Failure<IConsumerHandle, Error>)started).Error.Message}");
+        return started switch
+        {
+            Success<IConsumerHandle, Error>(var handle) => handle,
+            Failure<IConsumerHandle, Error>(var error) =>
+                throw new InvalidOperationException($"The consumer did not start: {Describe(error)}"),
+        };
     }
+
+    // The code carries the broker's reason (a Kafka ErrorCode, for example), which the message alone may not.
+    private static string Describe(Error error) =>
+        $"{error.GetType().Name} ({error.Code ?? "no code"}) {error.Message}";
 
     /// <summary>Polls until a condition holds or <see cref="ITransportHarness.Patience"/> runs out.</summary>
     /// <typeparam name="T">The type of the value the condition inspects.</typeparam>
