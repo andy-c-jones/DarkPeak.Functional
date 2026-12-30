@@ -135,11 +135,17 @@ internal sealed class OutboxDispatcher(
             return;
         }
 
-        MessagingLogMessages.OutboxDispatched(_logger, entry.Id, entry.Destination);
-        Count("sent");
+        // The broker has the message, but only a completion the store confirmed makes it a dispatch: when the lease was lost another dispatcher
+        // sends the entry again, so this one is reported as a store failure and counted as nothing, and the entry is counted once, by whoever completes it.
         var completed = await store.CompleteAsync(entry.Id, claim.LeaseToken, cancellationToken);
         if (completed is Failure<Unit, Error>(var completeError))
+        {
             MessagingLogMessages.OutboxStoreFailed(_logger, "complete", entry.Id, completeError.GetType().Name, completeError.Message);
+            return;
+        }
+
+        MessagingLogMessages.OutboxDispatched(_logger, entry.Id, entry.Destination);
+        Count("sent");
     }
 
     private async Task FailAsync(OutboxClaim claim, Error failure, CancellationToken cancellationToken)

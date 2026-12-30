@@ -282,6 +282,25 @@ public sealed class OutboxDispatcherShould
     }
 
     [Test]
+    public async Task Report_a_dispatch_only_once_the_store_confirmed_the_completion_even_when_the_entry_goes_out_twice()
+    {
+        var recorder = new Recorder();
+        var (host, _, store, ids) = await StartAsync(recorder, o => o with { LeaseDuration = TimeSpan.FromMilliseconds(150) }, loseLease: true);
+        await using var running = host;
+
+        store.Add(Entry("a"));
+        await recorder.SettleAsync(TimeSpan.FromMilliseconds(600));
+        await Assert.That(ids.Count(id => id == "a")).IsEqualTo(2);
+
+        // The first send of "a" reached the broker but its completion was refused: that is a store failure, not a dispatch. The dispatch (and
+        // the "sent" count that goes with it, on the next line of the dispatcher) is reported once, for the send whose completion was confirmed.
+        var events = host.Logs.Entries.Where(entry => entry.EventId is 217 or 225).ToList();
+        await Assert.That(events.Select(entry => entry.EventId).SequenceEqual([225, 217])).IsTrue();
+        await Assert.That(events[0].Message).Contains("complete");
+        await Assert.That(events[1].Message).Contains("Dispatched");
+    }
+
+    [Test]
     public async Task Refuse_to_stage_a_message_with_a_delivery_delay()
     {
         await using var host = await MessagingTestHost.StartAsync(builder => builder.UseInMemoryOutbox().MapPublisher<OrderPlaced>("orders"));
