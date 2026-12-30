@@ -76,7 +76,7 @@ All packages are versioned together and released simultaneously via the manual R
 - **`Result<T, TError>`** — Represents an operation that can succeed with a value or fail with a typed error. Implementations: `Success<T, TError>`, `Failure<T, TError>`
 - **`Either<TLeft, TRight>`** — Represents a value that can be one of two types (both valid states, not success/failure). Implementations: `Left<TLeft, TRight>`, `Right<TLeft, TRight>`
 - **`Validation<T, TError>`** — Accumulates multiple errors instead of short-circuiting. Implementations: `Valid<T, TError>`, `Invalid<T, TError>`
-- **`Error`** — Abstract base record for typed errors with subtypes: `ValidationError`, `NotFoundError`, `UnauthorizedError`, `ForbiddenError`, `ConflictError`, `ExternalServiceError`, `BadRequestError`, `InternalError`, `TimeoutError`, `BulkheadRejectedError`. `Error` stays open (not `closed`) so other packages and consumers can derive their own errors.
+- **`Error`** — Abstract base record for typed errors with subtypes: `ValidationError`, `NotFoundError`, `UnauthorizedError`, `ForbiddenError`, `ConflictError`, `ExternalServiceError`, `BadRequestError`, `InternalError`, `TimeoutError`, `BulkheadRejectedError`, `UnrecognizedError`. `Error` stays open (not `closed`) so other packages and consumers can derive their own errors.
 - **`RetryPolicy`** — Configurable retry with backoff strategies (None, Constant, Linear, Exponential). Entry point: `Retry.WithMaxAttempts()`
 - **`CircuitBreakerPolicy`** — Circuit breaker that tracks consecutive failures and transitions between Closed, Open, and HalfOpen states to prevent cascading failures. Entry point: `CircuitBreaker.WithFailureThreshold()`. Uses a shared `CircuitBreakerStateTracker` for mutable state with `Lock`-based thread safety. Exposes current state via `GetSnapshot()`.
 - **`CircuitBreakerSnapshot`** — Point-in-time read-only snapshot of circuit breaker state: `State`, `ConsecutiveFailures`, `LastFailureTime`, `ResetTimeout`.
@@ -87,6 +87,17 @@ All packages are versioned together and released simultaneously via the manual R
 - **`Memoize`** — Function caching with TTL, LRU eviction, and pluggable distributed cache via `ICacheProvider<TKey, TValue>`
 - **`MemoizeResult`** — Function caching for `Result<T, TError>`-returning functions that only caches successful results. Failed results pass through uncached so subsequent calls retry the computation. Entry point: `MemoizeResult.Func()` / `MemoizeResult.FuncAsync()`
 - **`Unit`** — Valueless type representing a successful operation with no return value. Located in the core `DarkPeak.Functional` namespace.
+
+### JSON Serialization (`DarkPeak.Functional.Json`)
+
+`Option`, `Result`, `Either`, `Validation` and the core errors serialize with `System.Text.Json` with no registration, using one wire shape: a `$type` discriminator plus `value`, `error` or `errors` (for example `{"$type":"success","value":1}`, `{"$type":"none"}`). Discriminators are explicit, stable strings that must never change; never derive them from CLR type names.
+
+- **Result, Either, Validation** use built-in polymorphism: `[JsonPolymorphic(TypeClassifier = typeof(CaseTypeClassifier))]` plus open-generic `[JsonDerivedType(typeof(Success<,>), "success")]` on the closed base. Computed `Is*` properties carry `[JsonIgnore]` on the base **and** on each override (STJ does not inherit it). Case values use `[property: JsonRequired, JsonIgnore(Condition = Never)]`; `Failure` and `Invalid` implement `IJsonOnDeserialized` to reject null errors.
+- **Option** needs converters because it is an `IEnumerable<T>`: `[JsonConverter(typeof(OptionJsonConverter<>))]` on `Option<T>`, plus `SomeJsonConverter<>` / `NoneJsonConverter<>` on the cases. Open-generic converter attributes keep it AOT-friendly; converters read nested values via `options.GetTypeInfo(typeof(T))`, never `MakeGenericType`. Because a converter handles Option, source-generated contexts must list `T` explicitly.
+- **`CompactOptionJsonConverter<T>`** / **`CompactOptionJsonConverterFactory`** — opt-in value-or-null form for Option; lossy (`Some(null)` reads back as `None`).
+- **`Error`** — `[JsonPolymorphic(TypeClassifier = typeof(ErrorTypeClassifier))]` with a `[JsonDerivedType]` per core error (discriminator = type name without `Error`, camelCase). Adding a core error type means adding its attribute here. Unknown or missing discriminators read as `UnrecognizedError` (keeps `Message`, `Code`, `Metadata`, other properties in `AdditionalProperties`); writing an unregistered error throws `NotSupportedException`.
+- **`JsonSerializerOptions.AddErrorType<TError>(discriminator)`** — registers non-core errors via a resolver modifier on `Error` and every non-sealed base between `Error` and `TError`. Integration packages expose `AddHttpErrorTypes()`, `AddDapperErrorTypes()` and `AddEntityFrameworkErrorTypes()`; a new integration error type must be added to its package's method.
+- Malformed payloads always throw `JsonException`. Serializing a variable typed as a case record (`Success<,>`) omits `$type`; serialize via the base type.
 
 ### Dapper Extensions (DarkPeak.Functional.Dapper)
 
@@ -103,6 +114,7 @@ All packages are versioned together and released simultaneously via the manual R
   - `ExecuteInTransactionAsync()` — Unit-returning overload for side-effecting operations.
 - **`DatabaseError`** — Sealed record extending `Error` with `SqlState` and `ErrorNumber` properties for provider-agnostic database error info.
 - **`DatabaseExceptionMapper`** — Internal helper mapping `DbException` → `DatabaseError` (preserving `SqlState`/`ErrorCode`), `TimeoutException` → `DatabaseError` with code `"TIMEOUT"`.
+- **`DapperJsonSerializerOptionsExtensions.AddDapperErrorTypes()`** — Registers `DatabaseError` (`database`) for JSON.
 
 ### Entity Framework Core Extensions (DarkPeak.Functional.EntityFramework)
 
@@ -124,6 +136,7 @@ All packages are versioned together and released simultaneously via the manual R
   - `ConcurrencyError` — Wraps `DbUpdateConcurrencyException`, includes `ConflictingEntries` (entity type names)
   - `SaveChangesError` — Wraps `DbUpdateException`, includes `SqlState` and `AffectedEntries`
 - **Exception mapping**: `DbUpdateConcurrencyException` → `ConcurrencyError`, `DbUpdateException` → `SaveChangesError`, `OperationCanceledException` → `EntityFrameworkError` (code `"CANCELLED"`), other → `EntityFrameworkError` (code `"UNKNOWN"`)
+- **`EntityFrameworkJsonSerializerOptionsExtensions.AddEntityFrameworkErrorTypes()`** — Registers `EntityFrameworkError` (`entityFramework`), `ConcurrencyError` (`concurrency`) and `SaveChangesError` (`saveChanges`) for JSON.
 
 ### Mediator Integration (DarkPeak.Functional.Mediator)
 
@@ -161,6 +174,7 @@ Integrates with the [Mediator](https://github.com/martinothamar/Mediator) source
 - **`HttpError`** — Error type for HTTP responses with `StatusCode`, `ReasonPhrase`, `ResponseBody`
 - **`HttpRequestError`** — Error type for transport-level failures (network errors, timeouts)
 - **Status code mapping**: 400→BadRequestError, 401→UnauthorizedError, 403→ForbiddenError, 404→NotFoundError, 409→ConflictError, 422→ValidationError, 5xx→ExternalServiceError, other→HttpError
+- **`HttpJsonSerializerOptionsExtensions.AddHttpErrorTypes()`** — Registers `HttpError` (`http`) and `HttpRequestError` (`httpRequest`) for JSON.
 
 ### ASP.NET Integration (DarkPeak.Functional.AspNet)
 

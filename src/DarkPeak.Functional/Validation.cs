@@ -1,3 +1,7 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using DarkPeak.Functional.Json;
+
 namespace DarkPeak.Functional;
 
 /// <summary>
@@ -5,18 +9,28 @@ namespace DarkPeak.Functional;
 /// or fail with one or more errors. Unlike Result, multiple Validation values
 /// can be combined to accumulate all errors via Apply.
 /// </summary>
+/// <remarks>
+/// Serializes to JSON as <c>{"$type":"valid","value":...}</c> or <c>{"$type":"invalid","errors":[...]}</c>
+/// without any registration. Serialize through <see cref="Validation{T, TError}"/> (or <see cref="object"/>)
+/// rather than the case type, so the <c>$type</c> discriminator is written.
+/// </remarks>
 /// <typeparam name="T">The type of the validated value.</typeparam>
 /// <typeparam name="TError">The type of the error, must inherit from Error.</typeparam>
+[JsonPolymorphic(TypeClassifier = typeof(CaseTypeClassifier))]
+[JsonDerivedType(typeof(Valid<,>), "valid")]
+[JsonDerivedType(typeof(Invalid<,>), "invalid")]
 public closed record Validation<T, TError> where TError : Error
 {
     /// <summary>
     /// Gets a value indicating whether the validation succeeded.
     /// </summary>
+    [JsonIgnore]
     public abstract bool IsValid { get; }
 
     /// <summary>
     /// Gets a value indicating whether the validation failed.
     /// </summary>
+    [JsonIgnore]
     public bool IsInvalid => !IsValid;
 
     /// <summary>
@@ -87,9 +101,12 @@ public closed record Validation<T, TError> where TError : Error
 /// <summary>
 /// Represents a successful validation with a value.
 /// </summary>
-public sealed record Valid<T, TError>(T Value) : Validation<T, TError> where TError : Error
+public sealed record Valid<T, TError>(
+    [property: JsonRequired, JsonIgnore(Condition = JsonIgnoreCondition.Never)] T Value)
+    : Validation<T, TError> where TError : Error
 {
     /// <inheritdoc />
+    [JsonIgnore]
     public override bool IsValid => true;
 
     /// <inheritdoc />
@@ -141,10 +158,18 @@ public sealed record Valid<T, TError>(T Value) : Validation<T, TError> where TEr
 /// <summary>
 /// Represents a failed validation with one or more errors.
 /// </summary>
-public sealed record Invalid<T, TError>(IReadOnlyList<TError> Errors) : Validation<T, TError> where TError : Error
+public sealed record Invalid<T, TError>([property: JsonRequired] IReadOnlyList<TError> Errors)
+    : Validation<T, TError>, IJsonOnDeserialized where TError : Error
 {
     /// <inheritdoc />
+    [JsonIgnore]
     public override bool IsValid => false;
+
+    void IJsonOnDeserialized.OnDeserialized()
+    {
+        if (Errors is null || Errors.Any(error => error is null))
+            throw new JsonException("The JSON object for an invalid validation must specify non-null errors.");
+    }
 
     /// <inheritdoc />
     public override TResult Match<TResult>(Func<T, TResult> valid, Func<IReadOnlyList<TError>, TResult> invalid) =>

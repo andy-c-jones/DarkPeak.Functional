@@ -63,6 +63,8 @@ var message = result switch
 
 For a value that can be one of several unrelated types, declare a C# 15 `union` in your own code. See [`docs/articles/migrating-to-2.0.md`](docs/articles/migrating-to-2.0.md) for replacing `OneOf` and the other 2.0 changes.
 
+All four types and the `Error` hierarchy serialize with `System.Text.Json` without setup, as `{"$type":"success","value":...}` and similar. See [`docs/articles/json-serialization.md`](docs/articles/json-serialization.md).
+
 ## Building
 
 Requires the .NET 11 SDK.

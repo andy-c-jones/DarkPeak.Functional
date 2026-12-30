@@ -1,9 +1,32 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using DarkPeak.Functional.Json;
+
 namespace DarkPeak.Functional;
 
 /// <summary>
 /// Base class for all application errors.
 /// Use this as a discriminated union by inheriting for specific error types.
 /// </summary>
+/// <remarks>
+/// Errors serialize to JSON with a <c>$type</c> discriminator. The error types in this package are registered
+/// automatically; register other error types with
+/// <see cref="JsonSerializerOptionsExtensions.AddErrorType{TError}"/>. When reading, an error whose discriminator
+/// is missing or not registered becomes an <see cref="UnrecognizedError"/>.
+/// </remarks>
+[JsonPolymorphic(TypeClassifier = typeof(ErrorTypeClassifier))]
+[JsonDerivedType(typeof(ValidationError), "validation")]
+[JsonDerivedType(typeof(NotFoundError), "notFound")]
+[JsonDerivedType(typeof(UnauthorizedError), "unauthorized")]
+[JsonDerivedType(typeof(ForbiddenError), "forbidden")]
+[JsonDerivedType(typeof(ConflictError), "conflict")]
+[JsonDerivedType(typeof(ExternalServiceError), "externalService")]
+[JsonDerivedType(typeof(BadRequestError), "badRequest")]
+[JsonDerivedType(typeof(InternalError), "internal")]
+[JsonDerivedType(typeof(TimeoutError), "timeout")]
+[JsonDerivedType(typeof(BulkheadRejectedError), "bulkheadRejected")]
+[JsonDerivedType(typeof(CircuitBreakerOpenError), "circuitBreakerOpen")]
+[JsonDerivedType(typeof(UnrecognizedError), "unrecognized")]
 public abstract record Error
 {
     /// <summary>
@@ -152,4 +175,28 @@ public sealed record BulkheadRejectedError : Error
     /// Gets or sets the maximum queue size.
     /// </summary>
     public int? MaxQueueSize { get; init; }
+}
+
+/// <summary>
+/// Represents an error read from JSON whose <c>$type</c> discriminator is missing or not registered,
+/// for example an error type added by a newer version of the service that wrote the payload.
+/// </summary>
+/// <remarks>
+/// <para>
+/// The message, code and metadata are kept, and every other property of the payload is kept in
+/// <see cref="AdditionalProperties"/>. The original discriminator is not available, because System.Text.Json
+/// consumes it while selecting the type.
+/// </para>
+/// <para>
+/// Register the error type with <see cref="JsonSerializerOptionsExtensions.AddErrorType{TError}"/> to read it as
+/// its own type instead. Written back to JSON, this error uses the <c>unrecognized</c> discriminator.
+/// </para>
+/// </remarks>
+public sealed record UnrecognizedError : Error
+{
+    /// <summary>
+    /// Gets the properties of the JSON payload that are not declared on <see cref="Error"/>.
+    /// </summary>
+    [JsonExtensionData]
+    public Dictionary<string, JsonElement>? AdditionalProperties { get; init; }
 }

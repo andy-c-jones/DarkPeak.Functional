@@ -289,6 +289,8 @@ Library code now switches on the cases directly instead of checking `IsSuccess` 
 | The function passed to `Retry`, `CircuitBreaker` or `MemoizeResult` returns `null` | `NullReferenceException` | `InvalidOperationException`; the call is not retried, the circuit breaker records no outcome and nothing is cached |
 | `Apply` receives a `null` validation and the other side is not `Invalid` | `InvalidOperationException` | `SwitchExpressionException` |
 
+`System.Text.Json` serialization changes, so compare any stored or published JSON before upgrading. In 1.x, `Option<T>` serialized as an array because it is an `IEnumerable<T>`: `Some(42)` became `[42]` and `None` became `[]`. It now writes a tagged object: `{"$type":"some","value":42}` and `{"$type":"none"}`. `Result`, `Either` and `Validation` used to write only their `IsSuccess`-style flags, which silently dropped the value or error, and none of the four could be read back. All four now round-trip, and so do the core `Error` types. To keep a plain value or `null` for an optional field, opt in to `CompactOptionJsonConverter<T>`. See [JSON Serialization](json-serialization.md).
+
 ## Dependencies
 
 - `DarkPeak.Functional.EntityFramework` references `Microsoft.EntityFrameworkCore` 11.x.

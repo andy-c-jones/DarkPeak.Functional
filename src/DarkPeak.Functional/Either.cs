@@ -1,3 +1,6 @@
+using System.Text.Json.Serialization;
+using DarkPeak.Functional.Json;
+
 namespace DarkPeak.Functional;
 
 /// <summary>
@@ -5,18 +8,28 @@ namespace DarkPeak.Functional;
 /// Unlike Result, both cases represent valid states (not success/failure).
 /// Commonly used for branching logic where both paths are equally valid.
 /// </summary>
+/// <remarks>
+/// Serializes to JSON as <c>{"$type":"left","value":...}</c> or <c>{"$type":"right","value":...}</c>
+/// without any registration. Serialize through <see cref="Either{TLeft, TRight}"/> (or <see cref="object"/>)
+/// rather than the case type, so the <c>$type</c> discriminator is written.
+/// </remarks>
 /// <typeparam name="TLeft">The type of the left value.</typeparam>
 /// <typeparam name="TRight">The type of the right value.</typeparam>
+[JsonPolymorphic(TypeClassifier = typeof(CaseTypeClassifier))]
+[JsonDerivedType(typeof(Left<,>), "left")]
+[JsonDerivedType(typeof(Right<,>), "right")]
 public closed record Either<TLeft, TRight>
 {
     /// <summary>
     /// Gets a value indicating whether this either contains a left value.
     /// </summary>
+    [JsonIgnore]
     public abstract bool IsLeft { get; }
 
     /// <summary>
     /// Gets a value indicating whether this either contains a right value.
     /// </summary>
+    [JsonIgnore]
     public bool IsRight => !IsLeft;
 
     /// <summary>
@@ -151,9 +164,12 @@ public closed record Either<TLeft, TRight>
 /// </summary>
 /// <typeparam name="TLeft">The type of the left value.</typeparam>
 /// <typeparam name="TRight">The type parameter for the right.</typeparam>
-public sealed record Left<TLeft, TRight>(TLeft Value) : Either<TLeft, TRight>
+public sealed record Left<TLeft, TRight>(
+    [property: JsonRequired, JsonIgnore(Condition = JsonIgnoreCondition.Never)] TLeft Value)
+    : Either<TLeft, TRight>
 {
     /// <inheritdoc />
+    [JsonIgnore]
     public override bool IsLeft => true;
 
     /// <inheritdoc />
@@ -213,9 +229,12 @@ public sealed record Left<TLeft, TRight>(TLeft Value) : Either<TLeft, TRight>
 /// </summary>
 /// <typeparam name="TLeft">The type parameter for the left.</typeparam>
 /// <typeparam name="TRight">The type of the right value.</typeparam>
-public sealed record Right<TLeft, TRight>(TRight Value) : Either<TLeft, TRight>
+public sealed record Right<TLeft, TRight>(
+    [property: JsonRequired, JsonIgnore(Condition = JsonIgnoreCondition.Never)] TRight Value)
+    : Either<TLeft, TRight>
 {
     /// <inheritdoc />
+    [JsonIgnore]
     public override bool IsLeft => false;
 
     /// <inheritdoc />

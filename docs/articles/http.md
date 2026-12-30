@@ -175,6 +175,17 @@ result.TapError(error =>
 });
 ```
 
+### Serializing HTTP Errors
+
+To send results carrying `HttpError` or `HttpRequestError` through JSON (for example onto a queue or into a cache), register them with the options. They use the `http` and `httpRequest` discriminators:
+
+```csharp
+var options = new JsonSerializerOptions(JsonSerializerDefaults.Web).AddHttpErrorTypes();
+var json = JsonSerializer.Serialize(result, options);
+```
+
+See [JSON Serialization](json-serialization.md) for the wire format.
+
 ## Chaining with Map and Bind
 
 Results compose naturally with the core library's `Map` and `Bind`:

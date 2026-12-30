@@ -194,6 +194,16 @@ if (error is SaveChangesError save)
 
 No provider-specific classification is performed. Consumers who need to distinguish constraint types can inspect `SqlState` in their application code where the database vendor is known.
 
+### Serializing EF Core Errors
+
+To send results carrying these errors through JSON, register them with the options. They use the `entityFramework`, `concurrency` and `saveChanges` discriminators, and also work when the declared error type is `EntityFrameworkError`:
+
+```csharp
+var options = new JsonSerializerOptions(JsonSerializerDefaults.Web).AddEntityFrameworkErrorTypes();
+```
+
+See [JSON Serialization](json-serialization.md) for the wire format.
+
 ## Chaining with Map and Bind
 
 Results compose naturally with the core library:
