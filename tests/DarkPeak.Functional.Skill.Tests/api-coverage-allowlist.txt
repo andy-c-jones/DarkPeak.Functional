@@ -1,0 +1,5 @@
+# Public API names that the agent skill deliberately does not document.
+# One name per line, with a reason after '#'. A name that becomes documented, or that is
+# removed from the public API, must be deleted from this list (the tests fail otherwise).
+CaseTypeClassifier   # Applied through [JsonPolymorphic] on the library's own types; consumers never reference it.
+ErrorTypeClassifier  # Applied through [JsonPolymorphic] on Error; consumers register errors with AddErrorType.
