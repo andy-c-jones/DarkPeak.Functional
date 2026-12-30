@@ -205,6 +205,8 @@ var retry = Retry
 
 The `Memoize` and `MemoizeResult` overloads without a `configure` callback, and `Memoize.Func` with no arguments, have no options to attach logging to. Everything else the package logs is listed above.
 
+Mediator requests are logged by the Mediator package's own behavior, not by this package: `AddDarkPeakMediatorTelemetry()` in `DarkPeak.Functional.Mediator` logs to the `ILoggerFactory` in your container under the category `DarkPeak.Functional.Mediator`, with event IDs from 101 so they never collide with the IDs above. This package does not depend on Mediator, and the Mediator package does not depend on this one. See [Mediator](mediator.md#telemetry-and-logging).
+
 ## API Reference
 
 | Type | Methods |

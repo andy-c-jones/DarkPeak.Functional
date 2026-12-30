@@ -1,8 +1,8 @@
 # OpenTelemetry & Telemetry
 
-DarkPeak.Functional emits metrics and traces for its resilience policies, pipelines and memoized function caches, and records failed results on the current trace. The instrumentation is OpenTelemetry-compatible but has **no dependency on the OpenTelemetry SDK**: it uses the `System.Diagnostics.Metrics` and `System.Diagnostics` APIs that ship with .NET, and your application decides whether anything listens.
+DarkPeak.Functional emits metrics and traces for its resilience policies, pipelines, memoized function caches and, with `DarkPeak.Functional.Mediator`, Mediator requests, and records failed results on the current trace. The instrumentation is OpenTelemetry-compatible but has **no dependency on the OpenTelemetry SDK**: it uses the `System.Diagnostics.Metrics` and `System.Diagnostics` APIs that ship with .NET, and your application decides whether anything listens.
 
-The instrumentation lives in core `DarkPeak.Functional`, so nothing extra is needed to produce it. The optional [`DarkPeak.Functional.OpenTelemetry`](#with-the-opentelemetry-package) package is a thin set of OpenTelemetry builder extensions that subscribes to it for you. Without the package, you call `AddMeter` and `AddSource` with the names yourself.
+The instrumentation lives in core `DarkPeak.Functional` (the Mediator behavior lives in `DarkPeak.Functional.Mediator` and uses the same names), so nothing extra is needed to produce it. The optional [`DarkPeak.Functional.OpenTelemetry`](#with-the-opentelemetry-package) package is a thin set of OpenTelemetry builder extensions that subscribes to it for you. Without the package, you call `AddMeter` and `AddSource` with the names yourself.
 
 | Signal | How it reaches OpenTelemetry |
 |--------|------------------------------|
@@ -97,6 +97,7 @@ Meter `DarkPeak.Functional`.
 | `darkpeak.functional.pipeline.step.duration` | Histogram | `s` | Duration of pipeline steps | `darkpeak.functional.pipeline.step.name`, `darkpeak.functional.pipeline.name` (named pipelines only), `error.type` (failed steps only) |
 | `darkpeak.functional.cache.requests` | Counter | `{request}` | Lookups in a memoized function, split into hits and misses | `darkpeak.functional.cache.result` (`hit`, `miss`), `darkpeak.functional.cache.layer` (`memory`, `provider`; hits only), `darkpeak.functional.cache.name` (named caches only) |
 | `darkpeak.functional.cache.evictions` | Counter | `{eviction}` | Entries dropped from an in-memory cache | `darkpeak.functional.cache.eviction.reason` (`size`, `expired`), `darkpeak.functional.cache.name` (named caches only) |
+| `darkpeak.functional.mediator.request.duration` | Histogram | `s` | Duration of [Mediator](mediator.md#telemetry-and-logging) requests that return a `Result` | `darkpeak.functional.mediator.message.type`, `error.type` (failed requests only) |
 
 Every tag is low cardinality: `error.type` is the name of an `Error` subtype, the circuit state is one of three fixed values, and the pipeline and step names are the fixed names you give them in code. Do not build those names from request data. The instruments carry no per-request or per-user values.
 
@@ -132,6 +133,7 @@ Activity source `DarkPeak.Functional`. Each execution through a policy or a pipe
 | `bulkhead` | `BulkheadPolicy` | none |
 | `pipeline` | A built [`Pipeline`](pipeline.md) | `darkpeak.functional.pipeline.name` (named pipelines only) |
 | `pipeline.step` | One step of a pipeline | `darkpeak.functional.pipeline.step.name`, `darkpeak.functional.pipeline.step.index`, `darkpeak.functional.pipeline.name` (named pipelines only) |
+| `mediator.request` | A Mediator request that returns a `Result`, from `ResultTelemetryBehavior` | `darkpeak.functional.mediator.message.type` |
 
 When a policy, a pipeline or a pipeline step returns a failed result, the span status is set to `Error` and the `error.type` attribute is set to the `Error` subtype name, for example `ExternalServiceError`, `CircuitBreakerOpenError`, `BulkheadRejectedError` or `TimeoutError`. A successful result leaves the status unset, which is what the OpenTelemetry conventions ask of instrumentation libraries.
 
@@ -158,8 +160,10 @@ pipeline                     darkpeak.functional.pipeline.name = checkout
 
 When a step fails, the later steps do not run and have no span.
 
+A [Mediator](mediator.md#telemetry-and-logging) request that returns a `Result<T, Error>` gets a `mediator.request` span when you register `AddDarkPeakMediatorTelemetry()`, and everything the handler does is a child of it. A failed result marks the span the same way as above. Unlike the policies and pipelines, this behavior does record exceptions: one that reaches it sets the status to `Error` and `error.type` to the exception type name, and is rethrown unchanged. Whether it reaches it depends on where `ResultExceptionHandler` is registered; see [what it sees](mediator.md#what-it-sees-depends-on-where-the-exception-handler-sits).
+
 > [!NOTE]
-> A policy or pipeline span records the outcome of the `Result` that passes through it. An exception thrown by your delegate or step (including cancellation) propagates unchanged and is not recorded; the surrounding span, such as the ASP.NET Core request, is the place that records it.
+> A policy or pipeline span records the outcome of the `Result` that passes through it. An exception thrown by your delegate or step (including cancellation) propagates unchanged and is not recorded; the surrounding span, such as the ASP.NET Core request, is the place that records it. The Mediator behavior is the exception to this.
 
 ## Recording Failed Results
 
@@ -201,8 +205,9 @@ Telemetry is opt-in at runtime. When no meter listener or activity listener subs
 - Each counter is checked with `Instrument.Enabled` before any tag value is computed, so no tag or `KeyValuePair` work happens.
 - Circuit state names are constant strings, so nothing is boxed or formatted.
 - A pipeline run checks once whether anything observes it. If nothing does, it runs the plain step composition, so no per-step work happens at all.
+- The Mediator behavior checks once per message. With no listener, no enabled histogram and no logger enabled at Warning, it hands the message straight to the next step. A logger that is enabled at Warning keeps it on the measured path, because failures have to be logged, but nothing is allocated for a successful request while no span or histogram is listening.
 
-In a console benchmark with no listeners, `RetryPolicy.Execute` and `CircuitBreakerPolicy.Execute` allocated 0 bytes per call. A three-step synchronous pipeline allocated the same 96 bytes per call and took the same time, about 29 ns per call, as it did before pipelines were instrumented. The memoized hit paths allocated the same bytes per call as before caches were instrumented (0 bytes for the simple `Memoize.Func` hit, 48 bytes for a hit with `WithMaxSize`) and took the same time to within measurement noise, about 5 ns and 23 ns per call.
+In a console benchmark with no listeners, `RetryPolicy.Execute` and `CircuitBreakerPolicy.Execute` allocated 0 bytes per call. A three-step synchronous pipeline allocated the same 96 bytes per call and took the same time, about 29 ns per call, as it did before pipelines were instrumented. The memoized hit paths allocated the same bytes per call as before caches were instrumented (0 bytes for the simple `Memoize.Func` hit, 48 bytes for a hit with `WithMaxSize`) and took the same time to within measurement noise, about 5 ns and 23 ns per call. Calling a Mediator behavior's `Handle` with no listeners allocated 0 bytes per call and took about 5.0 ns against 3.8 ns for calling the handler delegate directly; with a logger factory whose minimum level is Warning it also allocated 0 bytes and took about 10 ns.
 
 ## Testing
 

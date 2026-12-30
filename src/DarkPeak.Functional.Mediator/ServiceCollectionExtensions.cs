@@ -28,4 +28,23 @@ public static class ServiceCollectionExtensions
         services.AddSingleton(typeof(IPipelineBehavior<,>), typeof(ResultValidationBehavior<,>));
         return services;
     }
+
+    /// <summary>
+    /// Registers <see cref="ResultTelemetryBehavior{TMessage, TResponse}"/>, which adds a span, a duration histogram
+    /// and logging to every message that returns a <c>Result&lt;T, Error&gt;</c>.
+    /// </summary>
+    /// <param name="services">The service collection.</param>
+    /// <returns>The service collection for chaining.</returns>
+    /// <remarks>
+    /// Behaviors run in registration order, outermost first. Call this before <see cref="AddDarkPeakMediatorBehaviors"/>
+    /// so the span also covers validation and exception handling; see <see cref="ResultTelemetryBehavior{TMessage, TResponse}"/>
+    /// for what it records in each placement. Like the other behaviors it is an open generic that the container closes
+    /// for every message returning a <c>Result&lt;T, Error&gt;</c> and skips for all other messages. It uses an
+    /// <see cref="Microsoft.Extensions.Logging.ILoggerFactory"/> when one is registered and works without one.
+    /// </remarks>
+    public static IServiceCollection AddDarkPeakMediatorTelemetry(this IServiceCollection services)
+    {
+        services.AddSingleton(typeof(IPipelineBehavior<,>), typeof(ResultTelemetryBehavior<,>));
+        return services;
+    }
 }

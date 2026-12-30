@@ -155,6 +155,47 @@ var app = builder.Build();
 
 Both are open generic registrations over the message and its response type, constrained to `Result<T, Error>` through the core `IFailable<TSelf, TError>` interface. The container closes them for every message that returns a `Result<T, Error>` (the validation behavior also needs the message to implement `IValidate`) and skips every other message. Messages that return something else, or a `Result<T, TError>` with an error type other than `Error`, can live in the same application and are left alone. No per-message registration and no assembly scanning is needed.
 
+## Telemetry and Logging
+
+`ResultTelemetryBehavior` traces, measures and logs every message that returns a `Result<T, Error>`. Behaviors run in the order they are registered, outermost first, so register the telemetry **before** `AddDarkPeakMediatorBehaviors()` and it wraps the exception handler and the validation behavior:
+
+```csharp
+builder.Services.AddMediator();
+builder.Services.AddDarkPeakMediatorTelemetry();      // outermost: sees what the others do
+builder.Services.AddDarkPeakMediatorBehaviors();      // exception handler, then validation
+```
+
+It uses the same meter and activity source name as the rest of the library, so `WithDarkPeakFunctional()` from [`DarkPeak.Functional.OpenTelemetry`](telemetry.md#with-the-opentelemetry-package) (or `AddMeter` and `AddSource` by name) covers it. Logs go to the `ILoggerFactory` registered in the container, if there is one; the behavior works without one, and the Mediator package does not depend on `DarkPeak.Functional.Logging`.
+
+| Signal | Name | Notes |
+|--------|------|-------|
+| Span | `mediator.request` | Attribute `darkpeak.functional.mediator.message.type` (the message type name). A failed result sets the status to `Error` and `error.type` to the `Error` subtype name. |
+| Histogram | `darkpeak.functional.mediator.request.duration` | Unit `s`. Tags `darkpeak.functional.mediator.message.type` and, for failures, `error.type`. |
+| Logs | Category `DarkPeak.Functional.Mediator` | 101 `RequestStarted` (Debug), 102 `RequestSucceeded` (Debug), 103 `RequestFailed` (Warning, with `ErrorType` and `ErrorMessage`), 104 `RequestThrew` (Error, with the exception), 105 `RequestCancelled` (Debug) |
+
+The message type tag is the type's simple name and the tags are otherwise fixed, so cardinality stays low. Error messages are never put on the span, only in the log.
+
+### What it sees depends on where the exception handler sits
+
+`ResultExceptionHandler` turns an exception into a `Failure` carrying an `InternalError`, and it does not log. So what the telemetry behavior records for a throwing handler depends on whether the exception handler is inside or outside it:
+
+| Registration | Invalid message | Handler throws |
+|--------------|-----------------|----------------|
+| Telemetry first, then `AddDarkPeakMediatorBehaviors()` (exception handler inside) | A failed result. The span has status `Error` and `error.type` = `ValidationError`; the log is a Warning. | A failed result holding an `InternalError`. The span has `error.type` = `InternalError`; the log is a Warning that carries the exception message but no exception and no stack trace, because the handler swallowed it. |
+| No exception handler inside the telemetry behavior (not registered, or registered outside it) | The same failed result. | The exception reaches the behavior. The span has status `Error` and `error.type` = the exception type name; the log is an Error with the exception attached; the exception is rethrown unchanged (an outer exception handler then converts it for the caller). |
+
+So the exception is not invisible with the default registration: it shows up as an `InternalError` failure with the exception type and message in the `InternalError`. What is lost is the stack trace. To keep the stack trace in the logs and still return a `Result`, put the exception handler outside the telemetry behavior and register the three behaviors yourself:
+
+```csharp
+builder.Services.AddSingleton(typeof(IPipelineBehavior<,>), typeof(ResultExceptionHandler<,>));
+builder.Services.AddDarkPeakMediatorTelemetry();
+builder.Services.AddSingleton(typeof(IPipelineBehavior<,>), typeof(ResultValidationBehavior<,>));
+```
+
+A request that is cancelled (an `OperationCanceledException` while the cancellation token is cancelled) is not an error: the span status stays unset, `error.type` is `OperationCanceledException`, it is logged at Debug, and the exception is rethrown. An `OperationCanceledException` thrown while the token was not cancelled is recorded as an error like any other exception.
+
+When nothing listens to the span or the histogram and no logger is enabled at the Warning level, the behavior passes the message straight to the next step. A logger that is enabled at Warning keeps it on the measured path so failures can be logged, which still allocates nothing on a successful request without listeners. See [Telemetry](telemetry.md#cost-when-nothing-is-listening) for the measurements.
+
 ## Sending Messages
 
 `SenderExtensions` provides typed `SendResult` overloads on `ISender`:
@@ -323,6 +364,8 @@ If the handler throws, `ResultExceptionHandler` converts it to an `InternalError
 | `IValidate` | Interface | Self-validating message contract with `IsValid(out ValidationError?)` |
 | `ResultValidationBehavior<TMessage, TResponse>` | Pipeline Behavior | Auto-validates messages implementing `IValidate` before handler execution; `TResponse` is a `Result<T, Error>` |
 | `ResultExceptionHandler<TMessage, TResponse>` | Exception Handler | Converts unhandled exceptions to `Failure` with `InternalError`; `TResponse` is a `Result<T, Error>` |
+| `ResultTelemetryBehavior<TMessage, TResponse>` | Pipeline Behavior | Adds a `mediator.request` span, a duration histogram and logging to messages that return a `Result<T, Error>` |
 | `ServiceCollectionExtensions.AddDarkPeakMediatorBehaviors()` | Extension Method | Registers both pipeline behaviors in correct order |
+| `ServiceCollectionExtensions.AddDarkPeakMediatorTelemetry()` | Extension Method | Registers the telemetry behavior; call it before `AddDarkPeakMediatorBehaviors()` so it is outermost |
 | `IFailable<TSelf, TError>` (core, namespace `DarkPeak.Functional`) | Interface | Implemented by `Result<T, TError>`; lets the behaviors above be open generic and apply only to results |
 | `SenderExtensions.SendResult()` | Extension Method | Typed overloads on `ISender` for sending `IResultCommand`, `IResultQuery`, and `IResultRequest` |

@@ -29,7 +29,7 @@ Each type is a C# 15 `closed record`, so a switch expression over its cases is e
 - **[DarkPeak.Functional.HealthChecks](articles/health-checks.md)** — Exposes circuit breaker and cache provider status via ASP.NET Core `IHealthCheck` implementations
 - **[DarkPeak.Functional.Logging](articles/logging.md)** — `ILogger` integration: log failed `Result`s, empty `Option`s and invalid `Validation`s, plus retry attempts, circuit breaker transitions, bulkhead rejections, pipeline steps and cache hits, misses and evictions
 - **[OpenTelemetry](articles/telemetry.md)** — Metrics and traces for the resilience policies, pipelines and caches, and `RecordFailure` for failed results, built into the core package with no OpenTelemetry package reference. The optional `DarkPeak.Functional.OpenTelemetry` package subscribes the OpenTelemetry builders with one call (`WithDarkPeakFunctional()`)
-- **[DarkPeak.Functional.Mediator](articles/mediator.md)** — Integrates `Result<T, Error>` with [Mediator](https://github.com/martinothamar/Mediator) for source-generated CQRS pipelines
+- **[DarkPeak.Functional.Mediator](articles/mediator.md)** — Integrates `Result<T, Error>` with [Mediator](https://github.com/martinothamar/Mediator) for source-generated CQRS pipelines, with validation, exception handling and telemetry behaviors
 
 ## Quick Start
 
