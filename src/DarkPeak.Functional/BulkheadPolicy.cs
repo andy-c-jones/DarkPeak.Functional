@@ -26,7 +26,7 @@ namespace DarkPeak.Functional;
 ///     .OnRejected(() => logger.LogWarning("Request rejected - bulkhead full"));
 ///
 /// var result = await bulkhead.ExecuteAsync(
-///     async ct => await httpClient.GetResultAsync&lt;Data&gt;("/api/data", ct));
+///     async ct => await httpClient.GetResultAsync&lt;Data&gt;("/api/data", cancellationToken: ct));
 /// </code>
 /// </example>
 public sealed record BulkheadPolicy : IAttemptPolicy<Error>
@@ -87,16 +87,25 @@ public sealed record BulkheadPolicy : IAttemptPolicy<Error>
     /// or a <see cref="BulkheadRejectedError"/> if the bulkhead is full.
     /// </summary>
     /// <remarks>
+    /// <para>
     /// The operation must return <c>Result&lt;T, Error&gt;</c>, because the policy adds its own error.
     /// Widen a narrower error with <c>MapError&lt;Error&gt;(error =&gt; error)</c>.
+    /// </para>
+    /// <para>
+    /// Caller cancellation is not a rejection. A token that is already cancelled, or that is cancelled while
+    /// the call waits in the queue, throws <see cref="OperationCanceledException"/> without running the
+    /// operation, invoking the rejection callbacks or recording a rejection.
+    /// </para>
     /// </remarks>
     /// <param name="func">The async function to execute.</param>
     /// <param name="cancellationToken">Optional cancellation token to cancel the operation externally.</param>
+    /// <exception cref="OperationCanceledException">The caller's token was cancelled before a slot was acquired.</exception>
     public async Task<Result<T, Error>> ExecuteAsync<T>(
         Func<CancellationToken, Task<Result<T, Error>>> func,
         CancellationToken cancellationToken = default)
     {
         using var activity = PolicyTelemetry.StartBulkhead();
+        cancellationToken.ThrowIfCancellationRequested();
 
         // Try to acquire a slot
         if (!await StateTracker.TryAcquireAsync(MaxConcurrency, MaxQueueSize, cancellationToken))
@@ -194,7 +203,7 @@ internal sealed class BulkheadStateTracker
         }
         catch (OperationCanceledException)
         {
-            // Remove from queue if still there
+            // Remove from queue if still there; the caller's cancellation propagates, it is not a rejection.
             lock (_lock)
             {
                 if (_queue.Contains(tcs))
@@ -210,7 +219,7 @@ internal sealed class BulkheadStateTracker
                         _queue.Enqueue(tempQueue.Dequeue());
                 }
             }
-            return false;
+            throw;
         }
     }
 

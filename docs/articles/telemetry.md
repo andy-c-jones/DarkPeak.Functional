@@ -92,7 +92,7 @@ Meter `DarkPeak.Functional`.
 |------------|------|------|-------------|------|
 | `darkpeak.functional.retry.attempts` | Counter | `{attempt}` | Retries started after a failed attempt | `error.type` |
 | `darkpeak.functional.circuit_breaker.state_transitions` | Counter | `{transition}` | Circuit breaker state changes | `darkpeak.functional.circuit_breaker.state.from`, `darkpeak.functional.circuit_breaker.state.to` (`closed`, `open`, `half_open`) |
-| `darkpeak.functional.bulkhead.rejections` | Counter | `{rejection}` | Requests rejected because the bulkhead was full | none |
+| `darkpeak.functional.bulkhead.rejections` | Counter | `{rejection}` | Requests rejected because the bulkhead was full (a call its caller cancels is not counted) | none |
 | `darkpeak.functional.rate_limit.acquisitions` | Counter | `{attempt}` | Every attempt to acquire a permit | `darkpeak.functional.rate_limit.strategy`, `darkpeak.functional.rate_limit.outcome` |
 | `darkpeak.functional.rate_limit.queue.duration` | Histogram | `s` | Pending waits only, excluding operation time | `darkpeak.functional.rate_limit.strategy`, `darkpeak.functional.rate_limit.outcome` |
 | `darkpeak.functional.timeout.expirations` | Counter | `{timeout}` | Operations that exceeded their timeout | none |

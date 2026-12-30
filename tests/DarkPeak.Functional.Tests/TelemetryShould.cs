@@ -263,6 +263,36 @@ public class TelemetryShould
             .IsEqualTo("BulkheadRejectedError");
     }
 
+    [Test]
+    public async Task Not_count_a_bulkhead_call_cancelled_while_queued_as_a_rejection()
+    {
+        using var capture = new TelemetryCapture();
+        var bulkhead = Bulkhead.WithMaxConcurrency(1).WithMaxQueueSize(1);
+
+        var started = new TaskCompletionSource();
+        var release = new TaskCompletionSource();
+        var first = bulkhead.ExecuteAsync<int>(async _ =>
+        {
+            started.SetResult();
+            await release.Task;
+            return 1;
+        });
+        await started.Task;
+
+        using var cts = new CancellationTokenSource();
+        var queued = bulkhead.ExecuteAsync<int>(_ => Task.FromResult(2), cts.Token);
+        await cts.CancelAsync();
+
+        await Assert.That(async () => await queued).Throws<OperationCanceledException>();
+        release.SetResult();
+        await first;
+
+        await Assert.That(capture.For("darkpeak.functional.bulkhead.rejections")).IsEmpty();
+        var spans = capture.Activities.Where(activity => activity.OperationName == "bulkhead").ToList();
+        await Assert.That(spans).Count().IsEqualTo(2);
+        await Assert.That(spans.Any(span => span.Status == ActivityStatusCode.Error)).IsFalse();
+    }
+
     #endregion
 
     #region Timeout

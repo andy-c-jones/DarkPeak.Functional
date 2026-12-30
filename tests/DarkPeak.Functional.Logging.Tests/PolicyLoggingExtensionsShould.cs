@@ -191,6 +191,35 @@ public class PolicyLoggingExtensionsShould
             "Bulkhead rejected a request (max concurrency 1, max queue size 0)");
     }
 
+    [Test]
+    public async Task Not_log_a_bulkhead_call_cancelled_while_queued()
+    {
+        var logger = new TestLogger();
+        var bulkhead = Bulkhead.WithMaxConcurrency(1)
+            .WithMaxQueueSize(1)
+            .WithLogging(logger);
+
+        var started = new TaskCompletionSource();
+        var release = new TaskCompletionSource();
+        var first = bulkhead.ExecuteAsync<int>(async _ =>
+        {
+            started.SetResult();
+            await release.Task;
+            return 1;
+        });
+        await started.Task;
+
+        using var cts = new CancellationTokenSource();
+        var queued = bulkhead.ExecuteAsync<int>(_ => Task.FromResult(2), cts.Token);
+        await cts.CancelAsync();
+
+        await Assert.That(async () => await queued).Throws<OperationCanceledException>();
+        release.SetResult();
+        await first;
+
+        await Assert.That(logger.Entries).IsEmpty();
+    }
+
     #endregion
 
     #region Resilience policy builder

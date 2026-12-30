@@ -348,6 +348,64 @@ public class BulkheadPolicyShould
         }).Throws<OperationCanceledException>();
     }
 
+    [Test]
+    public async Task Throw_when_the_caller_cancels_while_queued_without_rejecting()
+    {
+        var rejections = 0;
+        var bulkhead = Bulkhead.WithMaxConcurrency(1)
+            .WithMaxQueueSize(1)
+            .OnRejected(() => rejections++);
+
+        var started = new TaskCompletionSource();
+        var release = new TaskCompletionSource();
+        var first = bulkhead.ExecuteAsync<int>(async _ =>
+        {
+            started.SetResult();
+            await release.Task;
+            return 1;
+        });
+        await started.Task;
+
+        using var cts = new CancellationTokenSource();
+        var queuedRan = false;
+        var queued = bulkhead.ExecuteAsync<int>(_ =>
+        {
+            queuedRan = true;
+            return Task.FromResult(2);
+        }, cts.Token);
+
+        await cts.CancelAsync();
+
+        await Assert.That(async () => await queued).Throws<OperationCanceledException>();
+        await Assert.That(queuedRan).IsFalse();
+        await Assert.That(rejections).IsEqualTo(0);
+
+        release.SetResult();
+        await first;
+
+        var next = await bulkhead.ExecuteAsync<int>(_ => Task.FromResult(3));
+        await Assert.That(next.GetValueOrThrow()).IsEqualTo(3);
+    }
+
+    [Test]
+    public async Task Throw_without_running_or_rejecting_when_the_token_is_already_cancelled()
+    {
+        var rejections = 0;
+        var ran = false;
+        var bulkhead = Bulkhead.WithMaxConcurrency(1)
+            .WithMaxQueueSize(0)
+            .OnRejected(() => rejections++);
+
+        await Assert.That(async () => await bulkhead.ExecuteAsync<int>(_ =>
+        {
+            ran = true;
+            return Task.FromResult(1);
+        }, new CancellationToken(canceled: true))).Throws<OperationCanceledException>();
+
+        await Assert.That(ran).IsFalse();
+        await Assert.That(rejections).IsEqualTo(0);
+    }
+
     #endregion
 
     #region Real-World Scenario

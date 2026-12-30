@@ -95,9 +95,9 @@ var result = await bulkhead.ExecuteAsync(
         return Result.Success<Data, Error>(data);
     },
     cts.Token);
-
-// If cancelled while queued, returns false without executing
 ```
+
+Caller cancellation is not a rejection. If the token is already cancelled, or is cancelled while the call waits in the queue, `ExecuteAsync` throws `OperationCanceledException` without running the operation. The queued call gives up its place, and no `OnRejected` callback, rejection log or `darkpeak.functional.bulkhead.rejections` measurement is produced. `BulkheadRejectedError` means only that the concurrency limit and the queue were full.
 
 ## Plain Value Overload
 

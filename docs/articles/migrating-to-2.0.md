@@ -341,6 +341,26 @@ var text = await timeout.ExecuteAsync(ct => File.ReadAllTextAsync("data.json", c
 
 The alternative, an overload taking a `Func<Error, TError>` to map the policy's own error into your error type, was rejected: it would double every `ExecuteAsync` overload and make you squeeze `TimeoutError` or `CircuitBreakerOpenError` (with its `RetryAfter`) into a domain error that cannot hold them. Widening keeps every error intact and matches `RateLimitPolicy`.
 
+### Cancelling a queued bulkhead call throws instead of rejecting
+
+In 1.x, cancelling the token of a call waiting in a bulkhead queue returned a `BulkheadRejectedError` failure, and it counted as a rejection: `OnRejected` ran, `WithLogging` logged `BulkheadRejected` and the `darkpeak.functional.bulkhead.rejections` counter went up, even though the queue was not full. A dashboard or alert on rejections therefore also counted clients that went away. In 2.0 caller cancellation propagates as `OperationCanceledException`, as it does from `TimeoutPolicy`, `RetryPolicy`, `RateLimitPolicy` and the Mediator exception handler, with no rejection callback, log or measurement. A token that is already cancelled when `ExecuteAsync` is called also throws, without running the operation, even if a slot is free.
+
+Before:
+
+```csharp
+var result = await bulkhead.ExecuteAsync(ct => LoadAsync(ct), cancelledWhileQueued);
+// 1.x: Failure(BulkheadRejectedError), OnRejected ran
+```
+
+After:
+
+```csharp
+var result = await bulkhead.ExecuteAsync(ct => LoadAsync(ct), cancelledWhileQueued);
+// 2.0: throws OperationCanceledException, OnRejected does not run
+```
+
+If you matched on `BulkheadRejectedError` to detect a client that went away, catch `OperationCanceledException` instead.
+
 ## Behavior Notes
 
 Library code now switches on the cases directly instead of checking `IsSuccess` and calling `Match` with an impossible branch. Valid inputs behave exactly as before. Inputs that break the non-null contracts fail with a clearer exception:
