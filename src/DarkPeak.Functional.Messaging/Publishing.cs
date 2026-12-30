@@ -20,6 +20,27 @@ internal sealed class PublisherRoutes(IReadOnlyDictionary<Type, string> routes)
                 });
 }
 
+/// <summary>Sends through a transport and turns an exception that escapes it into a failure Result; cancellation still propagates.</summary>
+internal static class TransportCalls
+{
+    internal static async Task<Result<Unit, Error>> SendAsync(IMessageTransport transport, OutboundMessage outbound, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await transport.SendAsync(outbound, cancellationToken);
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            return Result.Failure<Unit, Error>(new PublishError
+            {
+                Message = $"The transport threw {exception.GetType().Name}.",
+                Code = "TRANSPORT_EXCEPTION",
+                Destination = outbound.Destination,
+            });
+        }
+    }
+}
+
 internal sealed class MessagePublisher(
     IMessageTransport transport, IMessageSerializer serializer, PublisherRoutes routes, MessageTypeMap types, MessagingLoggers loggers)
     : IMessagePublisher
@@ -48,7 +69,7 @@ internal sealed class MessagePublisher(
                 DeliverAfter = options?.DeliverAfter,
                 OrderingKey = options?.OrderingKey,
             }))
-            .BindAsync(outbound => SendAsync(outbound, cancellationToken))
+            .BindAsync(outbound => TransportCalls.SendAsync(transport, outbound, cancellationToken))
             .RecordFailure(activity);
 
         var error = result is Failure<Unit, Error>(var failure) ? failure : null;
@@ -59,24 +80,6 @@ internal sealed class MessagePublisher(
             MessagingLogMessages.PublishFailed(_logger, messageId, target, error.GetType().Name, error.Message);
 
         return result;
-    }
-
-    // A transport reports broker failures as a Result; an exception that still escapes is turned into one here.
-    private async Task<Result<Unit, Error>> SendAsync(OutboundMessage outbound, CancellationToken cancellationToken)
-    {
-        try
-        {
-            return await transport.SendAsync(outbound, cancellationToken);
-        }
-        catch (Exception exception) when (exception is not OperationCanceledException)
-        {
-            return Result.Failure<Unit, Error>(new PublishError
-            {
-                Message = $"The transport threw {exception.GetType().Name}.",
-                Code = "TRANSPORT_EXCEPTION",
-                Destination = outbound.Destination,
-            });
-        }
     }
 }
 
@@ -125,7 +128,8 @@ internal sealed class MessageRequester(
         _pending[correlationId] = waiting;
         try
         {
-            var sent = await transport.SendAsync(
+            var sent = await TransportCalls.SendAsync(
+                transport,
                 new OutboundMessage
                 {
                     Destination = target,
@@ -171,7 +175,7 @@ internal sealed class MessageRequester(
             if (_channel is not null)
                 return Result.Success<IReplyChannel, Error>(_channel);
 
-            var opened = await replies.OpenReplyChannelAsync(OnReply, cancellationToken);
+            var opened = await OpenAsync(cancellationToken);
             if (opened is Success<IReplyChannel, Error>(var channel))
                 _channel = channel;
 
@@ -180,6 +184,22 @@ internal sealed class MessageRequester(
         finally
         {
             _opening.Release();
+        }
+    }
+
+    private async Task<Result<IReplyChannel, Error>> OpenAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await replies.OpenReplyChannelAsync(OnReply, cancellationToken);
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            return Result.Failure<IReplyChannel, Error>(new PublishError
+            {
+                Message = $"The transport threw {exception.GetType().Name} while opening the reply channel.",
+                Code = "TRANSPORT_EXCEPTION",
+            });
         }
     }
 

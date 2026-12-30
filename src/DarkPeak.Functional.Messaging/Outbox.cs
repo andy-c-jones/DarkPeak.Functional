@@ -211,47 +211,66 @@ internal sealed class DeadLetterReplayer(IDeadLetterTransport deadLetters, IMess
             return Result.Failure<ReplayReport, Error>(((Failure<IReadOnlyList<IDeadLetterLease>, Error>)received).Error);
 
         int replayed = 0, skipped = 0, failed = 0, duplicated = 0;
-        for (var index = 0; index < leases.Count; index++)
+        var next = 0;
+        try
         {
-            var lease = leases[index];
-            if (cancellationToken.IsCancellationRequested)
+            for (; next < leases.Count; next++)
             {
-                // Put back what was not looked at: a lease that is never settled would hide the dead letter until the broker's lock runs out.
-                await lease.ReleaseAsync(CancellationToken.None);
-                continue;
-            }
-
-            if (!matches(lease.Message))
-            {
-                await lease.ReleaseAsync(cancellationToken);
-                skipped++;
-                continue;
-            }
-
-            switch (await ReplayOneAsync(lease, options, cancellationToken))
-            {
-                case Replay.Failed:
-                    failed++;
-                    break;
-                case Replay.Duplicated:
-                    duplicated++;
-                    break;
-                default:
-                    replayed++;
-                    break;
-            }
-
-            if (options.Throttle > TimeSpan.Zero && index < leases.Count - 1)
-            {
-                try
+                var lease = leases[next];
+                if (cancellationToken.IsCancellationRequested)
                 {
-                    await Task.Delay(options.Throttle, cancellationToken);
+                    // Put back what was not looked at: a lease that is never settled would hide the dead letter until the broker's lock runs out.
+                    await TryReleaseAsync(lease);
+                    continue;
                 }
-                catch (OperationCanceledException)
+
+                if (!matches(lease.Message))
                 {
-                    // The next iteration puts the remaining dead letters back.
+                    await TryReleaseAsync(lease);
+                    skipped++;
+                    continue;
+                }
+
+                switch (await ReplayOneAsync(lease, options, cancellationToken))
+                {
+                    case Replay.Failed:
+                        failed++;
+                        break;
+                    case Replay.Duplicated:
+                        duplicated++;
+                        break;
+                    default:
+                        replayed++;
+                        break;
+                }
+
+                if (options.Throttle > TimeSpan.Zero && next < leases.Count - 1)
+                {
+                    try
+                    {
+                        await Task.Delay(options.Throttle, cancellationToken);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        // The next iteration puts the remaining dead letters back.
+                    }
                 }
             }
+        }
+        catch (Exception exception)
+        {
+            // A throwing filter or a cancelled send must not strand the leases that were not settled yet.
+            for (var rest = next; rest < leases.Count; rest++)
+                await TryReleaseAsync(leases[rest]);
+
+            if (exception is OperationCanceledException)
+                throw;
+
+            return Result.Failure<ReplayReport, Error>(new InternalError
+            {
+                Message = $"Replaying {queue} stopped after {exception.GetType().Name}; the dead letters that were not replayed stay in place.",
+                ExceptionType = exception.GetType().Name,
+            });
         }
 
         return Result.Success<ReplayReport, Error>(new ReplayReport(leases.Count, replayed, skipped, failed, duplicated));
@@ -274,7 +293,8 @@ internal sealed class DeadLetterReplayer(IDeadLetterTransport deadLetters, IMess
         headers[MessagingHeaders.ReplayCount] = (count + 1).ToString();
 
         // Publish first, remove second: a crash in between duplicates the message (same MessageId), it never loses it.
-        var sent = await transport.SendAsync(
+        var sent = await TransportCalls.SendAsync(
+            transport,
             new OutboundMessage
             {
                 Destination = options.Destination ?? lease.Message.OriginalQueue,
@@ -290,10 +310,30 @@ internal sealed class DeadLetterReplayer(IDeadLetterTransport deadLetters, IMess
 
         if (sent is Failure<Unit, Error>)
         {
-            await lease.ReleaseAsync(CancellationToken.None);
+            await TryReleaseAsync(lease);
             return Replay.Failed;
         }
 
-        return await lease.RemoveAsync(CancellationToken.None) is Failure<Unit, Error> ? Replay.Duplicated : Replay.Replayed;
+        // The message is already sent: whatever goes wrong removing the dead letter, it is reported as a duplicate, never as a loss.
+        try
+        {
+            return await lease.RemoveAsync(CancellationToken.None) is Failure<Unit, Error> ? Replay.Duplicated : Replay.Replayed;
+        }
+        catch (Exception)
+        {
+            return Replay.Duplicated;
+        }
+    }
+
+    private static async Task TryReleaseAsync(IDeadLetterLease lease)
+    {
+        try
+        {
+            await lease.ReleaseAsync(CancellationToken.None);
+        }
+        catch (Exception)
+        {
+            // The broker's lock runs out and puts the dead letter back.
+        }
     }
 }
