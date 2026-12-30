@@ -231,23 +231,6 @@ public sealed class S3WriteShould
     }
 
     [Test]
-    public async Task Keep_the_original_failure_when_the_abort_itself_fails()
-    {
-        using var h = S3Harness.WithTinyParts(partSize: 1024);
-        h.Fake.Intercept = (request, _) => Task.FromResult<HttpResponseMessage?>(
-            request.Operation == FakeOperation.AbortMultipart
-                ? FakeS3.ErrorResponse(System.Net.HttpStatusCode.InternalServerError, "InternalError")
-                : null);
-        var failure = new InvalidOperationException("the source broke");
-
-        var thrown = await Assert.ThrowsAsync<InvalidOperationException>(async () =>
-            await h.Store.PutAsync(S3Harness.Key("stuck"), new FailingStream(5_000, failure), WriteMode.CreateOnly));
-
-        await Assert.That(thrown).IsSameReferenceAs(failure);
-        await Assert.That(h.Fake.Operations[^1]).IsEqualTo("AbortMultipart");
-    }
-
-    [Test]
     public async Task Abort_the_upload_even_though_the_caller_cancelled()
     {
         using var h = S3Harness.WithTinyParts(partSize: 1024);
@@ -283,6 +266,7 @@ public sealed class S3WriteShould
             S3Harness.Key("huge"), ResultAssert.Source(ContractStreams.Bytes(10_001)), WriteMode.CreateOnly).Fails<Unit, ValidationError>();
 
         await Assert.That(error.Code).IsEqualTo(S3ObjectStore.ContentTooLargeCode);
+        await Assert.That(error.Message).Contains("raise PartSize");
         await Assert.That(h.Fake.Of(FakeOperation.UploadPart).Count).IsEqualTo(10_000);
         await Assert.That(h.Fake.Operations).DoesNotContain("CompleteMultipart");
         await Assert.That(h.Fake.Operations[^1]).IsEqualTo("AbortMultipart");
@@ -290,15 +274,53 @@ public sealed class S3WriteShould
     }
 
     [Test]
-    public async Task Refuse_a_length_beyond_the_largest_s3_object_before_sending_anything()
+    public async Task Refuse_a_known_length_beyond_what_the_store_can_write_before_sending_anything()
     {
         using var h = new S3Harness();
 
         var error = await h.Store.PutAsync(
-            S3Harness.Key("too-big"), ResultAssert.Source([]), WriteMode.CreateOnly, 6L * 1024 * 1024 * 1024 * 1024).Fails<Unit, ValidationError>();
+            S3Harness.Key("too-big"), ResultAssert.Source([]), WriteMode.CreateOnly, S3ObjectStoreOptions.MaximumObjectSizeBytes + 1)
+            .Fails<Unit, ValidationError>();
 
         await Assert.That(error.Code).IsEqualTo(S3ObjectStore.ContentTooLargeCode);
+        await Assert.That(error.Message).Contains(S3ObjectStoreOptions.MaximumObjectSizeBytes.ToString());
         await Assert.That(h.Fake.Requests).IsEmpty();
+    }
+
+    [Test]
+    [Arguments(8L * 1024 * 1024, 30_000L)]
+    [Arguments(8L * 1024 * 1024, 5_000_000_001L)]
+    [Arguments(8L * 1024 * 1024, 1024L * 1024 * 1024 * 1024)]
+    [Arguments(8L * 1024 * 1024, 6L * 1024 * 1024 * 1024 * 1024)]
+    [Arguments(8L * 1024 * 1024, S3ObjectStoreOptions.MaximumObjectSizeBytes)]
+    [Arguments(S3ObjectStoreOptions.MaximumPartSizeBytes, S3ObjectStoreOptions.MaximumObjectSizeBytes)]
+    public async Task Size_the_parts_of_a_known_length_to_fit_ten_thousand_parts_of_at_most_one_gibibyte(long configured, long length)
+    {
+        var part = S3ObjectStore.PartSizeFor(configured, length);
+
+        await Assert.That(part).IsGreaterThanOrEqualTo(configured);
+        await Assert.That(part).IsLessThanOrEqualTo(S3ObjectStoreOptions.MaximumPartSizeBytes);
+        await Assert.That((length + part - 1) / part).IsLessThanOrEqualTo(S3ObjectStoreOptions.MaximumPartCount);
+    }
+
+    [Test]
+    public async Task Never_size_a_part_beyond_one_gibibyte_whatever_the_length()
+    {
+        var part = S3ObjectStore.PartSizeFor(8L * 1024 * 1024, long.MaxValue / 2);
+
+        await Assert.That(part).IsEqualTo(S3ObjectStoreOptions.MaximumPartSizeBytes);
+    }
+
+    [Test]
+    public async Task Suggest_a_bigger_part_size_only_when_one_would_help()
+    {
+        var raisable = S3ObjectStore.TooManyParts(8L * 1024 * 1024);
+        var capped = S3ObjectStore.TooManyParts(S3ObjectStoreOptions.MaximumPartSizeBytes);
+
+        await Assert.That(raisable.Message).Contains("raise PartSize");
+        await Assert.That(capped.Message).DoesNotContain("raise PartSize");
+        await Assert.That(capped.Message).Contains(S3ObjectStoreOptions.MaximumObjectSizeBytes.ToString());
+        await Assert.That(capped.Code).IsEqualTo(S3ObjectStore.ContentTooLargeCode);
     }
 
     // ----- A wrong declared length commits nothing

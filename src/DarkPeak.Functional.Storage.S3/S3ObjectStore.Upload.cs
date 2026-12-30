@@ -1,3 +1,4 @@
+using Amazon.S3;
 using Amazon.S3.Model;
 
 namespace DarkPeak.Functional.Storage.S3;
@@ -5,9 +6,6 @@ namespace DarkPeak.Functional.Storage.S3;
 public sealed partial class S3ObjectStore
 {
     private const string ContentType = "application/octet-stream";
-
-    // S3 objects are at most 5 TiB.
-    private const long MaximumObjectSize = 5L * 1024 * 1024 * 1024 * 1024;
 
     /// <inheritdoc />
     public async Task<Result<Unit, Error>> PutAsync(
@@ -53,19 +51,22 @@ public sealed partial class S3ObjectStore
     {
         if (source.ContentLength is { } length)
         {
-            if (length > MaximumObjectSize)
+            // The store's own limit, not S3's: it buffers each part, so it caps a part at 1 GiB.
+            if (length > S3ObjectStoreOptions.MaximumObjectSizeBytes)
             {
-                return Result.Failure<Unit, Error>(ContentTooLarge($"S3 objects are at most {MaximumObjectSize} bytes"));
+                return Result.Failure<Unit, Error>(ContentTooLarge(
+                    $"this store writes at most {S3ObjectStoreOptions.MaximumObjectSizeBytes} bytes ({S3ObjectStoreOptions.MaximumPartCount} parts of {S3ObjectStoreOptions.MaximumPartSizeBytes} bytes), and {length} bytes were declared"));
             }
 
             return length <= _singlePutThreshold
                 ? await PutStreamedAsync(source, name, mode, length, cancellationToken).ConfigureAwait(false)
-                : await PutMultipartAsync(source, new PartReader(source), name, mode, first: null, PartSizeFor(length), cancellationToken)
+                : await PutMultipartAsync(
+                        source, new PartReader(source), name, mode, first: null, PartSizeFor(_partSize, length), cancellationToken)
                     .ConfigureAwait(false);
         }
 
-        // Unknown length: read one part ahead. Input that ends inside it is one PutObject (an empty object too),
-        // anything longer becomes a multipart upload that continues with this part.
+        // Unknown length: read one part, and one byte beyond it. Input that ends inside the part is one PutObject (an
+        // empty object too), anything longer becomes a multipart upload that continues with this part.
         var reader = new PartReader(source);
         var partSize = (int)_partSize;
         using var first = await reader.ReadPartAsync(partSize, progressive: true, cancellationToken).ConfigureAwait(false);
@@ -165,8 +166,7 @@ public sealed partial class S3ObjectStore
 
                 if (number > S3ObjectStoreOptions.MaximumPartCount)
                 {
-                    failure = ContentTooLarge(
-                        $"a multipart upload has at most {S3ObjectStoreOptions.MaximumPartCount} parts of {partSize} bytes; raise PartSize or declare the content length");
+                    failure = TooManyParts(partSizeBytes);
                     break;
                 }
 
@@ -182,7 +182,7 @@ public sealed partial class S3ObjectStore
             {
                 var abandoned = uploadId;
                 uploadId = null;
-                await AbortQuietlyAsync(name, abandoned).ConfigureAwait(false);
+                await TryAbortAsync(name, abandoned).ConfigureAwait(false);
                 return Result.Failure<Unit, Error>(failure);
             }
 
@@ -204,7 +204,7 @@ public sealed partial class S3ObjectStore
         {
             if (uploadId is not null)
             {
-                await AbortQuietlyAsync(name, uploadId).ConfigureAwait(false);
+                await TryAbortAsync(name, uploadId).ConfigureAwait(false);
             }
 
             throw;
@@ -235,10 +235,12 @@ public sealed partial class S3ObjectStore
         return new PartETag(response, copyChecksums: true) { PartNumber = number };
     }
 
-    // Removes the incomplete upload, so its parts are not billed. It runs under its own time limit because the caller
-    // may have cancelled, and never hides the failure that made it necessary. An AbortIncompleteMultipartUpload
-    // lifecycle rule on the bucket is the backstop if this does not get through.
-    private async Task AbortQuietlyAsync(string name, string uploadId)
+    // Removes the incomplete upload so that S3 discards its parts. It is best effort: it runs under its own time limit,
+    // because the caller may have cancelled, and it never throws, so the failure that made it necessary is never hidden.
+    // When it fails the parts stay, and are billed, until something else aborts them, so the failure is reported
+    // through telemetry (without the name or the upload id). An AbortIncompleteMultipartUpload lifecycle rule on the
+    // bucket is the backstop.
+    private async Task TryAbortAsync(string name, string uploadId)
     {
         using var timeout = new CancellationTokenSource(_abortTimeout);
         try
@@ -253,14 +255,30 @@ public sealed partial class S3ObjectStore
                 },
                 timeout.Token).ConfigureAwait(false);
         }
-        catch (Exception)
+        catch (AmazonS3Exception ex) when (S3Errors.IsUploadGone(ex))
         {
+            // Completed, aborted or expired already, so no parts are left to abort or to bill.
+        }
+        catch (Exception ex)
+        {
+            var (errorType, status, code) = S3Errors.Describe(ex, _bucket);
+            S3Telemetry.RecordAbortFailure(errorType, status, code);
         }
     }
 
-    // A known length uses parts big enough that the upload stays within the part limit.
-    private long PartSizeFor(long length) =>
-        Math.Max(_partSize, (length + S3ObjectStoreOptions.MaximumPartCount - 1) / S3ObjectStoreOptions.MaximumPartCount);
+    // A known length uses parts big enough to stay within the part limit, and never bigger than the part cap. The
+    // length was checked against the largest object, so the cap only guards the conversion to an int.
+    internal static long PartSizeFor(long configuredPartSize, long length) =>
+        Math.Min(
+            S3ObjectStoreOptions.MaximumPartSizeBytes,
+            Math.Max(configuredPartSize, (length + S3ObjectStoreOptions.MaximumPartCount - 1) / S3ObjectStoreOptions.MaximumPartCount));
+
+    // Only an unknown length gets here: a known one has parts sized to fit, and a source that is longer than declared
+    // fails as a length mismatch first.
+    internal static ValidationError TooManyParts(long partSize) =>
+        ContentTooLarge(partSize < S3ObjectStoreOptions.MaximumPartSizeBytes
+            ? $"input of unknown length is limited to {S3ObjectStoreOptions.MaximumPartCount} parts of {partSize} bytes, which is {partSize * S3ObjectStoreOptions.MaximumPartCount} bytes; raise PartSize or declare the content length"
+            : $"this store writes at most {S3ObjectStoreOptions.MaximumObjectSizeBytes} bytes ({S3ObjectStoreOptions.MaximumPartCount} parts of {S3ObjectStoreOptions.MaximumPartSizeBytes} bytes)");
 
     private static ValidationError ContentTooLarge(string problem) =>
         new()

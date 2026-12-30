@@ -15,18 +15,46 @@ namespace DarkPeak.Functional.Storage.S3;
 /// <para>
 /// <b>Writes.</b> A write is never partial: the key holds the old object or the complete new one. Input of a known
 /// length up to 5 GB is streamed with one <c>PutObject</c>, without buffering. Input of an unknown length is read one
-/// part ahead: when it fits in one part (<see cref="S3ObjectStoreOptions.PartSize"/>) it is sent with one
-/// <c>PutObject</c>, otherwise as a multipart upload with that much memory at most. Larger known lengths also use a
-/// multipart upload. <see cref="WriteMode.CreateOnly"/> sends <c>If-None-Match: *</c> on the <c>PutObject</c>, or on
-/// <c>CompleteMultipartUpload</c> for a multipart upload, which is the only request S3 checks it on. A failed or
-/// cancelled multipart upload is aborted, so no parts are left to be billed.
+/// part at a time: when it fits in one part (<see cref="S3ObjectStoreOptions.PartSize"/>) it is sent with one
+/// <c>PutObject</c>, otherwise as a multipart upload whose parts are sent one after the other. A known length above
+/// 5 GB is also a multipart upload. <see cref="WriteMode.CreateOnly"/> sends <c>If-None-Match: *</c> on the
+/// <c>PutObject</c>, or on <c>CompleteMultipartUpload</c> for a multipart upload, which is the only request S3 checks
+/// it on.
+/// </para>
+/// <para>
+/// <b>Size and memory.</b> S3 allows an object of up to 48.8 TiB, as 10,000 parts of up to 5 GiB. This store holds a
+/// whole part in memory while it sends it, so it caps a part at 1 GiB
+/// (<see cref="S3ObjectStoreOptions.MaximumPartSizeBytes"/>) and writes at most 10,000 GiB, about 9.8 TiB
+/// (<see cref="S3ObjectStoreOptions.MaximumObjectSizeBytes"/>). A declared length above that is refused with a
+/// <see cref="ValidationError"/> coded <see cref="ContentTooLargeCode"/> before anything is sent. Parts are
+/// <see cref="S3ObjectStoreOptions.PartSize"/> bytes, 8 MiB by default. A known length that would need more than 10,000
+/// of them gets larger parts instead, up to the cap, so it buffers more than <c>PartSize</c>. An unknown length cannot
+/// be planned for: it is limited to 10,000 parts of <c>PartSize</c> (about 78 GiB by default), and bytes beyond that
+/// fail the write with the same error. Either way a write holds one part at a time, in a pooled buffer that is rounded
+/// up to a power of two; <see cref="S3ObjectStoreOptions.PartSize"/> says how much memory to budget.
+/// </para>
+/// <para>
+/// <b>Failed uploads.</b> When a multipart upload fails, is cancelled or is refused for its length, the store aborts
+/// it so that S3 discards the parts it has. That is best effort: the abort runs under its own time limit, so it still
+/// runs after the caller cancelled, but the store makes one attempt (the retries of your client still apply), and a
+/// process that stops in the middle of an upload does not run it at all. You always get the original failure or
+/// cancellation. If the abort itself fails (for example without <c>s3:AbortMultipartUpload</c>, or when the connection
+/// is down) the uploaded parts stay in the bucket, and are billed, until they are aborted or expire. The store reports
+/// a failed abort in telemetry, without the key, bucket, upload id or message: the
+/// <c>darkpeak.functional.storage.multipart.abort.failures</c> counter, and a <c>storage.multipart_abort_failed</c>
+/// event on the current <c>DarkPeak.Functional</c> span, such as the one <c>WithTelemetry</c> starts. Add a lifecycle
+/// rule with <c>AbortIncompleteMultipartUpload</c> to the bucket as the backstop that removes whatever is left.
 /// </para>
 /// <para>
 /// <b>Missing versus denied.</b> S3 answers <c>404</c> for a missing key only when the caller may list the bucket
 /// (<c>s3:ListBucket</c>); without that permission it answers <c>403</c>, so <see cref="FindAsync"/> and
-/// <see cref="OpenReadAsync"/> return a <see cref="ForbiddenError"/> for a missing key. A <c>HEAD</c> request cannot
-/// tell a missing bucket from a missing key, so <see cref="FindAsync"/> returns <c>None</c> for both; every other
-/// operation reports a missing bucket as a <see cref="NotFoundError"/> with <c>ResourceType</c> <c>bucket</c>.
+/// <see cref="OpenReadAsync"/> return a <see cref="ForbiddenError"/> for a missing key. A <c>HEAD</c> answer has no body,
+/// so a <c>404</c> to <see cref="FindAsync"/> does not say whether the key or the whole bucket is missing. The store
+/// then makes one more request, a listing of at most one key under the exact object name, which fails for a missing
+/// bucket and needs the same <c>s3:ListBucket</c> permission that made S3 answer <c>404</c>. A missing bucket is a
+/// <see cref="NotFoundError"/> with <c>ResourceType</c> <c>bucket</c>, as in every other operation, and the key is
+/// <c>None</c> only when the bucket exists. A denied or failed listing is an error, never <c>None</c>. Finding an
+/// existing object, or being denied, costs the one <c>HEAD</c> request.
 /// </para>
 /// <para>
 /// <b>Keys.</b> S3 stores <c>a</c> and <c>a/b</c> side by side, so unlike a file system it does not refuse a key that
@@ -131,13 +159,44 @@ public sealed partial class S3ObjectStore : IObjectStore
             return Result.Success<Option<ObjectInfo>, Error>(
                 Option.Some(new ObjectInfo(key, metadata.ContentLength, ToDateTimeOffset(metadata.LastModified))));
         }
-        catch (AmazonS3Exception ex) when (S3Errors.IsMissingKey(ex))
+        catch (AmazonS3Exception ex) when (S3Errors.IsNoSuchKey(ex))
         {
             return Result.Success<Option<ObjectInfo>, Error>(Option.None<ObjectInfo>());
+        }
+        catch (AmazonS3Exception ex) when (S3Errors.IsAmbiguousNotFound(ex))
+        {
+            return await ProbeScopeAsync(name, cancellationToken).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
             return Result.Failure<Option<ObjectInfo>, Error>(ToError(ex, key, cancellationToken));
+        }
+    }
+
+    // A HEAD 404 has no body, so it cannot say whether the key or the whole bucket is missing. One listing of at most
+    // one key under the exact object name tells them apart: it fails for a missing bucket, and a denied or failed
+    // listing is an error, never "not found". Nothing the listing returns is used, so no object is read.
+    private async Task<Result<Option<ObjectInfo>, Error>> ProbeScopeAsync(string name, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await _client.ListObjectsV2Async(
+                new ListObjectsV2Request
+                {
+                    BucketName = _bucket,
+                    Prefix = name,
+                    MaxKeys = 1,
+                    ExpectedBucketOwner = _expectedBucketOwner,
+                    // Same as a listing: a key the XML cannot carry (control characters) must not fail the probe.
+                    Encoding = EncodingType.Url,
+                },
+                cancellationToken).ConfigureAwait(false);
+            return Result.Success<Option<ObjectInfo>, Error>(Option.None<ObjectInfo>());
+        }
+        catch (Exception ex)
+        {
+            // No key: a bare 404 here is not "the object is missing", it is an answer the store cannot interpret.
+            return Result.Failure<Option<ObjectInfo>, Error>(ToError(ex, null, cancellationToken));
         }
     }
 

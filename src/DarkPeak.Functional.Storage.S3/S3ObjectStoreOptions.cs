@@ -16,13 +16,20 @@ public sealed class S3ObjectStoreOptions
     public const long MinimumPartSizeBytes = 5L * 1024 * 1024;
 
     /// <summary>
-    /// The largest <see cref="PartSize"/> the store accepts: 1 GiB. S3 itself allows 5 GiB, but each part is buffered
-    /// in memory.
+    /// The largest part the store uses: 1 GiB, both for a configured <see cref="PartSize"/> and for the larger part a
+    /// known length can get. S3 itself allows 5 GiB, but each part is buffered in memory.
     /// </summary>
     public const long MaximumPartSizeBytes = 1024L * 1024 * 1024;
 
     /// <summary>The most parts one multipart upload can have.</summary>
     public const int MaximumPartCount = 10_000;
+
+    /// <summary>
+    /// The largest object the store writes: <see cref="MaximumPartCount"/> parts of <see cref="MaximumPartSizeBytes"/>,
+    /// which is 10,000 GiB (about 9.8 TiB). S3 itself allows objects of up to 48.8 TiB, with parts of up to 5 GiB, but
+    /// the store buffers each part in memory.
+    /// </summary>
+    public const long MaximumObjectSizeBytes = MaximumPartSizeBytes * MaximumPartCount;
 
     /// <summary>The page size S3 caps a listing at.</summary>
     public const int MaximumListPageSize = 1000;
@@ -58,12 +65,19 @@ public sealed class S3ObjectStoreOptions
     public int ListPageSize { get; set; } = MaximumListPageSize;
 
     /// <summary>
-    /// Gets or sets the size of one part of a multipart upload, 5 MiB to 1 GiB. It is also the most memory a write
-    /// buffers: input of unknown length is read one part ahead of the upload. Input that fits in one part is sent with
-    /// a single <c>PutObject</c>. A multipart upload has at most 10,000 parts, so input of unknown length is limited
-    /// to ten thousand times this size; a known length gets a larger part automatically when it needs one. Defaults to
-    /// 8 MiB.
+    /// Gets or sets the size of one part of a multipart upload, 5 MiB to 1 GiB. A write holds one part in memory at a
+    /// time, so this is the unit of memory it needs. Input of unknown length that fits in one part is sent with a
+    /// single <c>PutObject</c>. A multipart upload has at most 10,000 parts, so input of unknown length is limited to
+    /// ten thousand times this size and fails with <see cref="S3ObjectStore.ContentTooLargeCode"/> beyond it, while a
+    /// known length that would need more parts gets larger parts, up to 1 GiB, and buffers that much instead.
+    /// Defaults to 8 MiB.
     /// </summary>
+    /// <remarks>
+    /// The buffer comes from the shared array pool, which rounds its size up to a power of two: budget up to twice
+    /// this size, and never more than 1 GiB (the default 8 MiB is a power of two, so it uses 8 MiB). The first part of
+    /// an unknown length is read into a buffer that grows by doubling, so a short object does not rent a whole part;
+    /// while it grows, the old and the new buffer exist together for a moment.
+    /// </remarks>
     public long PartSize { get; set; } = 8L * 1024 * 1024;
 
     /// <summary>

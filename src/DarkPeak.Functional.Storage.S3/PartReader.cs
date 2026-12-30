@@ -60,7 +60,8 @@ internal sealed class PartBuffer : IDisposable
     }
 }
 
-// Reads an upload source in parts of a fixed size, one part ahead of the upload at most.
+// Reads an upload source in parts of up to a fixed size, one part at a time, with a one-byte look-ahead to tell whether
+// the source continues.
 internal sealed class PartReader(Stream source)
 {
     private const int InitialCapacity = 64 * 1024;

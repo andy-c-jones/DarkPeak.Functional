@@ -10,6 +10,7 @@ namespace DarkPeak.Functional.Storage.S3;
 internal static class S3Errors
 {
     internal const string NoSuchBucket = "NoSuchBucket";
+    internal const string NoSuchKey = "NoSuchKey";
     internal const string NoSuchUpload = "NoSuchUpload";
 
     // Maps an exception from an SDK call, or returns null when it is not a storage failure and must propagate.
@@ -50,9 +51,34 @@ internal static class S3Errors
             _ => null,
         };
 
-    // True for a 404 that means the key is missing, as opposed to a missing bucket or upload.
+    // True for a 404 that means the key is missing, as opposed to a missing bucket or upload. It is only for requests
+    // whose error carries a body, like a delete: a HEAD 404 has none, see IsAmbiguousNotFound.
     internal static bool IsMissingKey(AmazonServiceException exception) =>
         exception.StatusCode == HttpStatusCode.NotFound && exception.ErrorCode is not (NoSuchBucket or NoSuchUpload);
+
+    // True for a 404 that names the key as what is missing.
+    internal static bool IsNoSuchKey(AmazonServiceException exception) =>
+        exception.StatusCode == HttpStatusCode.NotFound && exception.ErrorCode == NoSuchKey;
+
+    // True for a 404 that does not say what is missing. A HEAD response has no body, so the SDK only gets the status
+    // text (NotFound) and a missing key cannot be told from a missing bucket.
+    internal static bool IsAmbiguousNotFound(AmazonServiceException exception) =>
+        exception.StatusCode == HttpStatusCode.NotFound && exception.ErrorCode is not (NoSuchBucket or NoSuchKey or NoSuchUpload);
+
+    // True for the answer to an abort that means there is nothing left to abort: the upload was already completed or
+    // aborted, or has expired.
+    internal static bool IsUploadGone(AmazonServiceException exception) =>
+        exception.StatusCode == HttpStatusCode.NotFound && exception.ErrorCode == NoSuchUpload;
+
+    // Describes a failure for diagnostics: the error type and, for a service answer, its status and code. It never
+    // includes the message, request id, bucket, name or upload id.
+    internal static (string ErrorType, int? Status, string? Code) Describe(Exception exception, string bucket)
+    {
+        var service = exception as AmazonServiceException;
+        var errorType = Map(exception, bucket, null)?.GetType().Name
+            ?? (exception is OperationCanceledException ? nameof(TimeoutError) : exception.GetType().Name);
+        return (errorType, service is null ? null : (int)service.StatusCode, service?.ErrorCode);
+    }
 
     private static Error FromService(AmazonServiceException exception, string bucket, StorageKey? key)
     {
