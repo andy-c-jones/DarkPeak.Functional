@@ -32,6 +32,9 @@
     <ProjectReference Include="..\..\src\DarkPeak.Functional.Messaging.RabbitMQ\DarkPeak.Functional.Messaging.RabbitMQ.csproj" />
     <ProjectReference Include="..\..\src\DarkPeak.Functional.OpenTelemetry\DarkPeak.Functional.OpenTelemetry.csproj" />
     <ProjectReference Include="..\..\src\DarkPeak.Functional.Redis\DarkPeak.Functional.Redis.csproj" />
+    <ProjectReference Include="..\..\src\DarkPeak.Functional.Storage\DarkPeak.Functional.Storage.csproj" />
+    <ProjectReference Include="..\..\src\DarkPeak.Functional.Storage.AzureBlobs\DarkPeak.Functional.Storage.AzureBlobs.csproj" />
+    <ProjectReference Include="..\..\src\DarkPeak.Functional.Storage.S3\DarkPeak.Functional.Storage.S3.csproj" />
   </ItemGroup>
 
   <ItemGroup>

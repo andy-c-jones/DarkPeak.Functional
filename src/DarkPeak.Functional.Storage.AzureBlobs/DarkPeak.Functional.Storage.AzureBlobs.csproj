@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <PackageId>DarkPeak.Functional.Storage.AzureBlobs</PackageId>
+    <Description>Azure Blob Storage object store for DarkPeak.Functional.Storage: streaming writes and reads, atomic create-only and replace, snapshot-safe delete and paged listing over a caller-supplied BlobContainerClient, with Result&lt;T, Error&gt;.</Description>
+    <PackageTags>functional;storage;object-store;azure;blob;streams;result;railway</PackageTags>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <None Include="../../README.md" Pack="true" PackagePath="/" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\DarkPeak.Functional.Storage\DarkPeak.Functional.Storage.csproj" />
+    <ProjectReference Include="..\DarkPeak.Functional\DarkPeak.Functional.csproj" />
+    <PackageReference Include="Azure.Storage.Blobs" Version="12.*" />
+    <InternalsVisibleTo Include="DarkPeak.Functional.Storage.AzureBlobs.Tests" />
+  </ItemGroup>
+
+</Project>

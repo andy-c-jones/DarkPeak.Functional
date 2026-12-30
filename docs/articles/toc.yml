@@ -56,6 +56,8 @@
   href: telemetry.md
 - name: Mediator
   href: mediator.md
+- name: Object Storage
+  href: storage.md
 - name: Messaging
   href: messaging.md
 - name: "Messaging: Request/Reply and Dead Letters"

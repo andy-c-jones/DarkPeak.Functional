@@ -105,10 +105,186 @@ jobs:
           name: nupkg
           path: ./nupkg/*.nupkg
 
-  # The Azure Service Bus transport contract against the Service Bus emulator. The emulator is a Microsoft container that needs a SQL Server
-  # container beside it; the suite drains the queues it uses, so it only ever runs against this throwaway pair (EmulatorGuard refuses any other
-  # connection string). DARKPEAK_SERVICEBUS_CONNECTION_STRING is set in this job only: in the build job above the same suite is skipped.
+  # The local store publishes with a different primitive on each platform (a no-replace move on Windows, a hard link on
+  # Linux and macOS), so its suite, including the cross-process race and the killed-writer case, has to pass on all three.
+  storage-platforms:
+    name: Storage (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 11.0.x
+
+      - name: Test the local store
+        run: >
+          dotnet test --project tests/DarkPeak.Functional.Storage.Tests --configuration Release
+          --report-trx --results-directory TestResults/storage
+
+      # Reads the TRX, not the console: both cross-process cases (the race with each publish path, and the killed
+      # writer) must have run and passed on this operating system, and none of them may be skipped.
+      - name: Check that the cross-process cases ran and passed
+        shell: pwsh
+        run: |
+          $required = @(
+            'Pick_exactly_one_winner_for_every_key_when_separate_processes_create_it_at_once(default)',
+            'Pick_exactly_one_winner_for_every_key_when_separate_processes_create_it_at_once(hardlink)',
+            'Publish_nothing_when_a_writer_process_is_killed_in_the_middle_of_an_upload'
+          )
+          ./.github/scripts/Assert-TestResults.ps1 -ResultsDirectory TestResults/storage `
+            -Class LocalObjectStoreCrossProcessShould -MinimumPassed 3 -NoSkips -RequireTest $required
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: storage-trx-${{ matrix.os }}
+          path: TestResults/storage/**/*.trx
+
+  # Runs the shared contract suite against Azurite and an S3-compatible emulator. Emulators prove the contract, not
+  # the services: opt-in parity (storage-parity.yml) covers real Azure and AWS.
+  storage-emulators:
+    name: Storage emulators (Azurite, S3-compatible)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      DARKPEAK_AZURITE_BLOB_CONNECTION_STRING: UseDevelopmentStorage=true
+      DARKPEAK_S3_EMULATOR_ENDPOINT: http://127.0.0.1:7070
+      # versitygw's POSIX backend keeps objects as files, so it cannot hold a key and a key below it together.
+      DARKPEAK_S3_EMULATOR_PREFIX_CONFLICT: '1'
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 11.0.x
+
+      # --skipApiVersionCheck: the Azure SDK may ask for a service version that this Azurite release does not list.
+      - name: Start Azurite
+        run: >
+          docker run -d --name azurite -p 127.0.0.1:10000:10000
+          mcr.microsoft.com/azure-storage/azurite:3.38.0
+          azurite-blob --blobHost 0.0.0.0 --skipApiVersionCheck
+
+      # The POSIX backend with its sidecar metadata mode (object metadata in a separate directory, not in extended
+      # attributes) is the configuration that the S3 suite was verified against. It listens on :7070 by default, and
+      # the SDK's default checksums are kept: do not set DARKPEAK_S3_EMULATOR_WHEN_REQUIRED.
+      - name: Start versitygw
+        run: |
+          mkdir -p "$RUNNER_TEMP/versitygw/data" "$RUNNER_TEMP/versitygw/meta"
+          chmod -R 777 "$RUNNER_TEMP/versitygw"
+          docker run -d --name versitygw -p 127.0.0.1:7070:7070 \
+            -v "$RUNNER_TEMP/versitygw/data:/data" \
+            -v "$RUNNER_TEMP/versitygw/meta:/meta" \
+            versity/versitygw:v1.12.0 \
+            --access test --secret test posix --sidecar /meta /data
+
+      - name: Wait for the emulators
+        shell: bash
+        run: |
+          for port in 10000 7070; do
+            ready=0
+            for attempt in $(seq 1 60); do
+              if (echo > /dev/tcp/127.0.0.1/$port) 2>/dev/null; then ready=1; break; fi
+              sleep 1
+            done
+            if [ "$ready" != 1 ]; then
+              echo "::error::nothing is listening on port $port"
+              docker logs azurite || true
+              docker logs versitygw || true
+              exit 1
+            fi
+          done
+
+      # Each emulator run reads its TRX: a fixture that was skipped (its gate variable missing) would otherwise pass.
+      # Only the two deliberate skips of the contract suite are allowed, and the named cases prove that the service
+      # was reached.
+      - name: Test Azure Blob against Azurite
+        run: >
+          dotnet test --project tests/DarkPeak.Functional.Storage.AzureBlobs.Tests --configuration Release
+          --treenode-filter "/*/*/AzureBlobEmulatorContractShould/*"
+          --report-trx --results-directory TestResults/azurite
+
+      - name: Check that the Azurite fixtures ran and passed
+        shell: pwsh
+        run: |
+          $required = @(
+            'Create_only_conflicts_on_a_taken_key_and_keeps_the_original',
+            'Concurrent_create_only_has_exactly_one_winner',
+            'A_source_that_cancels_itself_propagates_its_own_exception_and_publishes_nothing',
+            'Azure_round_trip_objects_on_either_side_of_the_single_request_boundary',
+            'Azure_refuse_to_delete_an_object_that_has_snapshots_and_leave_it_in_place'
+          )
+          ./.github/scripts/Assert-TestResults.ps1 -ResultsDirectory TestResults/azurite `
+            -Class AzureBlobEmulatorContractShould -MinimumPassed 50 -RequireTest $required `
+            -AllowedSkipReason '^(The store is shared, so the root is not asserted\.|This fixture cannot address a container that does not exist\.)$'
+
+      - name: Test S3 against the emulator
+        run: >
+          dotnet test --project tests/DarkPeak.Functional.Storage.S3.Tests --configuration Release
+          --treenode-filter "/*/*/S3EmulatorContractShould/*"
+          --report-trx --results-directory TestResults/s3-emulator
+
+      - name: Check that the S3 emulator fixtures ran and passed
+        shell: pwsh
+        run: |
+          $required = @(
+            'Create_only_conflicts_on_a_taken_key_and_keeps_the_original',
+            'Concurrent_create_only_has_exactly_one_winner',
+            'A_source_that_cancels_itself_propagates_its_own_exception_and_publishes_nothing',
+            'Leave_no_multipart_upload_behind_when_a_large_write_fails',
+            'Leave_the_existing_object_and_no_upload_when_a_large_create_only_write_loses_the_race',
+            'List_keys_that_the_service_has_to_url_encode'
+          )
+          ./.github/scripts/Assert-TestResults.ps1 -ResultsDirectory TestResults/s3-emulator `
+            -Class S3EmulatorContractShould -MinimumPassed 50 -RequireTest $required `
+            -AllowedSkipReason '^The store is shared, so the root is not asserted\.$'
+
+      # The floor of the AWSSDK.S3 range: the whole S3 test project builds and runs against it.
+      - name: Test S3 with the oldest supported SDK
+        run: >
+          dotnet test --project tests/DarkPeak.Functional.Storage.S3.Tests --configuration Release
+          -p:AwsSdkS3Version=4.0.18.3
+          --report-trx --results-directory TestResults/s3-oldest-sdk
+
+      - name: Check that the S3 emulator fixtures ran and passed with the oldest SDK
+        shell: pwsh
+        run: |
+          ./.github/scripts/Assert-TestResults.ps1 -ResultsDirectory TestResults/s3-oldest-sdk `
+            -Class S3EmulatorContractShould -MinimumPassed 50 `
+            -AllowedSkipReason '^The store is shared, so the root is not asserted\.$'
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: storage-emulators-trx
+          path: TestResults/**/*.trx
+
+      - name: Emulator logs
+        if: failure()
+        run: |
+          docker logs azurite || true
+          docker logs versitygw || true
+
+  # The Azure Service Bus transport contract against the Service Bus emulator. The emulator is a Microsoft container that
+  # needs a SQL Server container beside it, and the suite drains the queues it uses, so it only ever runs against this
+  # throwaway pair (EmulatorGuard refuses any other connection string). The connection string is set in this job only:
+  # in the build job the same fixture is skipped, and dotnet test reports an all-skipped run as passed.
   servicebus-emulator:
+    name: Service Bus emulator
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
@@ -150,32 +326,32 @@ jobs:
             sleep 2
           done
 
-          echo "The emulator did not become healthy."
+          echo "::error::The emulator did not become healthy."
           docker logs servicebus-emulator || true
           exit 1
 
       - name: Run the transport contract against the emulator
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p "$GITHUB_WORKSPACE/TestResults/servicebus"
-          dotnet test --project "$SERVICEBUS_PROJECT" --configuration Release \
-            --report-trx --results-directory "$GITHUB_WORKSPACE/TestResults/servicebus" \
-            -- --no-ansi --treenode-filter "/*/*/ServiceBusTransportShould/*" 2>&1 | tee "$GITHUB_WORKSPACE/TestResults/servicebus/run.log"
+        run: >
+          dotnet test --project ${{ env.SERVICEBUS_PROJECT }} --configuration Release
+          --treenode-filter "/*/*/ServiceBusTransportShould/*"
+          --report-trx --results-directory TestResults/servicebus
 
-      # A skipped contract would look like a pass, so fail unless the emulator-backed cases really ran.
-      - name: Check that the contract ran and was not skipped
-        shell: bash
+      # Reads the TRX, not the console. The contract has 18 cases and every one must have run and passed against the
+      # emulator: none may be skipped (a missing connection string skips them all) and none may be missing. Raise the
+      # number when a case is added to the shared transport contract. The named cases prove that a broker was reached
+      # (delivery, request/reply, per-key order, delayed redelivery, dead letters).
+      - name: Check that the contract ran against the emulator and passed
+        shell: pwsh
         run: |
-          set -euo pipefail
-          log="$GITHUB_WORKSPACE/TestResults/servicebus/run.log"
-          total=$(grep -oP '^\s*total:\s*\K\d+' "$log" | tail -n 1 || true)
-          skipped=$(grep -oP '^\s*skipped:\s*\K\d+' "$log" | tail -n 1 || true)
-          failed=$(grep -oP '^\s*failed:\s*\K\d+' "$log" | tail -n 1 || true)
-          echo "total=$total skipped=$skipped failed=$failed"
-          test "${total:-0}" -gt 0
-          test "${skipped:-1}" -eq 0
-          test "${failed:-1}" -eq 0
+          $required = @(
+            'Deliver_a_sent_message_with_everything_the_publisher_set',
+            'Hand_the_messages_of_one_key_to_an_ordered_endpoint_one_at_a_time_in_publish_order',
+            'Wait_for_the_redelivery_delay_before_delivering_again',
+            'Dead_letter_with_the_reason_and_the_error_and_never_deliver_again',
+            'Route_a_reply_to_the_requester_by_its_address_and_correlation_id'
+          )
+          ./.github/scripts/Assert-TestResults.ps1 -ResultsDirectory TestResults/servicebus `
+            -Class ServiceBusTransportShould -MinimumPassed 18 -NoSkips -RequireTest $required
 
       - name: Show the emulator logs
         if: failure()
@@ -184,12 +360,12 @@ jobs:
           docker logs servicebus-emulator || true
           docker logs servicebus-sql | tail -n 50 || true
 
-      - name: Upload the emulator run
+      - name: Upload test results
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: servicebus-emulator-run
-          path: TestResults/servicebus/
+          name: servicebus-emulator-trx
+          path: TestResults/servicebus/**/*.trx
 
       - name: Remove the containers
         if: always()

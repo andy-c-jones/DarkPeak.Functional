@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <!-- Defaults to the latest 4.x SDK (what CI runs). Pin another with -p:AwsSdkS3Version=4.0.18.3, the package's floor -->
+    <AwsSdkS3Version Condition="'$(AwsSdkS3Version)' == ''">4.*</AwsSdkS3Version>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="TUnit" Version="1.*" />
+    <PackageReference Include="AWSSDK.S3" Version="$(AwsSdkS3Version)" />
+    <PackageReference Include="Microsoft.Extensions.DependencyInjection" Version="11.*" />
+    <ProjectReference Include="..\..\src\DarkPeak.Functional.Storage.S3\DarkPeak.Functional.Storage.S3.csproj" />
+    <ProjectReference Include="..\..\src\DarkPeak.Functional.Storage\DarkPeak.Functional.Storage.csproj" />
+    <ProjectReference Include="..\..\src\DarkPeak.Functional\DarkPeak.Functional.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- The contract suite and its helpers are shared with the other provider test projects. -->
+    <Compile Include="..\Shared\Storage\**\*.cs" LinkBase="Shared" />
+  </ItemGroup>
+
+</Project>
