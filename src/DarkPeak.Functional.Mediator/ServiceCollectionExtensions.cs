@@ -11,7 +11,7 @@ public static class ServiceCollectionExtensions
     /// <summary>
     /// Registers the DarkPeak.Functional Mediator pipeline behaviors in the recommended order:
     /// <list type="number">
-    ///   <item><see cref="ResultExceptionHandler{TMessage, TResponse}"/> — outermost, catches unhandled exceptions</item>
+    ///   <item><see cref="ResultExceptionHandler{TMessage, TResponse}"/> — outermost, catches unhandled exceptions (the caller's cancellation propagates)</item>
     ///   <item><see cref="ResultValidationBehavior{TMessage, TResponse}"/> — innermost, short-circuits invalid messages</item>
     /// </list>
     /// </summary>

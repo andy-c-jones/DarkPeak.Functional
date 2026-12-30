@@ -35,6 +35,16 @@ public sealed class ExplodeHandler : ICommandHandler<Explode, Result<string, Err
         throw new InvalidOperationException("kaboom");
 }
 
+// Throws OperationCanceledException whether or not the caller's token is cancelled, like a handler whose own
+// timeout fires or that observes the caller's cancellation.
+public sealed record Abandon : IResultCommand<string>;
+
+public sealed class AbandonHandler : ICommandHandler<Abandon, Result<string, Error>>
+{
+    public ValueTask<Result<string, Error>> Handle(Abandon command, CancellationToken cancellationToken) =>
+        throw new OperationCanceledException("abandoned", cancellationToken);
+}
+
 public sealed record BrokenValidator : IResultCommand<string>, IValidate
 {
     public bool IsValid([NotNullWhen(false)] out ValidationError? error) =>

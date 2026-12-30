@@ -41,6 +41,59 @@ public sealed class ResultExceptionHandlerShould
     }
 
     [Test]
+    public async Task Rethrow_cancellation_unchanged_when_the_caller_cancelled()
+    {
+        using var cts = new CancellationTokenSource();
+        await cts.CancelAsync();
+        var cancelled = new OperationCanceledException(cts.Token);
+        MessageHandlerDelegate<TestCommand, Result<string, Error>> next = (_, _) => throw cancelled;
+
+        var thrown = await Assert.That(async () => await _sut.Handle(new TestCommand(), next, cts.Token))
+            .Throws<OperationCanceledException>();
+
+        await Assert.That(thrown).IsSameReferenceAs(cancelled);
+    }
+
+    [Test]
+    public async Task Rethrow_a_task_cancelled_exception_when_the_caller_cancelled()
+    {
+        using var cts = new CancellationTokenSource();
+        await cts.CancelAsync();
+        MessageHandlerDelegate<TestCommand, Result<string, Error>> next =
+            (_, _) => throw new TaskCanceledException("cancelled", null, cts.Token);
+
+        await Assert.That(async () => await _sut.Handle(new TestCommand(), next, cts.Token))
+            .Throws<TaskCanceledException>();
+    }
+
+    [Test]
+    public async Task Convert_an_operation_cancelled_exception_when_the_caller_did_not_cancel()
+    {
+        MessageHandlerDelegate<TestCommand, Result<string, Error>> next =
+            (_, _) => throw new OperationCanceledException("handler timeout");
+
+        var result = await _sut.Handle(new TestCommand(), next, CancellationToken.None);
+
+        var internalError = (InternalError)((Failure<string, Error>)result).Error;
+        await Assert.That(internalError.ExceptionType).IsEqualTo("OperationCanceledException");
+        await Assert.That(internalError.Message).IsEqualTo("handler timeout");
+    }
+
+    [Test]
+    public async Task Convert_other_exceptions_even_when_the_caller_cancelled()
+    {
+        using var cts = new CancellationTokenSource();
+        await cts.CancelAsync();
+        MessageHandlerDelegate<TestCommand, Result<string, Error>> next =
+            (_, _) => throw new InvalidOperationException("broken");
+
+        var result = await _sut.Handle(new TestCommand(), next, cts.Token);
+
+        var internalError = (InternalError)((Failure<string, Error>)result).Error;
+        await Assert.That(internalError.ExceptionType).IsEqualTo("InvalidOperationException");
+    }
+
+    [Test]
     public async Task Pass_through_successful_results()
     {
         var command = new TestCommand();

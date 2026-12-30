@@ -329,6 +329,24 @@ services.AddSingleton<IPipelineBehavior<CreateOrder, Result<Order, Error>>,
     ResultExceptionHandler<CreateOrder, Result<Order, Error>>>();
 ```
 
+`ResultExceptionHandler` no longer converts the caller's cancellation. In 1.x every exception became a `Failure` holding an `InternalError`, including the `OperationCanceledException` thrown when the request's token was cancelled, so a client that disconnected produced an ordinary failure, and an outer telemetry behavior recorded it as an error. In 2.0 an `OperationCanceledException` (or `TaskCanceledException`) thrown while the request's token is cancelled propagates to the caller unchanged, as cancellation does elsewhere in .NET, and `ResultTelemetryBehavior` records it as a cancelled request rather than a failure. An `OperationCanceledException` thrown while the token is not cancelled, such as a timeout inside the handler, is still converted:
+
+Before:
+
+```csharp
+var result = await sender.SendResult(new CreateOrder("Widget", 5), cancelledToken);
+// 1.x: Failure(InternalError { ExceptionType = "OperationCanceledException" })
+```
+
+After:
+
+```csharp
+var result = await sender.SendResult(new CreateOrder("Widget", 5), cancelledToken);
+// 2.0: throws OperationCanceledException
+```
+
+If you matched on `InternalError { ExceptionType: "OperationCanceledException" }` to detect cancellation, catch `OperationCanceledException` around `SendResult` instead.
+
 ## Dependencies
 
 - `DarkPeak.Functional.EntityFramework` references `Microsoft.EntityFrameworkCore` 11.x.
