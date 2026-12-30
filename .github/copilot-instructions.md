@@ -303,13 +303,14 @@ This project uses [Conventional Commits](https://www.conventionalcommits.org/) (
 
 ## Maintaining the agent skill
 
-This repository also ships an opt-in agent skill, `darkpeak-functional`, that makes coding agents write strictly functional C# (immutable records, unions, LINQ) on top of these libraries. It triggers on all C# being written, so it is installed by consumers on purpose and must stay accurate as the libraries grow. Keep it in step with the code, in the same PR as the API change.
+This repository also ships an agent skill, `darkpeak-functional`, that makes coding agents write strictly functional C# (immutable records, unions, LINQ) on top of these libraries. It triggers on all C# being written, so consumers install it on purpose, and this repository enables it for itself (see "Rules for the skill"). It must stay accurate as the libraries grow. Keep it in step with the code, in the same PR as the API change.
 
 ### Layout
 
 ```
 .github/plugin/marketplace.json        # Copilot CLI, Copilot app and VS Code catalog
 .claude-plugin/marketplace.json        # Claude Code catalog (same plugin entry)
+.github/copilot/settings.json          # Enables the plugin for sessions in this repository
 plugins/darkpeak-functional/
 ├── plugin.json                        # Agent Plugins manifest (Copilot, VS Code)
 ├── .claude-plugin/plugin.json         # Claude Code manifest
@@ -346,7 +347,8 @@ They fail the build when:
 - a ```` ```csharp ```` block in `SKILL.md` or `references/` is not a verbatim excerpt of an example;
 - a public type, or a public static or extension method, of any package is not mentioned in `SKILL.md` or `references/*.md` and is not in `api-coverage-allowlist.txt` (a stale entry also fails);
 - a project under `src/` is not referenced by the test project, or has no `SKILL.md` table row linking a reference;
-- the two catalogs and the two plugin manifests disagree on name or version, a link is broken, or `SKILL.md` exceeds its line limit or breaks the description rules.
+- the two catalogs and the two plugin manifests disagree on name or version, a link is broken, or `SKILL.md` exceeds its line limit or breaks the description rules;
+- `.github/copilot/settings.json` does not parse, or its marketplace name, repository or plugin id no longer match the catalogs and manifests, or a copy of the skill sits under `.github/skills`, `.claude/skills` or `.agents/skills`.
 
 The coverage check matches names only: it cannot see overloads, instance methods or changed behaviour, so review the references by hand when behaviour changes. A name that is deliberately undocumented goes in `tests/DarkPeak.Functional.Skill.Tests/api-coverage-allowlist.txt` with a reason.
 
@@ -362,7 +364,11 @@ Skill-only changes use `docs:` or `chore:` commits, because no NuGet package cha
 
 ### Rules for the skill
 
-- It stays opt-in for consumers. Never place it under `.github/skills`, `.claude/skills` or `.agents/skills`, and never register the plugin in `.github/copilot/settings.json`: that would apply the strict functional style to every contributor and agent working in this repository.
-- The style rules apply to code that consumers write. The library's own internals may stay imperative where performance needs it.
+- It is opt-in for consumers and enabled for this repository. `.github/copilot/settings.json` registers this repository's own marketplace (`extraKnownMarketplaces`) and turns the plugin on (`enabledPlugins`: `darkpeak-functional@darkpeak-functional`), so Copilot sessions here load the skill once the folder is trusted. Consumers still install it on purpose. Never place the skill under `.github/skills`, `.claude/skills` or `.agents/skills`: it would load a second copy next to the plugin and drift from it.
+- Consequences of enabling it here:
+  - Repository instructions override the skill, and the skill says so itself. When this file and the skill disagree, this file wins. The style rules apply to code that consumers write; the library's own internals may stay imperative where performance needs it (locks, mutable state in policies and caches, hot paths).
+  - Inside this repository every package is referenced with a `ProjectReference`. Never run `dotnet add package DarkPeak.Functional` (or any `DarkPeak.Functional.*` package) here, even though the skill's preflight suggests it for projects that lack the core package.
+  - The entry resolves the published plugin from `main` (`source: github`, `andy-c-jones/DarkPeak.Functional`), not from the working tree. An edit to the skill reaches agents, in this repository too, only after it is merged, so the drift tests are the check before merge. With the Copilot CLI (1.0.130), the first session in a trusted folder installs the plugin and the skill loads from the next session.
+- Keep the marketplace name, repository and plugin id in `.github/copilot/settings.json` in step with the catalogs and manifests. The drift tests check them.
 - Keep `SKILL.md` short, because it loads on every C# task. Put detail in `references/`, and keep the description's trigger conditions explicit (writing, editing, refactoring, testing and reviewing C#, not read-only explanation).
 - When you change the description or style rules, run through `tests/DarkPeak.Functional.Skill.Tests/trigger-prompts.md` by hand.

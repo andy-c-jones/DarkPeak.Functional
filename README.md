@@ -42,6 +42,8 @@ To turn it off or remove it:
 
 If your agent does not load the skill by itself, start with "For any C# work, load the darkpeak-functional skill first", or put that sentence in `AGENTS.md`. The skill, its references and how it is maintained are described in [plugins/darkpeak-functional](https://github.com/andy-c-jones/DarkPeak.Functional/tree/main/plugins/darkpeak-functional).
 
+This repository enables the plugin for itself in `.github/copilot/settings.json`, so Copilot sessions in a trusted checkout use the skill too. Repository instructions override it here, and packages are referenced as projects.
+
 ## Packages
 
 | Package | Version | Description |

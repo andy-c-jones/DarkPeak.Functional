@@ -1,0 +1,13 @@
+{
+  "extraKnownMarketplaces": {
+    "darkpeak-functional": {
+      "source": {
+        "source": "github",
+        "repo": "andy-c-jones/DarkPeak.Functional"
+      }
+    }
+  },
+  "enabledPlugins": {
+    "darkpeak-functional@darkpeak-functional": true
+  }
+}
