@@ -456,7 +456,7 @@ public sealed class LocalObjectStoreShould
         var failures = new List<string>();
 
         // Many keys in one hot directory: it is created and pruned over and over while other writers use it.
-        await Parallel.ForEachAsync(Enumerable.Range(0, 400), new ParallelOptions { MaxDegreeOfParallelism = 16 }, async (i, ct) =>
+        await Parallel.ForEachAsync(Enumerable.Range(0, 6000), new ParallelOptions { MaxDegreeOfParallelism = 16 }, async (i, ct) =>
         {
             var key = Key($"hot/dir/{i}");
             var put = await store.PutAsync(key, Source(100), WriteMode.Replace, cancellationToken: ct);

@@ -1110,7 +1110,7 @@ public sealed class LocalObjectStore : IObjectStore
             UnauthorizedAccessException => StorageErrors.Forbidden("The file system denied access to the object.", key.Value),
             IOException io when IsSharing(io) => StorageErrors.Other(
                 ProviderName, "The object is in use by another process.", SharingViolationCode, null, isTransient: true),
-            IOException => StorageErrors.Other(ProviderName, "The file system reported an error.", IoErrorCode, null, isTransient: false),
+            IOException => StorageErrors.Other(ProviderName, "The file system reported an error. DIAG " + exception, IoErrorCode, null, isTransient: false),
             _ => null,
         };
 
