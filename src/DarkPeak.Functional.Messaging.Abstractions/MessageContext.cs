@@ -35,7 +35,8 @@ public sealed record MessageContext
 
 /// <summary>
 /// Gives a message type its stable wire name. There is no fallback to the CLR type name: a name is part of the contract
-/// with every other service and must survive a rename, so a type without one is rejected when the application is built.
+/// with every other service and must survive a rename. A type without a name carries no type on the wire, which only a consumer with a
+/// single handler accepts; a consumer of several types on one queue rejects a type without a name when the application is built.
 /// A name is lower-case letters, digits, <c>.</c>, <c>_</c> and <c>-</c>, at most 128 characters.
 /// </summary>
 /// <param name="name">The wire name, such as <c>order.placed</c>.</param>
