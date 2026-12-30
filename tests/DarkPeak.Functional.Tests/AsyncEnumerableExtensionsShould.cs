@@ -25,37 +25,6 @@ public class AsyncEnumerableExtensionsShould
         yield break;
     }
 
-    // ── Map ──
-
-    [Test]
-    public async Task Map_transforms_each_element()
-    {
-        // Arrange
-        var source = ToAsyncEnumerable(1, 2, 3);
-
-        // Act
-        var result = await source.Map(x => x * 2).ToListAsync();
-
-        // Assert
-        await Assert.That(result).Count().IsEqualTo(3);
-        await Assert.That(result[0]).IsEqualTo(2);
-        await Assert.That(result[1]).IsEqualTo(4);
-        await Assert.That(result[2]).IsEqualTo(6);
-    }
-
-    [Test]
-    public async Task Map_returns_empty_for_empty_source()
-    {
-        // Arrange
-        var source = EmptyAsyncEnumerable<int>();
-
-        // Act
-        var result = await source.Map(x => x * 2).ToListAsync();
-
-        // Assert
-        await Assert.That(result).Count().IsEqualTo(0);
-    }
-
     // ── MapAsync ──
 
     [Test]
@@ -95,50 +64,6 @@ public class AsyncEnumerableExtensionsShould
         await Assert.That(result).Count().IsEqualTo(0);
     }
 
-    // ── Filter ──
-
-    [Test]
-    public async Task Filter_keeps_only_matching_elements()
-    {
-        // Arrange
-        var source = ToAsyncEnumerable(1, 2, 3, 4, 5, 6);
-
-        // Act
-        var result = await source.Filter(x => x % 2 == 0).ToListAsync();
-
-        // Assert
-        await Assert.That(result).Count().IsEqualTo(3);
-        await Assert.That(result[0]).IsEqualTo(2);
-        await Assert.That(result[1]).IsEqualTo(4);
-        await Assert.That(result[2]).IsEqualTo(6);
-    }
-
-    [Test]
-    public async Task Filter_returns_empty_when_no_elements_match()
-    {
-        // Arrange
-        var source = ToAsyncEnumerable(1, 3, 5);
-
-        // Act
-        var result = await source.Filter(x => x % 2 == 0).ToListAsync();
-
-        // Assert
-        await Assert.That(result).Count().IsEqualTo(0);
-    }
-
-    [Test]
-    public async Task Filter_returns_empty_for_empty_source()
-    {
-        // Arrange
-        var source = EmptyAsyncEnumerable<int>();
-
-        // Act
-        var result = await source.Filter(x => x % 2 == 0).ToListAsync();
-
-        // Assert
-        await Assert.That(result).Count().IsEqualTo(0);
-    }
-
     // ── FilterAsync ──
 
     [Test]
@@ -173,40 +98,6 @@ public class AsyncEnumerableExtensionsShould
             await Task.Yield();
             return x % 2 == 0;
         }).ToListAsync();
-
-        // Assert
-        await Assert.That(result).Count().IsEqualTo(0);
-    }
-
-    // ── Bind ──
-
-    [Test]
-    public async Task Bind_flattens_nested_sequences()
-    {
-        // Arrange
-        var source = ToAsyncEnumerable(1, 2, 3);
-
-        // Act
-        var result = await source.Bind(x => ToAsyncEnumerable(x, x * 10)).ToListAsync();
-
-        // Assert
-        await Assert.That(result).Count().IsEqualTo(6);
-        await Assert.That(result[0]).IsEqualTo(1);
-        await Assert.That(result[1]).IsEqualTo(10);
-        await Assert.That(result[2]).IsEqualTo(2);
-        await Assert.That(result[3]).IsEqualTo(20);
-        await Assert.That(result[4]).IsEqualTo(3);
-        await Assert.That(result[5]).IsEqualTo(30);
-    }
-
-    [Test]
-    public async Task Bind_returns_empty_for_empty_source()
-    {
-        // Arrange
-        var source = EmptyAsyncEnumerable<int>();
-
-        // Act
-        var result = await source.Bind(x => ToAsyncEnumerable(x, x * 10)).ToListAsync();
 
         // Assert
         await Assert.That(result).Count().IsEqualTo(0);

@@ -4,24 +4,13 @@ namespace DarkPeak.Functional.Extensions;
 
 /// <summary>
 /// Functional extension methods for <see cref="IAsyncEnumerable{T}"/>.
-/// Provides Map, Filter, Bind, Tap, Scan, Unfold, Buffer, and ForEachAsync
-/// as functional aliases and additional operations beyond what the BCL provides.
+/// Provides MapAsync, FilterAsync, BindAsync, Tap, Scan, Unfold, Buffer, and ForEachAsync
+/// as operations beyond what the BCL provides. Use the BCL Select, Where, and SelectMany
+/// operators for synchronous projections, filters, and flattening.
 /// </summary>
 public static class AsyncEnumerableExtensions
 {
     // ── Map ──
-
-    /// <summary>
-    /// Transforms each element of an async sequence using the specified mapping function.
-    /// </summary>
-    /// <typeparam name="T">The source element type.</typeparam>
-    /// <typeparam name="TResult">The result element type.</typeparam>
-    /// <param name="source">The async sequence to transform.</param>
-    /// <param name="mapper">The function to apply to each element.</param>
-    /// <returns>An async sequence of transformed elements.</returns>
-    public static IAsyncEnumerable<TResult> Map<T, TResult>(
-        this IAsyncEnumerable<T> source, Func<T, TResult> mapper) =>
-        source.Select(mapper);
 
     /// <summary>
     /// Transforms each element of an async sequence using the specified async mapping function.
@@ -46,17 +35,6 @@ public static class AsyncEnumerableExtensions
     // ── Filter ──
 
     /// <summary>
-    /// Filters elements of an async sequence based on a predicate.
-    /// </summary>
-    /// <typeparam name="T">The element type.</typeparam>
-    /// <param name="source">The async sequence to filter.</param>
-    /// <param name="predicate">The predicate to test each element.</param>
-    /// <returns>An async sequence containing only elements that satisfy the predicate.</returns>
-    public static IAsyncEnumerable<T> Filter<T>(
-        this IAsyncEnumerable<T> source, Func<T, bool> predicate) =>
-        source.Where(predicate);
-
-    /// <summary>
     /// Filters elements of an async sequence based on an async predicate.
     /// </summary>
     /// <typeparam name="T">The element type.</typeparam>
@@ -79,18 +57,6 @@ public static class AsyncEnumerableExtensions
     }
 
     // ── Bind (FlatMap) ──
-
-    /// <summary>
-    /// Projects each element to an async sequence and flattens the results.
-    /// </summary>
-    /// <typeparam name="T">The source element type.</typeparam>
-    /// <typeparam name="TResult">The result element type.</typeparam>
-    /// <param name="source">The async sequence to project.</param>
-    /// <param name="binder">The function that returns an async sequence for each element.</param>
-    /// <returns>A flattened async sequence.</returns>
-    public static IAsyncEnumerable<TResult> Bind<T, TResult>(
-        this IAsyncEnumerable<T> source, Func<T, IAsyncEnumerable<TResult>> binder) =>
-        source.SelectMany(binder);
 
     /// <summary>
     /// Projects each element to an async sequence using an async selector and flattens the results.
