@@ -50,7 +50,7 @@ internal abstract class ConsumerHost : BackgroundService
         Services = services;
         Options = options;
         Logger = services.Loggers.CreateLogger(MessagingTelemetry.LoggerCategory);
-        _gate = services.Registry.Register(options.ConsumerName);
+        _gate = services.Registry.Register(options.ConsumerName, options.Queue);
     }
 
     protected ConsumerServices Services { get; }

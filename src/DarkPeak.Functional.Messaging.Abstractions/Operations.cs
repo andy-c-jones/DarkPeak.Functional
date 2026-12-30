@@ -1,13 +1,14 @@
 namespace DarkPeak.Functional.Messaging;
 
 /// <summary>A consumer's state, with who and what is holding it back.</summary>
+/// <param name="Queue">The queue, topic or subscription the consumer reads. Operations on its dead letters use it.</param>
 /// <param name="State">The transport's state for the consumer.</param>
 /// <param name="Since">When it entered that state.</param>
 /// <param name="PausedManually">Whether an operator paused it (or stop-the-line did).</param>
 /// <param name="PausedByCircuitUntil">Until when an open circuit pauses it, if one does.</param>
 /// <param name="LastError">The last error the transport reported, if any.</param>
 public sealed record ConsumerStatus(
-    ConsumerState State, DateTimeOffset Since, bool PausedManually, DateTimeOffset? PausedByCircuitUntil, Error? LastError = null)
+    string Queue, ConsumerState State, DateTimeOffset Since, bool PausedManually, DateTimeOffset? PausedByCircuitUntil, Error? LastError = null)
 {
     /// <summary>Gets a value indicating whether the consumer is paused, for whatever reason.</summary>
     public bool IsPaused => State == ConsumerState.Paused;

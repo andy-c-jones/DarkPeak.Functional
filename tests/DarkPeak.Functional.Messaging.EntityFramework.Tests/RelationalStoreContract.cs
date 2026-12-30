@@ -91,7 +91,7 @@ public abstract class RelationalStoreContract : OutboxStoreContract
         await using var harness = await CreateStoreAsync();
         await harness.AddAsync(Entry("one"));
         await using var db = await harness.OpenAsync();
-        var cause = new PublishError { Message = "offline", Metadata = new() { ["secret"] = "private" } };
+        var cause = new PublishError { Message = "offline", Metadata = new Dictionary<string, object> { ["secret"] = "private" } };
         var first = await ClaimOneAsync();
         (await harness.Store.RescheduleAsync("one", first.LeaseToken, TimeSpan.Zero, cause.AsTransient(), CancellationToken.None))
             .GetValueOrThrow();

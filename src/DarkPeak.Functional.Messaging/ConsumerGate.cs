@@ -8,7 +8,7 @@ namespace DarkPeak.Functional.Messaging;
 /// handle runs off the delivery path, because a transport may wait for in-flight deliveries when it pauses. A delivery that reaches the
 /// runtime while the gate is closed waits for it to reopen.
 /// </summary>
-internal sealed class ConsumerGate(string name, TimeProvider time, ILogger logger)
+internal sealed class ConsumerGate(string name, string queue, TimeProvider time, ILogger logger)
 {
     private readonly SemaphoreSlim _mutex = new(1, 1);
     private readonly Lock _state = new();
@@ -69,7 +69,7 @@ internal sealed class ConsumerGate(string name, TimeProvider time, ILogger logge
         {
             var state = handle?.State ?? ConsumerState.Stopped;
             return new ConsumerStatus(
-                state, handle?.Since ?? now, _manual || _lineStopped, _circuitUntil > now ? _circuitUntil : null, handle?.LastError);
+                queue, state, handle?.Since ?? now, _manual || _lineStopped, _circuitUntil > now ? _circuitUntil : null, handle?.LastError);
         }
     }
 
@@ -148,7 +148,7 @@ internal sealed class ConsumerRegistry(TimeProvider time, MessagingLoggers logge
     private readonly ConcurrentDictionary<string, ConsumerGate> _gates = new();
     private readonly ILogger _logger = loggers.Factory.CreateLogger(MessagingTelemetry.LoggerCategory);
 
-    internal ConsumerGate Register(string name) => _gates.GetOrAdd(name, _ => new ConsumerGate(name, time, _logger));
+    internal ConsumerGate Register(string name, string queue) => _gates.GetOrAdd(name, _ => new ConsumerGate(name, queue, time, _logger));
 
     public IReadOnlyCollection<string> Consumers => [.. _gates.Keys];
 
