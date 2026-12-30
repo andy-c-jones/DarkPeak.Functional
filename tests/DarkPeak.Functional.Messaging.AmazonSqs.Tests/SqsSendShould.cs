@@ -362,35 +362,213 @@ public sealed class SqsSendShould
     }
 
     [Test]
-    public async Task Refuse_the_messages_of_a_batch_that_cannot_be_sent_and_send_the_rest()
+    public async Task Stop_a_FIFO_key_at_a_message_that_is_refused_before_it_is_sent_and_send_everything_else()
     {
         await using var rig = Rig.Create();
         var queue = rig.Queue(fifo: true);
 
         var results = await rig.Transport.SendBatchAsync(
-            [Message(queue, "a-1", "k"), Message(queue, "no-key"), Message(queue, "late", "k") with { DeliverAfter = TimeSpan.FromSeconds(3) }, Message(queue, "a-2", "k")],
+            [
+                Message(queue, "a-1", "k"),
+                Message(queue, "no-key"),
+                Message(queue, "a-2", "k") with { DeliverAfter = TimeSpan.FromSeconds(3) },
+                Message(queue, "a-3", "k"),
+                Message(queue, "b-1", "j"),
+                Message(queue, "b-2", "j"),
+            ],
             CancellationToken.None);
 
-        await Assert.That(results.Select(static result => result.IsSuccess)).IsEquivalentTo([true, false, false, true], TUnit.Assertions.Enums.CollectionOrdering.Matching);
-        await Assert.That(results[1] is Failure<Unit, Error>(PublishError { Code: "ORDERING_KEY_REQUIRED" })).IsTrue();
-        await Assert.That(results[2] is Failure<Unit, Error>(PublishError { Code: PublishError.DeliverAfterUnsupportedCode })).IsTrue();
-        await Assert.That(rig.Broker.Messages(queue).Select(static message => message.GroupId!)).IsEquivalentTo(["k", "k"], TUnit.Assertions.Enums.CollectionOrdering.Matching);
+        await Assert.That(Describe(results)).IsEqualTo("ok, ORDERING_KEY_REQUIRED, DELIVER_AFTER_UNSUPPORTED, ORDER_BLOCKED, ok, ok");
+        await Assert.That(Sent(rig, queue)).IsEquivalentTo(["a-1", "b-1", "b-2"], TUnit.Assertions.Enums.CollectionOrdering.Any);
+        await Assert.That(Sent(rig, queue).Where(static id => id.StartsWith("a-", StringComparison.Ordinal))).IsEquivalentTo(["a-1"]);
     }
 
     [Test]
-    public async Task Keep_the_order_of_a_batch_on_a_FIFO_queue()
+    public async Task Send_nothing_of_a_FIFO_key_whose_first_message_is_refused_and_block_a_later_one_that_is_refused_too()
+    {
+        await using var rig = Rig.Create();
+        var queue = rig.Queue(fifo: true);
+        var delayed = TimeSpan.FromSeconds(3);
+
+        var results = await rig.Transport.SendBatchAsync(
+            [
+                Message(queue, "a-1", "k") with { DeliverAfter = delayed },
+                Message(queue, "a-2", "k"),
+                Message(queue, "a-3", "k") with { DeliverAfter = delayed },
+                Message(queue, "b-1", "j"),
+            ],
+            CancellationToken.None);
+
+        await Assert.That(Describe(results)).IsEqualTo("DELIVER_AFTER_UNSUPPORTED, ORDER_BLOCKED, ORDER_BLOCKED, ok");
+        await Assert.That(Sent(rig, queue)).IsEquivalentTo(["b-1"]);
+        await Assert.That(results[1] is Failure<Unit, Error>(PublishError { Destination: var destination } blocked) && destination == queue && blocked.Code == "ORDER_BLOCKED").IsTrue();
+    }
+
+    [Test]
+    public async Task Send_the_same_key_to_another_queue_and_to_a_standard_queue_while_a_FIFO_key_is_stopped()
+    {
+        await using var rig = Rig.Create();
+        var stopped = rig.Queue(fifo: true);
+        var other = rig.Queue(fifo: true);
+        var standard = rig.Queue();
+        var delayed = TimeSpan.FromSeconds(3);
+
+        var results = await rig.Transport.SendBatchAsync(
+            [
+                Message(stopped, "a-1", "k") with { DeliverAfter = delayed },
+                Message(other, "c-1", "k"),
+                Message(stopped, "a-2", "k"),
+                Message(other, "c-2", "k"),
+                Message(standard, "s-1", "k"),
+                Message(standard, "s-2", "k") with { DeliverAfter = TimeSpan.FromSeconds(2000) },
+                Message(standard, "s-3", "k"),
+            ],
+            CancellationToken.None);
+
+        await Assert.That(Describe(results)).IsEqualTo(
+            "DELIVER_AFTER_UNSUPPORTED, ok, ORDER_BLOCKED, ok, ok, DELIVER_AFTER_UNSUPPORTED, ok");
+
+        await Assert.That(Sent(rig, stopped).Count).IsEqualTo(0);
+        await Assert.That(Sent(rig, other)).IsEquivalentTo(["c-1", "c-2"]);
+        await Assert.That(Sent(rig, standard)).IsEquivalentTo(["s-1", "s-3"]);
+    }
+
+    [Test]
+    public async Task Send_the_messages_of_one_FIFO_key_one_call_at_a_time_in_order()
     {
         await using var rig = Rig.Create();
         var queue = rig.Queue(fifo: true);
 
-        await rig.Transport.SendBatchAsync(
+        var results = await rig.Transport.SendBatchAsync(
             [Message(queue, "a-1", "k"), Message(queue, "a-2", "k"), Message(queue, "a-3", "k")],
             CancellationToken.None);
 
-        var entries = rig.Broker.Requests<SendMessageBatchRequest>("SendMessageBatch").Single().Entries;
-        await Assert.That(entries.Select(static entry => entry.MessageDeduplicationId)).IsEquivalentTo(["a-1", "a-2", "a-3"], TUnit.Assertions.Enums.CollectionOrdering.Matching);
-        await Assert.That(entries.Select(static entry => entry.MessageGroupId).Distinct().Single()).IsEqualTo("k");
+        var sent = rig.Broker.Requests<SendMessageRequest>("SendMessage");
+        await Assert.That(results.All(static result => result.IsSuccess)).IsTrue();
+        await Assert.That(rig.Broker.Count("SendMessageBatch")).IsEqualTo(0);
+        await Assert.That(sent.Select(static request => request.MessageDeduplicationId)).IsEquivalentTo(["a-1", "a-2", "a-3"], TUnit.Assertions.Enums.CollectionOrdering.Matching);
+        await Assert.That(sent.Select(static request => request.MessageGroupId).Distinct().Single()).IsEqualTo("k");
     }
+
+    [Test]
+    public async Task Send_the_oldest_message_of_up_to_ten_groups_in_a_call_and_move_every_group_on_together()
+    {
+        await using var rig = Rig.Create();
+        var queue = rig.Queue(fifo: true);
+        var messages = Enumerable.Range(1, 2).SelectMany(round => Enumerable.Range(1, 12).Select(key => Message(queue, $"k{key:00}-{round}", $"k{key:00}"))).ToList();
+
+        var results = await rig.Transport.SendBatchAsync(messages, CancellationToken.None);
+
+        var calls = rig.Broker.Requests<SendMessageBatchRequest>("SendMessageBatch");
+        await Assert.That(results.All(static result => result.IsSuccess)).IsTrue();
+        await Assert.That(calls.Select(static call => call.Entries.Count)).IsEquivalentTo([10, 2, 10, 2], TUnit.Assertions.Enums.CollectionOrdering.Matching);
+        await Assert.That(calls.All(static call => call.Entries.Select(static entry => entry.MessageGroupId).Distinct().Count() == call.Entries.Count)).IsTrue();
+        await Assert.That(calls.Take(2).SelectMany(static call => call.Entries).All(static entry => entry.MessageDeduplicationId!.EndsWith("-1", StringComparison.Ordinal))).IsTrue();
+        await Assert.That(calls.Skip(2).SelectMany(static call => call.Entries).All(static entry => entry.MessageDeduplicationId!.EndsWith("-2", StringComparison.Ordinal))).IsTrue();
+    }
+
+    [Test]
+    public async Task Stop_a_FIFO_key_at_an_entry_SQS_refused_and_let_the_other_keys_go_on()
+    {
+        await using var rig = Rig.Create();
+        var queue = "small-queue.fifo";
+        rig.Broker.CreateQueue(queue, new Dictionary<string, string> { ["FifoQueue"] = "true", ["MaximumMessageSize"] = "1024" });
+
+        var results = await rig.Transport.SendBatchAsync(
+            [
+                Message(queue, "a-1", "a"),
+                Message(queue, "b-1", "b") with { Body = new byte[2000] },
+                Message(queue, "c-1", "c"),
+                Message(queue, "a-2", "a"),
+                Message(queue, "b-2", "b"),
+                Message(queue, "c-2", "c"),
+            ],
+            CancellationToken.None);
+
+        var calls = rig.Broker.Requests<SendMessageBatchRequest>("SendMessageBatch");
+        await Assert.That(Describe(results)).IsEqualTo("ok, InvalidParameterValue, ok, ok, ORDER_BLOCKED, ok");
+        await Assert.That(calls.Select(static call => call.Entries.Count)).IsEquivalentTo([3, 2], TUnit.Assertions.Enums.CollectionOrdering.Matching);
+        await Assert.That(calls.SelectMany(static call => call.Entries).Any(static entry => entry.MessageDeduplicationId == "b-2")).IsFalse();
+        await Assert.That(Sent(rig, queue)).IsEquivalentTo(["a-1", "c-1", "a-2", "c-2"], TUnit.Assertions.Enums.CollectionOrdering.Any);
+    }
+
+    [Test]
+    public async Task Hold_back_the_rest_of_a_FIFO_key_after_an_entry_the_response_does_not_confirm_and_send_it_when_the_caller_tries_again()
+    {
+        await using var rig = Rig.Create();
+        var queue = rig.Queue(fifo: true);
+        var lose = true;
+        rig.Broker.OnBatchSent = (request, response) =>
+        {
+            if (lose)
+                response.Successful.RemoveAll(entry => request.Entries.Single(sent => sent.Id == entry.Id).MessageDeduplicationId == "b-1");
+        };
+
+        var first = await rig.Transport.SendBatchAsync(
+            [Message(queue, "a-1", "a"), Message(queue, "b-1", "b"), Message(queue, "b-2", "b")],
+            CancellationToken.None);
+
+        await Assert.That(Describe(first)).IsEqualTo("ok, SEND_FAILED, ORDER_BLOCKED");
+        await Assert.That(Sent(rig, queue)).IsEquivalentTo(["a-1", "b-1"], TUnit.Assertions.Enums.CollectionOrdering.Any);
+
+        // The caller sends again from the first failure. b-1 reached the queue, and its deduplication id lets the queue absorb the repeat.
+        lose = false;
+        var again = await rig.Transport.SendBatchAsync([Message(queue, "b-1", "b"), Message(queue, "b-2", "b")], CancellationToken.None);
+
+        await Assert.That(Describe(again)).IsEqualTo("ok, ok");
+        await Assert.That(Sent(rig, queue)).IsEquivalentTo(["a-1", "b-1", "b-2"], TUnit.Assertions.Enums.CollectionOrdering.Any);
+        await Assert.That(Sent(rig, queue).Where(static id => id.StartsWith("b-", StringComparison.Ordinal))).IsEquivalentTo(["b-1", "b-2"], TUnit.Assertions.Enums.CollectionOrdering.Matching);
+    }
+
+    [Test]
+    public async Task Hold_back_the_keys_of_a_FIFO_call_that_failed_and_still_send_the_keys_of_the_next_call()
+    {
+        await using var rig = Rig.Create();
+        var queue = rig.Queue(fifo: true);
+        rig.Broker.Fail("SendMessageBatch", () => new RequestThrottledException("slow"), times: 1);
+        var messages = Enumerable.Range(1, 12).SelectMany(key => new[] { Message(queue, $"k{key:00}-1", $"k{key:00}"), Message(queue, $"k{key:00}-2", $"k{key:00}") }).ToList();
+
+        var results = await rig.Transport.SendBatchAsync(messages, CancellationToken.None);
+
+        // The first call carried the first ten keys and failed: each reports it for its oldest message and holds back the second. The other two went through.
+        await Assert.That(Describe(results.Take(20))).IsEqualTo(string.Join(", ", Enumerable.Repeat("THROTTLED, ORDER_BLOCKED", 10)));
+        await Assert.That(Describe(results.Skip(20))).IsEqualTo("ok, ok, ok, ok");
+        await Assert.That(Sent(rig, queue)).IsEquivalentTo(["k11-1", "k11-2", "k12-1", "k12-2"], TUnit.Assertions.Enums.CollectionOrdering.Any);
+    }
+
+    [Test]
+    public async Task Fail_every_valid_message_to_a_FIFO_queue_that_does_not_exist_and_let_a_refused_one_keep_its_reason()
+    {
+        await using var rig = Rig.Create();
+        var queue = "nowhere.fifo";
+
+        var results = await rig.Transport.SendBatchAsync(
+            [Message(queue, "x-1", "k"), Message(queue, "x-2", "k") with { DeliverAfter = TimeSpan.FromSeconds(3) }, Message(queue, "x-3", "k")],
+            CancellationToken.None);
+
+        await Assert.That(Describe(results)).IsEqualTo("QUEUE_NOT_FOUND, DELIVER_AFTER_UNSUPPORTED, QUEUE_NOT_FOUND");
+    }
+
+    [Test]
+    public async Task Not_hold_a_standard_queue_back_for_a_message_it_refused()
+    {
+        await using var rig = Rig.Create();
+        var queue = rig.Queue();
+
+        var results = await rig.Transport.SendBatchAsync(
+            [Message(queue, "m-1", "k"), Message(queue, "m-2", "k") with { DeliverAfter = TimeSpan.FromSeconds(2000) }, Message(queue, "m-3", "k")],
+            CancellationToken.None);
+
+        await Assert.That(Describe(results)).IsEqualTo("ok, DELIVER_AFTER_UNSUPPORTED, ok");
+        await Assert.That(Sent(rig, queue)).IsEquivalentTo(["m-1", "m-3"], TUnit.Assertions.Enums.CollectionOrdering.Matching);
+    }
+
+    private static string Describe(IEnumerable<Result<Unit, Error>> results) =>
+        string.Join(", ", results.Select(static result => result is Failure<Unit, Error>(var error) ? error.Code ?? "?" : "ok"));
+
+    // The logical ids of the messages on a fake queue, in the order they were sent.
+    private static IReadOnlyList<string> Sent(Rig rig, string queue) =>
+        [.. rig.Broker.Messages(queue).Select(static message => System.Text.Json.JsonDocument.Parse(message.Body).RootElement.GetProperty("id").GetString()!)];
 
     [Test]
     public async Task Split_a_batch_that_is_too_large_for_one_call_by_size()

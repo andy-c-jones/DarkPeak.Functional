@@ -112,6 +112,12 @@ public sealed class FakeSqsBroker
     /// </summary>
     public Action<Message>? OnReceived { get; set; }
 
+    /// <summary>
+    /// Gets or sets a hook that can change the answer of each <c>SendMessageBatch</c> after the broker accepted its entries, for example to leave an
+    /// entry out of it, as a response that was cut short or lost would: the message is in the queue and the caller was not told.
+    /// </summary>
+    public Action<SendMessageBatchRequest, SendMessageBatchResponse>? OnBatchSent { get; set; }
+
     /// <summary>Gets a snapshot of every call received so far.</summary>
     public IReadOnlyList<SqsCall> Calls
     {
@@ -429,6 +435,7 @@ public sealed class FakeSqsBroker
             }
 
             Notify();
+            OnBatchSent?.Invoke(request, response);
             return response;
         }
     }

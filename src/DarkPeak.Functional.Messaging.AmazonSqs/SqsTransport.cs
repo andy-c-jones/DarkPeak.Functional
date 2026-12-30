@@ -103,42 +103,56 @@ public sealed class SqsTransport : IMessageTransport, IRequestReplyTransport, ID
     }
 
     /// <inheritdoc />
+    /// <remarks>
+    /// <para>
+    /// The results are in the order of the messages. A standard queue takes the messages in calls of up to ten (and of at most
+    /// <see cref="SqsOptions.MaxMessageBytes"/>), and each message succeeds or fails on its own.
+    /// </para>
+    /// <para>
+    /// A FIFO queue keeps the order of a message group, so the messages of one ordering key to one queue go out in order and stop at the first
+    /// failure, whoever refuses the message: the transport before sending (no ordering key, a delivery delay, a message that is too large) or
+    /// the service. The first failure keeps its own error, every later message of that key gets <c>ORDER_BLOCKED</c> and is not sent, the messages
+    /// before it were sent, and other keys, other queues and standard queues are not held back. SQS is not atomic and reports each entry of a
+    /// batch on its own without stopping at a failed one, so a call carries at most one message of a group, the oldest one that is still
+    /// unsent, and the next one goes only once the call confirmed it. A call carries up to ten groups: that is the price in throughput, many
+    /// keys cost one call per ten, and one key costs one call per message. A queue that cannot be resolved, or a destination that fails as a
+    /// whole, fails every valid message of it with that one error, and a message the transport had already refused keeps its own reason.
+    /// </para>
+    /// </remarks>
     public async Task<IReadOnlyList<Result<Unit, Error>>> SendBatchAsync(
         IReadOnlyList<OutboundMessage> messages, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(messages);
         var results = new Result<Unit, Error>[messages.Count];
-        var pending = new List<(int Index, string Destination, Prepared Prepared)>(messages.Count);
+        var candidates = new List<Candidate>(messages.Count);
         for (var i = 0; i < messages.Count; i++)
         {
             try
             {
                 var (prepared, refused) = Prepare(messages[i]);
-                if (refused is not null)
-                    results[i] = Result.Failure<Unit, Error>(refused);
-                else
-                    pending.Add((i, messages[i].Destination, prepared!));
+                candidates.Add(new Candidate(i, messages[i], prepared, refused));
             }
             catch (Exception exception) when (exception is not OperationCanceledException)
             {
-                results[i] = Result.Failure<Unit, Error>(Failure(exception, messages[i].Destination));
+                candidates.Add(new Candidate(i, messages[i], null, Failure(exception, messages[i].Destination)));
             }
         }
 
-        foreach (var destination in pending.GroupBy(static item => item.Destination, StringComparer.Ordinal))
+        foreach (var destination in candidates.GroupBy(static item => item.Source.Destination, StringComparer.Ordinal))
         {
             var items = destination.ToList();
             try
             {
                 if (await _context.Queues.TryResolveAsync(destination.Key, cancellationToken) is not { } queue)
                 {
-                    foreach (var item in items)
-                        results[item.Index] = Result.Failure<Unit, Error>(NotFound(destination.Key));
-
+                    FailDestination(items, NotFound(destination.Key), results);
                     continue;
                 }
 
-                await SendChunksAsync(queue, destination.Key, items, results, cancellationToken);
+                if (IsFifo(destination.Key))
+                    await SendOrderedAsync(queue, destination.Key, items, results, cancellationToken);
+                else
+                    await SendUnorderedAsync(queue, destination.Key, items, results, cancellationToken);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
@@ -146,8 +160,7 @@ public sealed class SqsTransport : IMessageTransport, IRequestReplyTransport, ID
             }
             catch (Exception exception)
             {
-                foreach (var item in items.Where(item => results[item.Index] is null))
-                    results[item.Index] = Result.Failure<Unit, Error>(Failure(exception, destination.Key));
+                FailDestination(items, Failure(exception, destination.Key), results);
             }
         }
 
@@ -256,10 +269,151 @@ public sealed class SqsTransport : IMessageTransport, IRequestReplyTransport, ID
 
     private sealed record Prepared(SqsPacked Packed, string? GroupId, string? DeduplicationId, int? DelaySeconds);
 
+    // A message of a batch with what the transport made of it before sending: the request to send, or the reason it refused to send it.
+    private sealed record Candidate(int Index, OutboundMessage Source, Prepared? Prepared, PublishError? Refused);
+
+    private static bool IsFifo(string destination) => SqsQueues.NameOf(destination).EndsWith(".fifo", StringComparison.Ordinal);
+
+    // A destination that fails as a whole (the queue is missing, resolving it failed): nothing was sent, so the valid messages share the one
+    // error, and a message that was refused before keeps its own reason, which says more.
+    private static void FailDestination(List<Candidate> items, PublishError error, Result<Unit, Error>[] results)
+    {
+        foreach (var item in items)
+            results[item.Index] ??= Result.Failure<Unit, Error>(item.Refused ?? error);
+    }
+
+    private async Task SendUnorderedAsync(
+        SqsQueue queue, string destination, List<Candidate> items, Result<Unit, Error>[] results, CancellationToken cancellationToken)
+    {
+        var pending = new List<(int Index, string Destination, Prepared Prepared)>(items.Count);
+        foreach (var item in items)
+        {
+            if (item.Prepared is { } prepared)
+                pending.Add((item.Index, destination, prepared));
+            else
+                results[item.Index] = Result.Failure<Unit, Error>(item.Refused!);
+        }
+
+        try
+        {
+            await SendChunksAsync(queue, destination, pending, results, cancellationToken);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception exception)
+        {
+            var error = Failure(exception, destination);
+            foreach (var item in pending.Where(item => results[item.Index] is null))
+                results[item.Index] = Result.Failure<Unit, Error>(error);
+        }
+    }
+
+    // A FIFO queue: one lane per message group, each lane in the order the messages were given. A round sends the head of every lane, up to ten
+    // heads in a call, and waits for the answer of every entry before it moves a lane on. A head that was refused, was not accepted or was not
+    // confirmed ends its lane: the messages behind it are not sent, and say so.
+    private async Task SendOrderedAsync(
+        SqsQueue queue, string destination, List<Candidate> items, Result<Unit, Error>[] results, CancellationToken cancellationToken)
+    {
+        var lanes = new List<Queue<Candidate>>();
+        var byGroup = new Dictionary<string, Queue<Candidate>>(StringComparer.Ordinal);
+        foreach (var item in items)
+        {
+            if (string.IsNullOrEmpty(item.Source.OrderingKey))
+            {
+                // Without a message group there is no order to keep, and the message cannot be sent: it fails alone.
+                results[item.Index] = Result.Failure<Unit, Error>(item.Refused ?? RequiresKey(destination));
+                continue;
+            }
+
+            var group = SqsEnvelope.BrokerId(item.Source.OrderingKey);
+            if (!byGroup.TryGetValue(group, out var lane))
+            {
+                lane = new Queue<Candidate>();
+                byGroup[group] = lane;
+                lanes.Add(lane);
+            }
+
+            lane.Enqueue(item);
+        }
+
+        try
+        {
+            while (lanes.Count > 0)
+            {
+                var heads = new List<(int Index, string Destination, Prepared Prepared)>(lanes.Count);
+                foreach (var lane in lanes.ToArray())
+                {
+                    var head = lane.Peek();
+                    if (head.Prepared is { } prepared)
+                    {
+                        heads.Add((head.Index, destination, prepared));
+                        continue;
+                    }
+
+                    results[head.Index] = Result.Failure<Unit, Error>(head.Refused ?? RequiresKey(destination));
+                    EndLane(lane, lanes, results, destination);
+                }
+
+                if (heads.Count == 0)
+                    continue;
+
+                await SendChunksAsync(queue, destination, heads, results, cancellationToken);
+                foreach (var lane in lanes.ToArray())
+                {
+                    var head = lane.Peek();
+                    if (results[head.Index] is Success<Unit, Error>)
+                    {
+                        lane.Dequeue();
+                        if (lane.Count == 0)
+                            lanes.Remove(lane);
+                    }
+                    else
+                    {
+                        EndLane(lane, lanes, results, destination);
+                    }
+                }
+            }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception exception)
+        {
+            // Nothing more is sent. What was not answered yet is not known to be sent, so the oldest message of a lane reports the failure and
+            // the ones behind it say they were held back.
+            var error = Failure(exception, destination);
+            foreach (var lane in lanes)
+            {
+                var failed = false;
+                foreach (var item in lane.Where(item => results[item.Index] is null))
+                {
+                    results[item.Index] = Result.Failure<Unit, Error>(failed ? SqsErrors.Blocked(destination) : error);
+                    failed = true;
+                }
+            }
+        }
+    }
+
+    // The head of the lane has its result. Every message behind it is held back, and the lane is done.
+    private static void EndLane(Queue<Candidate> lane, List<Queue<Candidate>> lanes, Result<Unit, Error>[] results, string destination)
+    {
+        lane.Dequeue();
+        while (lane.TryDequeue(out var held))
+            results[held.Index] = Result.Failure<Unit, Error>(SqsErrors.Blocked(destination));
+
+        lanes.Remove(lane);
+    }
+
+    private static PublishError RequiresKey(string destination) =>
+        SqsErrors.Publish(destination, SqsErrors.OrderingKeyRequired, $"The FIFO queue {destination} needs an ordering key: its message group.");
+
     private (Prepared? Prepared, PublishError? Refused) Prepare(OutboundMessage message)
     {
         var destination = message.Destination;
-        var fifo = SqsQueues.NameOf(destination).EndsWith(".fifo", StringComparison.Ordinal);
+        var fifo = IsFifo(destination);
         int? delay = null;
         if (message.DeliverAfter is { } wait && wait > TimeSpan.Zero)
         {

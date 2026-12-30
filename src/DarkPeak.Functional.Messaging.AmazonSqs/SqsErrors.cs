@@ -21,6 +21,7 @@ internal static class SqsErrors
     public const string SendFailed = "SEND_FAILED";
     public const string MessageTooLarge = "MESSAGE_TOO_LARGE";
     public const string OrderingKeyRequired = "ORDERING_KEY_REQUIRED";
+    public const string OrderBlocked = "ORDER_BLOCKED";
     public const string ServiceFailure = "SQS_ERROR";
     public const string ClientFailure = "SQS_CLIENT_ERROR";
     public const string TimedOut = "TIMEOUT";
@@ -119,6 +120,12 @@ internal static class SqsErrors
 
     public static PublishError Publish(string destination, string code, string message) =>
         new() { Message = message, Code = code, Destination = destination };
+
+    // A message that was not sent because an earlier message of its ordering key was not accepted: a newer message must never overtake it.
+    public static PublishError Blocked(string destination) => Publish(
+        destination,
+        OrderBlocked,
+        $"Amazon SQS was not sent the message for {destination}: an earlier message with the same ordering key was not accepted, and a newer one must never overtake it.");
 
     public static PublishError ToPublishError(Exception exception, string destination)
     {
