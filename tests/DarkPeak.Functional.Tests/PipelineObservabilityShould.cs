@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using TUnit.Assertions.Enums;
 using static DarkPeak.Functional.Pipeline;
 
 namespace DarkPeak.Functional.Tests;
@@ -41,7 +42,7 @@ public class PipelineObservabilityShould
 
         await Assert.That(result).IsTypeOf<Success<int, Error>>();
         await Assert.That(observer.Events).IsEquivalentTo(
-            ["start parse", "done parse", "start double", "done double"]);
+            ["start parse", "done parse", "start double", "done double"], CollectionOrdering.Matching);
         await Assert.That(observer.Completed[0].Step)
             .IsEqualTo(new PipelineStep("checkout", "parse", 1));
         await Assert.That(observer.Completed[1].Step)
@@ -61,7 +62,7 @@ public class PipelineObservabilityShould
 
         pipeline(1);
 
-        await Assert.That(observer.Completed.Select(c => c.Step.StepName)).IsEquivalentTo(["step_1", "step_2"]);
+        await Assert.That(observer.Completed.Select(c => c.Step.StepName)).IsEquivalentTo(["step_1", "step_2"], CollectionOrdering.Matching);
         await Assert.That(observer.Completed[0].Step.PipelineName).IsNull();
     }
 
@@ -77,7 +78,7 @@ public class PipelineObservabilityShould
 
         pipeline(0);
 
-        await Assert.That(observer.Completed.Select(c => c.Step.StepName)).IsEquivalentTo(["first", "second"]);
+        await Assert.That(observer.Completed.Select(c => c.Step.StepName)).IsEquivalentTo(["first", "second"], CollectionOrdering.Matching);
     }
 
     [Test]
@@ -94,7 +95,8 @@ public class PipelineObservabilityShould
         var result = pipeline(1);
 
         await Assert.That(result).IsTypeOf<Failure<int, Error>>();
-        await Assert.That(observer.Events).IsEquivalentTo(["start ok", "done ok", "start reject", "failed reject"]);
+        await Assert.That(observer.Events).IsEquivalentTo(
+            ["start ok", "done ok", "start reject", "failed reject"], CollectionOrdering.Matching);
         await Assert.That(observer.Completed[1].Error).IsEqualTo(Rejected);
     }
 
@@ -112,7 +114,7 @@ public class PipelineObservabilityShould
 
         pipeline(1);
 
-        await Assert.That(calls).IsEquivalentTo(["first", "second", "first", "second"]);
+        await Assert.That(calls).IsEquivalentTo(["first", "second", "first", "second"], CollectionOrdering.Matching);
     }
 
     [Test]
@@ -134,7 +136,8 @@ public class PipelineObservabilityShould
 
         await Assert.That(result.GetValueOrThrow()).IsEqualTo(3);
         await Assert.That(observer.Events).IsEquivalentTo(
-            ["start sync", "done sync", "start async", "done async", "start after", "done after"]);
+            ["start sync", "done sync", "start async", "done async", "start after", "done after"],
+            CollectionOrdering.Matching);
     }
 
     [Test]

@@ -1,4 +1,5 @@
 using Microsoft.Extensions.Logging;
+using TUnit.Assertions.Enums;
 
 namespace DarkPeak.Functional.Logging.Tests;
 
@@ -49,7 +50,7 @@ public class PipelineLoggingExtensionsShould
 
         pipeline(1);
 
-        await Assert.That(logger.Entries.Select(e => e.EventId.Id)).IsEquivalentTo([4, 5, 4, 6]);
+        await Assert.That(logger.Entries.Select(e => e.EventId.Id)).IsEquivalentTo([4, 5, 4, 6], CollectionOrdering.Matching);
 
         var failed = logger.Entries[3];
         await Assert.That(failed.Level).IsEqualTo(LogLevel.Warning);
@@ -92,7 +93,7 @@ public class PipelineLoggingExtensionsShould
 
         await Assert.That(result.GetValueOrThrow()).IsEqualTo(2);
         await Assert.That(logger.Entries.Select(e => (string)e.Properties["StepName"]!))
-            .IsEquivalentTo(["sync", "sync", "later", "later"]);
+            .IsEquivalentTo(["sync", "sync", "later", "later"], CollectionOrdering.Matching);
     }
 
     [Test]

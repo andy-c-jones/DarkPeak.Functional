@@ -1,4 +1,5 @@
 using Microsoft.Extensions.Logging;
+using TUnit.Assertions.Enums;
 
 namespace DarkPeak.Functional.Logging.Tests;
 
@@ -115,15 +116,16 @@ public class PolicyLoggingExtensionsShould
         breaker.Execute(() => Result.Success<int, Error>(1));
 
         await Assert.That(logger.Entries.Select(entry => entry.Level)).IsEquivalentTo(
-            [LogLevel.Warning, LogLevel.Information, LogLevel.Information]);
+            [LogLevel.Warning, LogLevel.Information, LogLevel.Information], CollectionOrdering.Matching);
         await Assert.That(logger.Entries.Select(entry => entry.Message)).IsEquivalentTo(
         [
             "Circuit breaker state changed from Closed to Open",
             "Circuit breaker state changed from Open to HalfOpen",
             "Circuit breaker state changed from HalfOpen to Closed",
-        ]);
+        ], CollectionOrdering.Matching);
         await Assert.That(userTransitions).IsEquivalentTo(
-            [CircuitBreakerState.Open, CircuitBreakerState.HalfOpen, CircuitBreakerState.Closed]);
+            [CircuitBreakerState.Open, CircuitBreakerState.HalfOpen, CircuitBreakerState.Closed],
+            CollectionOrdering.Matching);
     }
 
     #endregion
@@ -184,7 +186,7 @@ public class PolicyLoggingExtensionsShould
         await policy.ExecuteAsync<int>(_ => Task.FromResult(Result.Failure<int, Error>(ServiceDown)));
 
         await Assert.That(logger.Entries.Select(entry => entry.EventId.Name!)).IsEquivalentTo(
-            ["RetryAttemptFailed", "CircuitBreakerStateChanged"]);
+            ["RetryAttemptFailed", "CircuitBreakerStateChanged"], CollectionOrdering.Matching);
     }
 
     [Test]

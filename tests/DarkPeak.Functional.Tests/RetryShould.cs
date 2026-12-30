@@ -1,4 +1,5 @@
 using DarkPeak.Functional;
+using TUnit.Assertions.Enums;
 
 namespace DarkPeak.Functional.Tests;
 
@@ -254,7 +255,7 @@ public class RetryShould
                 new ExternalServiceError { Message = "fail" }));
 
         await Assert.That(delays).IsEquivalentTo(
-            [TimeSpan.FromMilliseconds(1), TimeSpan.FromMilliseconds(2)]);
+            [TimeSpan.FromMilliseconds(1), TimeSpan.FromMilliseconds(2)], CollectionOrdering.Matching);
     }
 
     [Test]
@@ -269,7 +270,7 @@ public class RetryShould
             .ExecuteAsync(() => Task.FromResult(Result.Failure<int, Error>(
                 new ExternalServiceError { Message = "fail" })));
 
-        await Assert.That(calls).IsEquivalentTo(["first:1", "second:1", "third:1"]);
+        await Assert.That(calls).IsEquivalentTo(["first:1", "second:1", "third:1"], CollectionOrdering.Matching);
     }
 
     [Test]
@@ -287,7 +288,7 @@ public class RetryShould
         await policy.ExecuteAsync<int>(_ => Task.FromResult(Result.Failure<int, Error>(
             new ExternalServiceError { Message = "fail" })));
 
-        await Assert.That(calls).IsEquivalentTo(["first", "second"]);
+        await Assert.That(calls).IsEquivalentTo(["first", "second"], CollectionOrdering.Matching);
     }
 
     #endregion

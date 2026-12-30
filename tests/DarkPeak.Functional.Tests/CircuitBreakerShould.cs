@@ -1,4 +1,5 @@
 using DarkPeak.Functional;
+using TUnit.Assertions.Enums;
 
 namespace DarkPeak.Functional.Tests;
 
@@ -285,7 +286,7 @@ public class CircuitBreakerShould
         breaker.Execute(() => Result.Failure<int, Error>(
             new ExternalServiceError { Message = "fail" }));
 
-        await Assert.That(calls).IsEquivalentTo(["first:Open", "second:Open"]);
+        await Assert.That(calls).IsEquivalentTo(["first:Open", "second:Open"], CollectionOrdering.Matching);
     }
 
     #endregion

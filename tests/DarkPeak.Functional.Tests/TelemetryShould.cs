@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Diagnostics.Metrics;
 using DarkPeak.Functional.Extensions;
+using TUnit.Assertions.Enums;
 
 namespace DarkPeak.Functional.Tests;
 
@@ -192,7 +193,7 @@ public class TelemetryShould
             .ToList();
 
         await Assert.That(transitions).IsEquivalentTo(
-            [("closed", "open"), ("open", "half_open"), ("half_open", "closed")]);
+            [("closed", "open"), ("open", "half_open"), ("half_open", "closed")], CollectionOrdering.Matching);
     }
 
     [Test]

@@ -1,4 +1,5 @@
 using DarkPeak.Functional;
+using TUnit.Assertions.Enums;
 
 namespace DarkPeak.Functional.Tests;
 
@@ -236,7 +237,7 @@ public class BulkheadPolicyShould
         await task1;
 
         await Assert.That(result2.IsFailure).IsTrue();
-        await Assert.That(calls).IsEquivalentTo(["first", "second:1:0"]);
+        await Assert.That(calls).IsEquivalentTo(["first", "second:1:0"], CollectionOrdering.Matching);
     }
 
     #endregion

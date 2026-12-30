@@ -1,4 +1,5 @@
 using Microsoft.Extensions.Logging;
+using TUnit.Assertions.Enums;
 
 namespace DarkPeak.Functional.Logging.Tests;
 
@@ -25,7 +26,7 @@ public class ValidationLoggingExtensionsShould
         await Assert.That(entry.Properties["OrderId"]).IsEqualTo(5);
         await Assert.That(entry.Properties["ErrorCount"]).IsEqualTo(2);
         await Assert.That((string[])entry.Properties["Errors"]!).IsEquivalentTo(
-            ["Name is required", "Quantity must be positive"]);
+            ["Name is required", "Quantity must be positive"], CollectionOrdering.Matching);
     }
 
     [Test]
