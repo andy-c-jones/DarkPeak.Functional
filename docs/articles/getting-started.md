@@ -2,6 +2,10 @@
 
 DarkPeak.Functional is a functional programming library for .NET that provides monadic types and railway-oriented programming patterns.
 
+## Requirements
+
+Version 2.0 targets .NET 11 (`net11.0`) and relies on C# 15, the default language version for .NET 11. Projects that still target .NET 10 should use the 1.x packages. If you are upgrading, read [Migrating to 2.0](migrating-to-2.0.md).
+
 ## Installation
 
 ```bash
@@ -12,15 +16,16 @@ dotnet add package DarkPeak.Functional
 
 ### Core Functional Types
 
-The library provides four monadic types plus `OneOf`, each serving a different purpose:
+The library provides four monadic types, each serving a different purpose:
 
 | Type | Purpose | Error Handling |
 |------|---------|----------------|
 | `Option<T>` | Represents a value that may or may not exist | No error info — just presence/absence |
 | `Result<T, TError>` | Represents success or failure | Single error, short-circuits on first failure |
 | `Either<TLeft, TRight>` | Represents one of two possible values | No bias — both sides are equally valid |
-| `OneOf<T1, ..., Tn>` | Represents one of 2-8 possible values | No bias — every case is explicit and valid |
 | `Validation<T, TError>` | Represents valid or invalid with errors | Accumulates all errors |
+
+For a value that can be one of several unrelated types, declare a C# 15 `union` in your own code; see [Migrating to 2.0](migrating-to-2.0.md#replacing-oneof-with-c-unions).
 
 ### Railway-Oriented Programming
 
@@ -47,9 +52,23 @@ var message = result.Match(
     none: () => "Nothing"); // "Got 84"
 ```
 
+### Exhaustive Switch Expressions
+
+`Option`, `Result`, `Either` and `Validation` are C# 15 `closed record` types, so a switch expression over their cases is exhaustive without a discard arm. If you leave a case out, the compiler reports `CS8509`:
+
+```csharp
+var text = result switch
+{
+    Some<int>(var x) => $"Got {x}",
+    None<int> => "Nothing",
+};
+```
+
+Use `Match` when you need a composable delegate, and a switch when you branch locally.
+
 ### LINQ Support
 
-The monadic types, plus `OneOf`, support LINQ query syntax:
+The monadic types support LINQ query syntax:
 
 ```csharp
 var result =
@@ -87,7 +106,7 @@ var result = await FetchUserAsync(userId)     // Task<Result<User, Error>>
 ## Namespace Layout
 
 ```
-DarkPeak.Functional              — Core types (Option, Result, Either, OneOf, Validation, Error)
+DarkPeak.Functional              — Core types (Option, Result, Either, Validation, Error)
 DarkPeak.Functional.Extensions   — Extension methods (type conversions, task extensions, etc.)
 ```
 
@@ -96,7 +115,6 @@ DarkPeak.Functional.Extensions   — Extension methods (type conversions, task e
 - [Option](option.md) — Eliminating null reference exceptions
 - [Result](result.md) — Railway-oriented error handling
 - [Either](either.md) — Symmetric dual-value type
-- [OneOf](oneof.md) — Discriminated unions with multiple valid cases
 - [Validation](validation.md) — Error accumulation
 - [Retry](retry.md) — Configurable retry policies
 - [Memoize](memoize.md) — Function caching

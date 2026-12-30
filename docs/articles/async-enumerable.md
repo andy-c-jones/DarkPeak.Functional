@@ -4,34 +4,36 @@ Functional extension methods for `IAsyncEnumerable<T>` and its combinations with
 
 ## Plain Stream Operations
 
-### Map / MapAsync
+For synchronous projections, filters and flattening, use the .NET async LINQ operators `Select`, `Where` and `SelectMany` directly. The extensions below add asynchronous delegates, side effects, accumulation, generation and batching.
 
-Transform each element. `Map` delegates to `Select`; `MapAsync` supports async mapping functions:
+### MapAsync
+
+Transform each element with an async mapping function. For a synchronous mapping, use `Select`:
 
 ```csharp
 using DarkPeak.Functional.Extensions;
 
-var doubled = source.Map(x => x * 2);
+var doubled = source.Select(x => x * 2);
 
 var enriched = source.MapAsync(async x => await EnrichAsync(x));
 ```
 
-### Filter / FilterAsync
+### FilterAsync
 
-Keep elements that match a predicate. `Filter` delegates to `Where`; `FilterAsync` supports async predicates:
+Keep elements that match an async predicate. For a synchronous predicate, use `Where`:
 
 ```csharp
-var positives = source.Filter(x => x > 0);
+var positives = source.Where(x => x > 0);
 
 var valid = source.FilterAsync(async x => await IsValidAsync(x));
 ```
 
-### Bind / BindAsync
+### BindAsync
 
-Project each element to a sub-stream and flatten (monadic bind / flatMap). `Bind` delegates to `SelectMany`; `BindAsync` supports async projections:
+Project each element to a sub-stream with an async projection and flatten (monadic bind / flatMap). For a synchronous projection, use `SelectMany`:
 
 ```csharp
-var expanded = source.Bind(x => GetChildrenAsync(x));
+var expanded = source.SelectMany(x => GetChildrenAsync(x));
 
 var resolved = source.BindAsync(async x =>
 {
@@ -47,7 +49,7 @@ Execute a side-effect for each element without modifying the stream. Useful for 
 ```csharp
 var logged = source
     .Tap(x => Console.WriteLine($"Processing: {x}"))
-    .Map(x => Transform(x));
+    .Select(x => Transform(x));
 
 var audited = source.TapAsync(async x => await AuditAsync(x));
 ```
@@ -98,7 +100,7 @@ var pages = AsyncEnumerableExtensions.UnfoldAsync(
 
 ### Buffer
 
-Batch elements into fixed-size chunks. The last batch may contain fewer elements:
+Batch elements into fixed-size chunks. The last batch may contain fewer elements. Unlike `Chunk`, which yields arrays, `Buffer` yields `IReadOnlyList<T>` batches:
 
 ```csharp
 var batches = source.Buffer(100);
@@ -136,7 +138,7 @@ IAsyncEnumerable<int> values = optionStream.Choose();
 
 ### ChooseMap / ChooseMapAsync
 
-Apply a function that returns an `Option` to each element, keeping only the `Some` results. More efficient than `Map` + `Choose`:
+Apply a function that returns an `Option` to each element, keeping only the `Some` results. More efficient than `Select` + `Choose`:
 
 ```csharp
 // Sync: parse strings, keep only valid integers
@@ -406,7 +408,7 @@ var allItems = AsyncEnumerableExtensions.UnfoldAsync(
                 : Option.Some((page.Items.AsEnumerable(), (string)null!)),
             failure: _ => Option.None<(IEnumerable<Item>, string)>());
     })
-    .Bind(items => items.ToAsyncEnumerable());
+    .SelectMany(items => items.ToAsyncEnumerable());
 ```
 
 ## Relationship to Sequence & Traverse

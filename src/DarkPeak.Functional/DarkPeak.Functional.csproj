@@ -1,8 +1,8 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <PackageId>DarkPeak.Functional</PackageId>
-    <Description>A functional programming library for .NET providing monadic types (Option, Result, Either, Validation) with railway-oriented programming, retry policies, circuit breaker, memoization, and MemoizeResult for caching successful results.</Description>
-    <PackageTags>functional;monad;option;result;either;validation;railway;retry;memoize;circuit-breaker;memoize-result</PackageTags>
+    <Description>A functional programming library for .NET 11 providing monadic types (Option, Result, Either, Validation) as C# 15 closed records for exhaustive pattern matching, with railway-oriented programming, retry policies, circuit breaker, memoization, and MemoizeResult for caching successful results.</Description>
+    <PackageTags>functional;monad;option;result;either;validation;railway;retry;memoize;circuit-breaker;memoize-result;pattern-matching;closed-records</PackageTags>
     <PackageReadmeFile>README.md</PackageReadmeFile>
   </PropertyGroup>
   <ItemGroup>

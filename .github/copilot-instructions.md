@@ -28,7 +28,7 @@ reportgenerator "-reports:tests/**/TestResults/*.cobertura.xml" "-targetdir:cove
 
 ## Architecture Overview
 
-This is a .NET 10 functional programming library providing monadic types for railway-oriented programming. The solution is composed of eight packable libraries and their corresponding test projects. The library targets nullable-enabled C# with strict null reference handling.
+This is a .NET 11 functional programming library providing monadic types for railway-oriented programming. All projects target `net11.0` and use C# 15 (the default language version for .NET 11); .NET 10 consumers stay on the 1.x packages. The solution is composed of eight packable libraries and their corresponding test projects. The library targets nullable-enabled C# with strict null reference handling.
 
 ### Solution Structure
 
@@ -66,7 +66,7 @@ DarkPeak.Functional/
 - **DarkPeak.Functional.HealthChecks** — Depends on `DarkPeak.Functional` and `Microsoft.Extensions.Diagnostics.HealthChecks`. Provides `IHealthCheck` implementations for circuit breakers and cache providers, with fluent `IHealthChecksBuilder` extension methods for registration. Supports tags for liveness/readiness separation.
 - **DarkPeak.Functional.Dapper** — Depends on `DarkPeak.Functional` and `Dapper`. Wraps Dapper query and execute methods in `Result<T, Error>` with typed `DatabaseError` mapping and functional transaction support via `ExecuteInTransactionAsync`.
 - **DarkPeak.Functional.EntityFramework** — Depends on `DarkPeak.Functional` and `Microsoft.EntityFrameworkCore`. Wraps EF Core `DbContext` query and save operations in `Result<T, Error>` with typed error mapping (`EntityFrameworkError`, `ConcurrencyError`, `SaveChangesError`) and functional transaction support.
-- **DarkPeak.Functional.Mediator** — Depends on `DarkPeak.Functional`, `Mediator.Abstractions`, and `Microsoft.Extensions.DependencyInjection.Abstractions`. Provides convenience interfaces (`IResultCommand<T>`, `IResultQuery<T>`, `IResultRequest<T>`), pipeline behaviors (`ResultValidationBehavior`, `ResultExceptionHandler`), and `ISender` extensions for using `Result<T, Error>` with the source-generated Mediator library.
+- **DarkPeak.Functional.Mediator** — Depends on `DarkPeak.Functional` and `Mediator.Abstractions` (`Microsoft.Extensions.DependencyInjection.Abstractions` comes from the .NET 11 shared framework, so it is not referenced as a package). Provides convenience interfaces (`IResultCommand<T>`, `IResultQuery<T>`, `IResultRequest<T>`), pipeline behaviors (`ResultValidationBehavior`, `ResultExceptionHandler`), and `ISender` extensions for using `Result<T, Error>` with the source-generated Mediator library.
 
 All packages are versioned together and released simultaneously via the manual Release workflow.
 
@@ -76,8 +76,7 @@ All packages are versioned together and released simultaneously via the manual R
 - **`Result<T, TError>`** — Represents an operation that can succeed with a value or fail with a typed error. Implementations: `Success<T, TError>`, `Failure<T, TError>`
 - **`Either<TLeft, TRight>`** — Represents a value that can be one of two types (both valid states, not success/failure). Implementations: `Left<TLeft, TRight>`, `Right<TLeft, TRight>`
 - **`Validation<T, TError>`** — Accumulates multiple errors instead of short-circuiting. Implementations: `Valid<T, TError>`, `Invalid<T, TError>`
-- **`OneOf<T1, T2, ...>`** — Type-safe discriminated union for 2–8 type parameters. Each case is stored internally by index and accessed via exhaustive `Match()`. Supports implicit conversion from each type parameter. Static factory: `OneOf.First<T1, T2>(value)`, `OneOf.Second<T1, T2>(value)`, etc.
-- **`Error`** — Abstract base record for typed errors with subtypes: `ValidationError`, `NotFoundError`, `UnauthorizedError`, `ForbiddenError`, `ConflictError`, `ExternalServiceError`, `BadRequestError`, `InternalError`, `TimeoutError`, `BulkheadRejectedError`
+- **`Error`** — Abstract base record for typed errors with subtypes: `ValidationError`, `NotFoundError`, `UnauthorizedError`, `ForbiddenError`, `ConflictError`, `ExternalServiceError`, `BadRequestError`, `InternalError`, `TimeoutError`, `BulkheadRejectedError`. `Error` stays open (not `closed`) so other packages and consumers can derive their own errors.
 - **`RetryPolicy`** — Configurable retry with backoff strategies (None, Constant, Linear, Exponential). Entry point: `Retry.WithMaxAttempts()`
 - **`CircuitBreakerPolicy`** — Circuit breaker that tracks consecutive failures and transitions between Closed, Open, and HalfOpen states to prevent cascading failures. Entry point: `CircuitBreaker.WithFailureThreshold()`. Uses a shared `CircuitBreakerStateTracker` for mutable state with `Lock`-based thread safety. Exposes current state via `GetSnapshot()`.
 - **`CircuitBreakerSnapshot`** — Point-in-time read-only snapshot of circuit breaker state: `State`, `ConsecutiveFailures`, `LastFailureTime`, `ResetTimeout`.
@@ -192,24 +191,33 @@ Integrates with the [Mediator](https://github.com/martinothamar/Mediator) source
 - **`ValidationExtensions`** — Apply (error accumulation), ZipWith (applicative combinator), Sequence, Traverse, Join (error-accumulating), ToResult/ToValidation interop
 - **`OptionExtensions`** / **`ResultExtensions`** — Collection operations (Choose, Partition, Sequence, Traverse, Join), async variants (SequenceAsync, TraverseAsync, PartitionAsync, ChooseAsync), parallel variants (SequenceParallel, TraverseParallel, PartitionParallel, ChooseParallel)
 - **`Pipeline`** — Pipe/Compose extensions for ad-hoc function composition, fluent `Pipeline.Create<TInput, TError>()` builder for reusable workflows with sync/async steps
+- **`AsyncEnumerableExtensions`** — Stream operations on plain `IAsyncEnumerable<T>` that the BCL does not provide: `MapAsync`/`FilterAsync`/`BindAsync` (Task delegates), `Tap`/`TapAsync`, `Scan`/`ScanAsync`, `Unfold`/`UnfoldAsync`, `Buffer` and `ForEachAsync`. For synchronous delegates use the BCL `Select`/`Where`/`SelectMany`; the `Map`/`Filter`/`Bind` aliases were removed in 2.0. Monad-specific stream operations (for example `Choose` and `FirstOrNoneAsync`) live in `AsyncEnumerableOptionExtensions`, `AsyncEnumerableResultExtensions`, `AsyncEnumerableValidationExtensions` and `AsyncEnumerableTypeConversionExtensions`.
 
 ### Type Hierarchy Pattern
 
 Each monadic type follows this structure:
-1. Abstract base record defining the interface (e.g., `Option<T>`)
+1. C# 15 `closed record` base defining the interface (e.g., `Option<T>`). A closed record is implicitly abstract, and only types in this assembly can derive from it, so consumers get exhaustive switch expressions without a discard arm.
 2. Concrete sealed records for each case (e.g., `Some<T>`, `None<T>`)
 3. Static factory class for convenient construction (e.g., `Option.Some()`, `Option.None<T>()`)
 4. Extension methods in the `Extensions` namespace for additional operations
 
+Do not add new general-purpose union types; consumers declare C# 15 `union` types in their own code. Inside the library, prefer switching over the case records (with an explicit `null` arm in switch statements) to check-then-`Match` code with throwing dummy branches.
+
 ## Key Conventions
 
 ### Exhaustive Pattern Matching
-Use `Match()` to handle all cases explicitly rather than checking `IsSome`/`IsSuccess`/`IsLeft` and casting:
+Use `Match()` or a switch expression to handle all cases explicitly rather than checking `IsSome`/`IsSuccess`/`IsLeft` and casting:
 ```csharp
 var result = option.Match(
     some: value => $"Got {value}",
     none: () => "Nothing"
 );
+
+var text = option switch
+{
+    Some<int>(var value) => $"Got {value}",
+    None<int> => "Nothing",
+};
 ```
 
 ### LINQ Support

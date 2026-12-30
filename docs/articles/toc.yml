@@ -1,5 +1,7 @@
 - name: Getting Started
   href: getting-started.md
+- name: Migrating to 2.0
+  href: migrating-to-2.0.md
 - name: Option
   href: option.md
 - name: Result

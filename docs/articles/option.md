@@ -86,6 +86,18 @@ var message = option.Match(
     none: () => "Not found");
 ```
 
+### Switch expressions
+
+`Option` is a C# 15 `closed record`, so a switch over `Some` and `None` is exhaustive without a discard arm:
+
+```csharp
+var message = option switch
+{
+    Some<string>(var value) => $"Found: {value}",
+    None<string> => "Not found",
+};
+```
+
 ### GetValueOrDefault
 
 Provide a fallback:

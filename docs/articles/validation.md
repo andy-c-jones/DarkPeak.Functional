@@ -118,6 +118,13 @@ var message = validation.Match(
     valid:   value  => $"OK: {value}",
     invalid: errors => string.Join(", ", errors.Select(e => e.Message)));
 
+// Exhaustive switch over the closed Valid/Invalid cases
+var summary = validation switch
+{
+    Valid<string, ValidationError>(var value) => $"OK: {value}",
+    Invalid<string, ValidationError>(var errors) => $"{errors.Count} error(s)",
+};
+
 // Side effects
 validation
     .Tap(value => Log($"Valid: {value}"))
