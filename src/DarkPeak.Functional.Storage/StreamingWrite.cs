@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.IO.Pipelines;
 using System.Runtime.ExceptionServices;
 
@@ -15,6 +16,9 @@ internal static class StreamingWrite
     private const int PauseWriterThreshold = 256 * 1024;
     private const int ResumeWriterThreshold = 64 * 1024;
 
+    // The largest piece a single write hands to the pipe before flushing.
+    private const int ChunkSize = 64 * 1024;
+
     internal static async Task<Result<Unit, Error>> RunAsync(
         IObjectStore store,
         StorageKey key,
@@ -30,21 +34,31 @@ internal static class StreamingWrite
         // Cancelled when the caller cancels, and when the store is done: either way the writer must stop producing.
         using var abandon = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
 
+        // Set before the store's side of the pipe is closed, so a writer failure can tell whether the store had
+        // already ended when it happened.
+        var storeEnded = 0;
+
         // Started on the thread pool so a store that does synchronous work before its first await can never block
         // the callback from starting.
         var put = Task.Run(PutAsync, CancellationToken.None);
 
         Exception? writerFailure = null;
+        var writerStopped = false;
         try
         {
             var writerStream = new PipeWriteStream(pipe.Writer);
-            await write(writerStream, abandon.Token).ConfigureAwait(false);
+            // On the thread pool, so a callback that blocks (a synchronous serializer writing to the stream) cannot
+            // block the caller of WriteAsync.
+            await Task.Run(() => write(writerStream, abandon.Token), CancellationToken.None).ConfigureAwait(false);
             writerStream.MarkFinished();
             await pipe.Writer.CompleteAsync().ConfigureAwait(false);
         }
         catch (Exception ex)
         {
             writerFailure = ex;
+            writerStopped = Volatile.Read(ref storeEnded) != 0
+                && !cancellationToken.IsCancellationRequested
+                && IsStopSignal(ex);
             await pipe.Writer.CompleteAsync(ex).ConfigureAwait(false);
         }
 
@@ -59,9 +73,9 @@ internal static class StreamingWrite
             putFailure = ex;
         }
 
-        // The caller's own failure always wins; only a writer that was stopped because the store gave up (or the
-        // caller cancelled) defers to the store's outcome.
-        if (writerFailure is not null && !WasStopped(writerFailure))
+        // The callback's own failure always wins, also when the store wrapped or reported what it saw on the pipe.
+        // Only a writer that was stopped because the store had already ended defers to the store's outcome.
+        if (writerFailure is not null && !writerStopped)
         {
             ExceptionDispatchInfo.Capture(writerFailure).Throw();
         }
@@ -83,14 +97,31 @@ internal static class StreamingWrite
             finally
             {
                 // The store is done, having read everything or given up: stop the writer from producing more.
+                Volatile.Write(ref storeEnded, 1);
                 await pipe.Reader.CompleteAsync().ConfigureAwait(false);
                 await abandon.CancelAsync().ConfigureAwait(false);
             }
         }
+    }
 
-        bool WasStopped(Exception exception) =>
-            exception is WriteAbandonedException
-            || (exception is OperationCanceledException && abandon.IsCancellationRequested && !cancellationToken.IsCancellationRequested);
+    // What a writer throws when it is stopped: our marker, a cancellation (it observed the token it was given), or
+    // either of those wrapped by a serializer.
+    private static bool IsStopSignal(Exception exception)
+    {
+        for (var current = exception; current is not null; current = current.InnerException)
+        {
+            if (current is OperationCanceledException)
+            {
+                return true;
+            }
+
+            if (current is AggregateException aggregate && aggregate.InnerExceptions.Any(IsStopSignal))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /// <summary>
@@ -142,8 +173,22 @@ internal static class StreamingWrite
 
         public override void Write(byte[] buffer, int offset, int count) => Write(buffer.AsSpan(offset, count));
 
-        public override void Write(ReadOnlySpan<byte> buffer) =>
-            WriteAsync(buffer.ToArray(), CancellationToken.None).AsTask().GetAwaiter().GetResult();
+        // A single large write is fed to the pipe one chunk at a time, flushing after each, so the pipe's pause
+        // threshold applies inside the call instead of after the whole buffer was copied.
+        public override void Write(ReadOnlySpan<byte> buffer)
+        {
+            ObjectDisposedException.ThrowIf(_finished, this);
+            while (!buffer.IsEmpty)
+            {
+                var chunk = Math.Min(buffer.Length, ChunkSize);
+                writer.Write(buffer[..chunk]);
+                buffer = buffer[chunk..];
+                if (writer.FlushAsync().AsTask().GetAwaiter().GetResult().IsCompleted)
+                {
+                    throw new WriteAbandonedException();
+                }
+            }
+        }
 
         public override Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) =>
             WriteAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
@@ -151,15 +196,16 @@ internal static class StreamingWrite
         public override async ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
         {
             ObjectDisposedException.ThrowIf(_finished, this);
-            if (buffer.IsEmpty)
+            while (!buffer.IsEmpty)
             {
-                return;
-            }
-
-            var flushed = await writer.WriteAsync(buffer, cancellationToken).ConfigureAwait(false);
-            if (flushed.IsCompleted)
-            {
-                throw new WriteAbandonedException();
+                var chunk = Math.Min(buffer.Length, ChunkSize);
+                writer.Write(buffer.Span[..chunk]);
+                buffer = buffer[chunk..];
+                var flushed = await writer.FlushAsync(cancellationToken).ConfigureAwait(false);
+                if (flushed.IsCompleted)
+                {
+                    throw new WriteAbandonedException();
+                }
             }
         }
     }

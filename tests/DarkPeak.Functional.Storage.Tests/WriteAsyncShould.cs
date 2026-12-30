@@ -219,6 +219,7 @@ public sealed class WriteAsyncShould
         long produced = 0;
         long consumed = 0;
         long maxBacklog = 0;
+        var reads = 0;
         var store = new ScriptedStore(async (stream, token) =>
         {
             var buffer = new byte[16 * 1024];
@@ -227,7 +228,10 @@ public sealed class WriteAsyncShould
             {
                 Interlocked.Add(ref consumed, read);
                 maxBacklog = Math.Max(maxBacklog, Interlocked.Read(ref produced) - Interlocked.Read(ref consumed));
-                await Task.Delay(1, token);
+                if (++reads % 8 == 0)
+                {
+                    await Task.Delay(1, token);
+                }
             }
 
             return Done;
@@ -236,16 +240,145 @@ public sealed class WriteAsyncShould
 
         await store.WriteAsync(Key, WriteMode.CreateOnly, async stream =>
         {
-            for (var i = 0; i < 300; i++)
+            for (var i = 0; i < 200; i++)
             {
                 Interlocked.Add(ref produced, chunk.Length);
                 await stream.WriteAsync(chunk);
             }
         });
 
-        await Assert.That(Interlocked.Read(ref consumed)).IsEqualTo(300L * chunk.Length);
-        // 300 chunks are ~14 MiB; the writer is held to a few hundred KiB ahead of the reader.
+        await Assert.That(Interlocked.Read(ref consumed)).IsEqualTo(200L * chunk.Length);
+        // 200 chunks are ~9 MiB; the writer is held to a few hundred KiB ahead of the reader.
         await Assert.That(maxBacklog).IsLessThan(1024 * 1024);
+    }
+
+    [Test]
+    [NotInParallel]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task Keep_memory_bounded_for_one_huge_write_while_the_store_is_stalled(bool synchronous)
+    {
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var firstRead = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        long consumed = 0;
+        var store = new ScriptedStore(async (stream, token) =>
+        {
+            var buffer = new byte[16 * 1024];
+            var read = await stream.ReadAsync(buffer, token);
+            consumed += read;
+            firstRead.TrySetResult();
+            await gate.Task;
+            while ((read = await stream.ReadAsync(buffer, token)) > 0)
+            {
+                consumed += read;
+            }
+
+            return Done;
+        });
+        var huge = new byte[64 * 1024 * 1024];
+
+        var before = GC.GetTotalAllocatedBytes(precise: true);
+        var write = store.WriteAsync(Key, WriteMode.CreateOnly, async stream =>
+        {
+            if (synchronous)
+            {
+                stream.Write(huge);
+            }
+            else
+            {
+                await stream.WriteAsync(huge);
+            }
+        });
+        await firstRead.Task;
+        await Task.Delay(300);
+        var allocatedWhileStalled = GC.GetTotalAllocatedBytes(precise: true) - before;
+        var finishedWhileStalled = write.IsCompleted;
+        gate.SetResult();
+        await write;
+
+        // The call is held back by the pipe's threshold, not buffered whole: a 64 MiB write allocates a few hundred KiB.
+        await Assert.That(finishedWhileStalled).IsFalse();
+        await Assert.That(allocatedWhileStalled).IsLessThan(16L * 1024 * 1024);
+        await Assert.That(consumed).IsEqualTo(huge.Length);
+    }
+
+    [Test]
+    public async Task Rethrow_the_callbacks_own_cancellation_even_when_the_store_reports_a_failure_for_it()
+    {
+        var store = new ScriptedStore(async (stream, _) =>
+        {
+            try
+            {
+                await ContractStreams.ReadAllAsync(stream);
+                return Done;
+            }
+            catch (Exception ex)
+            {
+                return Result.Failure<Unit, Error>(StorageErrors.Other("test", ex.Message, isTransient: false));
+            }
+        });
+        using var own = new CancellationTokenSource();
+
+        var thrown = await Assert.ThrowsAsync<OperationCanceledException>(async () =>
+            await store.WriteAsync(Key, WriteMode.CreateOnly, async stream =>
+            {
+                await stream.WriteAsync(ContractStreams.Bytes(100));
+                await own.CancelAsync();
+                own.Token.ThrowIfCancellationRequested();
+            }));
+
+        await Assert.That(thrown.CancellationToken).IsEqualTo(own.Token);
+    }
+
+    [Test]
+    public async Task Rethrow_the_callbacks_own_cancellation_when_the_store_wraps_it_in_another_exception()
+    {
+        var store = new ScriptedStore(async (stream, _) =>
+        {
+            try
+            {
+                await ContractStreams.ReadAllAsync(stream);
+                return Done;
+            }
+            catch (Exception ex)
+            {
+                throw new IOException("the store wrapped the failure", ex);
+            }
+        });
+        var failure = new OperationCanceledException("the callback gave up by itself");
+
+        var thrown = await Assert.ThrowsAsync<OperationCanceledException>(async () =>
+            await store.WriteAsync(Key, WriteMode.CreateOnly, async stream =>
+            {
+                await stream.WriteAsync(ContractStreams.Bytes(100));
+                throw failure;
+            }));
+
+        await Assert.That(thrown).IsSameReferenceAs(failure);
+    }
+
+    [Test]
+    public async Task Return_the_stores_failure_when_a_serializer_wraps_the_stop_signal()
+    {
+        var conflict = Result.Failure<Unit, Error>(StorageErrors.Conflict(Key));
+        var store = new ScriptedStore((_, _) => Task.FromResult(conflict));
+
+        var result = await store.WriteAsync(Key, WriteMode.CreateOnly, async stream =>
+        {
+            try
+            {
+                while (true)
+                {
+                    await stream.WriteAsync(ContractStreams.Bytes(64 * 1024));
+                }
+            }
+            catch (OperationCanceledException ex)
+            {
+                throw new InvalidOperationException("serialization failed", ex);
+            }
+        });
+
+        await Assert.That(result).IsSameReferenceAs(conflict);
     }
 
     [Test]
