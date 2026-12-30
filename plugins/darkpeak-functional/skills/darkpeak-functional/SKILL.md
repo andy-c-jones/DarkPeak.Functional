@@ -54,8 +54,10 @@ Applies to every C# change you make. The code you write or modify is immutable, 
 | Minimal API responses and `ProblemDetails` from a `Result` | `ToIResult`, `ToCreatedResult`, `ToProblemDetails` | `DarkPeak.Functional.AspNet` | [aspnet](references/aspnet.md) |
 | SQL with Dapper, transactions | `QueryResultAsync`, `ExecuteResultAsync`, `ExecuteInTransactionAsync` | `DarkPeak.Functional.Dapper` | [dapper](references/dapper.md) |
 | EF Core queries, saves, transactions | `FirstOrDefaultResultAsync`, `SaveChangesResultAsync`, `ExecuteInTransactionAsync` | `DarkPeak.Functional.EntityFramework` | [entityframework](references/entityframework.md) |
-| CQRS handlers returning `Result`, validation and exception behaviours | `IResultCommand<T>`, `IResultQuery<T>`, `IValidate`, `SendResult` | `DarkPeak.Functional.Mediator` | [mediator](references/mediator.md) |
+| CQRS handlers returning `Result`, validation, exception and telemetry behaviours | `IResultCommand<T>`, `IResultQuery<T>`, `IValidate`, `SendResult`, `AddDarkPeakMediatorBehaviors`, `AddDarkPeakMediatorTelemetry` | `DarkPeak.Functional.Mediator` | [mediator](references/mediator.md) |
 | Health checks for breakers and caches | `AddCircuitBreakerHealthCheck`, `AddCacheProviderHealthCheck` | `DarkPeak.Functional.HealthChecks` | [healthchecks](references/healthchecks.md) |
+| Logging failed results, empty options, invalid validations, retries, breaker state, pipeline steps and cache activity (project already uses `ILogger`) | `LogOnFailure`, `LogOnNone`, `LogOnInvalid`, `WithLogging` | `DarkPeak.Functional.Logging` | [observability](references/observability.md) |
+| Subscribing an OpenTelemetry host to the library's metrics and traces (project already uses OpenTelemetry) | `WithDarkPeakFunctional`, `AddDarkPeakFunctional`, `RecordFailure` | `DarkPeak.Functional.OpenTelemetry` | [observability](references/observability.md) |
 
 Load only the reference that matches the task. A new package gets one more row here (see `.github/copilot-instructions.md`).
 
@@ -89,4 +91,5 @@ Load only the reference that matches the task. A new package gets one more row h
 | Core types and conversions | [core-types](references/core-types.md), [examples/CoreTypes.cs](examples/CoreTypes.cs) |
 | Collections, concurrency, pipelines, streams | [core-composition](references/core-composition.md), [examples/Composition.cs](examples/Composition.cs) |
 | Resilience and caching | [core-resilience](references/core-resilience.md), [core-caching](references/core-caching.md) |
+| Logging and OpenTelemetry for the library's own signals | [observability](references/observability.md), [examples/Observability.cs](examples/Observability.cs) |
 | An integration package | the reference in the table above |

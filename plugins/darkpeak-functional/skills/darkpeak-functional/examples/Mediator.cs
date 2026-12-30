@@ -83,14 +83,49 @@ public sealed class OrderService(ISender sender)
         sender.SendResult(new CancelOrder(id), cancellationToken).AsTask();
 }
 
+public interface IOrderWindow
+{
+    bool IsOpen { get; }
+}
+
+// A custom behavior for every Result<T, Error> message: constrain TResponse to IFailable and build the failure
+// with TResponse.Fail, so no cast and no knowledge of T is needed. The container skips it for other messages.
+public sealed class RejectWhenClosed<TMessage, TResponse>(IOrderWindow window) : IPipelineBehavior<TMessage, TResponse>
+    where TMessage : notnull, IMessage
+    where TResponse : IFailable<TResponse, Error>
+{
+    public ValueTask<TResponse> Handle(
+        TMessage message, MessageHandlerDelegate<TMessage, TResponse> next, CancellationToken cancellationToken) =>
+        window.IsOpen
+            ? next(message, cancellationToken)
+            : new ValueTask<TResponse>(TResponse.Fail(new ForbiddenError { Message = "Ordering is closed" }));
+}
+
 public static class OrderRegistration
 {
-    // Register the behaviors per message, exception handler first so that it is the outermost one.
-    // AddDarkPeakMediatorBehaviors() registers open generics that throw at the first Send.
-    public static IServiceCollection AddOrderBehaviors(this IServiceCollection services) =>
+    // Call AddMediator() first. Each behavior is one open-generic registration that the container closes for every
+    // message returning Result<T, Error> and skips for every other message. Behaviors run in registration order,
+    // outermost first, so telemetry is registered first to span the exception handler and validation.
+    public static IServiceCollection AddOrderPipeline(this IServiceCollection services) =>
         services
-            .AddSingleton<IPipelineBehavior<PlaceOrder, Result<Order, Error>>, ResultExceptionHandler<PlaceOrder, Order>>()
-            .AddSingleton<IPipelineBehavior<PlaceOrder, Result<Order, Error>>, ResultValidationBehavior<PlaceOrder, Order>>()
-            .AddSingleton<IPipelineBehavior<GetOrder, Result<Order, Error>>, ResultExceptionHandler<GetOrder, Order>>()
-            .AddSingleton<IPipelineBehavior<CancelOrder, Result<Unit, Error>>, ResultExceptionHandler<CancelOrder, Unit>>();
+            .AddDarkPeakMediatorTelemetry()
+            .AddDarkPeakMediatorBehaviors();
+
+    // With the exception handler outside the telemetry behavior, telemetry sees the exception itself (and logs its
+    // stack trace) before the handler turns it into Failure(InternalError) for the caller.
+    public static IServiceCollection AddOrderPipelineWithStackTraces(this IServiceCollection services) =>
+        services
+            .AddSingleton(typeof(IPipelineBehavior<,>), typeof(ResultExceptionHandler<,>))
+            .AddDarkPeakMediatorTelemetry()
+            .AddSingleton(typeof(IPipelineBehavior<,>), typeof(ResultValidationBehavior<,>));
+
+    // Custom behaviors register the same way; this one sits outside everything else.
+    public static IServiceCollection AddOrderWindow(this IServiceCollection services) =>
+        services.AddSingleton(typeof(IPipelineBehavior<,>), typeof(RejectWhenClosed<,>));
+
+    // The behaviors can also be registered for a single message. The second type argument is the whole Result.
+    public static IServiceCollection AddPlaceOrderBehaviors(this IServiceCollection services) =>
+        services
+            .AddSingleton<IPipelineBehavior<PlaceOrder, Result<Order, Error>>, ResultExceptionHandler<PlaceOrder, Result<Order, Error>>>()
+            .AddSingleton<IPipelineBehavior<PlaceOrder, Result<Order, Error>>, ResultValidationBehavior<PlaceOrder, Result<Order, Error>>>();
 }

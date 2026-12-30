@@ -6,14 +6,15 @@ Included in the core package: `DarkPeak.Functional` (namespace `DarkPeak.Functio
 
 | Need | API | Notes |
 |---|---|---|
-| Retry | `Retry.WithMaxAttempts(n)` then `.WithBackoff(Backoff.X)`, `.WithRetryWhen(Func<Error, bool>)`, `.OnRetry(Action<int, Error>)`, `.ExecuteAsync(...)` | `n` is the TOTAL attempts (1 initial + n-1 retries). Without `WithRetryWhen` every error is retried, including `CircuitBreakerOpenError`, `BulkheadRejectedError` and `TimeoutError`. Returns the last `Failure`. `OnRetry` receives the 1-based attempt and its error, and only fires before another attempt. |
+| Retry | `Retry.WithMaxAttempts(n)` then `.WithBackoff(Backoff.X)`, `.WithRetryWhen(Func<Error, bool>)`, `.OnRetry(Action<int, Error>)` or `.OnRetry(Action<int, Error, TimeSpan>)`, `.ExecuteAsync(...)` | `n` is the TOTAL attempts (1 initial + n-1 retries). Without `WithRetryWhen` every error is retried, including `CircuitBreakerOpenError`, `BulkheadRejectedError` and `TimeoutError`. Returns the last `Failure`. `OnRetry` receives the 1-based attempt and its error (the second form also the delay before the next attempt), and only fires before another attempt. |
 | Backoff | `Backoff.None`, `Constant(delay)`, `Linear(initial, increment)`, `Exponential(initial, multiplier = 2.0)`, `Exponential(initial, multiplier, maxDelay)` | They are `Func<int, TimeSpan>` values for `WithBackoff`. Default is no delay. Prefer the capped exponential overload. |
 | Circuit breaker | `CircuitBreaker.WithFailureThreshold(n)` then `.WithResetTimeout`, `.WithBreakWhen`, `.OnStateChange`, `.ExecuteAsync(...)`, `.GetSnapshot()` | Defaults: threshold 5, reset timeout 30s. Counts CONSECUTIVE failures; a success resets the count. Failures rejected by `WithBreakWhen` neither count nor reset. While open it returns `CircuitBreakerOpenError` (`RetryAfter` is a `TimeSpan?`) without calling the operation. After the reset timeout the next call moves to `HalfOpen`; a success closes, a failure reopens. |
 | Inspect breaker | `GetSnapshot()` returns `CircuitBreakerSnapshot(State, ConsecutiveFailures, LastFailureTime, ResetTimeout)` | `State` is `CircuitBreakerState.Closed`, `Open` or `HalfOpen`. Reading it does not change state. |
-| Bulkhead | `Bulkhead.WithMaxConcurrency(n)` then `.WithMaxQueueSize(m)`, `.OnRejected(Action)`, `.ExecuteAsync(...)` | Defaults: concurrency 10, queue 0. When concurrency and queue are full it returns `BulkheadRejectedError` (`MaxConcurrency`, `MaxQueueSize`). There is no sync `Execute`. |
+| Bulkhead | `Bulkhead.WithMaxConcurrency(n)` then `.WithMaxQueueSize(m)`, `.OnRejected(Action)` or `.OnRejected(Action<BulkheadRejectedError>)`, `.ExecuteAsync(...)` | Defaults: concurrency 10, queue 0. When concurrency and queue are full it returns `BulkheadRejectedError` (`MaxConcurrency`, `MaxQueueSize`). There is no sync `Execute`. |
 | Deadline | `Timeout.Create()` then `.WithTimeout(TimeSpan)`, `.WithTimeoutError(Func<TimeSpan, Error>)`, `.ExecuteAsync(...)` | Default 30s. Returns `TimeoutError` (`Timeout`, `Elapsed`). The operation only stops early if it honours the `CancellationToken` it receives. The entry point is `Timeout`, not `TimeoutPolicy`. |
 | Compose | `ResiliencePolicy.Create<Error>()` then `.WithTimeout`, `.WithRetry`, `.WithCircuitBreaker`, `.WithBulkhead`, `.Build()` | Order is fixed: overall Timeout, Retry (with optional per-attempt `.WithTimeout`), CircuitBreaker, Bulkhead, operation. Callback arguments are lambdas over `RetryPolicyBuilder`, `CircuitBreakerPolicyBuilder` and `BulkheadPolicyBuilder`. Only `ExecuteAsync` exists. |
 | Run an operation | `policy.ExecuteAsync(ct => op(ct), cancellationToken)` | A `Result`-returning delegate infers its type arguments. A plain-value delegate needs explicit ones: `deadline.ExecuteAsync<string, Error>(read, ct)`; the policy wraps the value in `Success`. |
+| Observe a policy | `OnRetry`, `OnStateChange`, `OnRejected` on the policies and their builders; logging and telemetry in [observability](observability.md) | The hooks are additive: each call adds a callback, and all run in registration order. `Timeout` has no hook. Every policy also emits a span and a counter with no setup |
 
 ```csharp
     public static RetryPolicy TransientRetry(Action<int, Error> onRetry) =>
@@ -71,6 +72,20 @@ Included in the core package: `DarkPeak.Functional` (namespace `DarkPeak.Functio
 ```
 
 ```csharp
+public static class ObservedPolicies
+{
+    // Hooks are additive: each OnRetry adds a callback and all of them run, in registration order.
+    // The three-argument form also receives the delay before the next attempt.
+    public static RetryPolicy Counted(Action<int, Error> count, Action<int, Error, TimeSpan> audit) =>
+        Retry.WithMaxAttempts(3).OnRetry(count).OnRetry(audit);
+
+    // OnRejected can also receive the BulkheadRejectedError that is returned to the caller.
+    public static BulkheadPolicy Limited(Action<BulkheadRejectedError> onRejected) =>
+        Bulkhead.WithMaxConcurrency(2).OnRejected(onRejected);
+}
+```
+
+```csharp
     public static string For(Error error) => error switch
     {
         CircuitBreakerOpenError { RetryAfter: { } wait } => $"Pricing paused, retry in {wait.TotalSeconds:F0}s",
@@ -93,7 +108,7 @@ Included in the core package: `DarkPeak.Functional` (namespace `DarkPeak.Functio
 
 - Policy state is shared and thread-safe. Build each policy once per dependency (singleton or DI), never per request; derived policies (`cb.WithResetTimeout(...)`) share state with their source.
 - Policies never turn exceptions into `Failure`; they propagate and do not count as breaker failures. A bulkhead slot is still released.
-- External cancellation of `Timeout` or `Retry` (`CancellationToken` overloads) throws `OperationCanceledException`. Cancelling while queued in a bulkhead returns a `BulkheadRejectedError` failure instead. `ExecuteAsync` without a token cannot be cancelled; sync `Retry.Execute` blocks the thread.
+- External cancellation of `Timeout` or `Retry` (`CancellationToken` overloads) throws `OperationCanceledException`. Cancelling while queued in a bulkhead returns a `BulkheadRejectedError` failure instead, and it counts as a rejection: the `bulkhead.rejections` counter, `OnRejected` and `WithLogging` all fire even though the queue was not full. `ExecuteAsync` without a token cannot be cancelled; sync `Retry.Execute` blocks the thread.
 - Use `Error` as `TError` for Timeout, CircuitBreaker, Bulkhead and composite policies. A narrower `TError` (for example `ExternalServiceError`) throws `InvalidCastException` when the policy produces its own error. `RetryPolicy` alone is safe with a narrow `TError`.
 - Under ImplicitUsings `Timeout` clashes with `System.Threading.Timeout`: add `using Timeout = DarkPeak.Functional.Timeout;`.
 - In a composite the per-attempt timeout sits outside the breaker, so timeouts never count as breaker failures. Always set `WithRetryWhen` or retries are wasted on `CircuitBreakerOpenError`.
