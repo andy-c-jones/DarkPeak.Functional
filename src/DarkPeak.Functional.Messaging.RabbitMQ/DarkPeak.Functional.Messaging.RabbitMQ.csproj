@@ -6,7 +6,6 @@
     <Description>RabbitMQ transport for DarkPeak.Functional.Messaging: consumers, publishing with confirms, counted-republish retries, dead-letter access and direct reply-to request/reply.</Description>
     <PackageTags>functional;messaging;rabbitmq;amqp;message-queue;result;event-driven</PackageTags>
     <PackageReadmeFile>README.md</PackageReadmeFile>
-    <IsPackable>false</IsPackable>
   </PropertyGroup>
 
   <ItemGroup>

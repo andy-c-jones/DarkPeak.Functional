@@ -3,6 +3,10 @@ name: Release
 on:
   workflow_dispatch:
     inputs:
+      version:
+        description: 'Base SemVer (major.minor.patch, e.g. 2.0.0). Leave blank to use GitVersion.'
+        required: false
+        type: string
       prerelease:
         description: 'Publish as a prerelease version'
         required: false
@@ -30,11 +34,13 @@ jobs:
             11.0.x
 
       - name: Install GitVersion
+        if: inputs.version == ''
         uses: gittools/actions/gitversion/setup@v5
         with:
           versionSpec: '7.0.x'
 
       - name: Determine version
+        if: inputs.version == ''
         id: version
         uses: gittools/actions/gitversion/execute@v5
         with:
@@ -42,14 +48,23 @@ jobs:
 
       - name: Compute release version
         id: release_version
+        env:
+          BASE_VERSION: ${{ inputs.version || format('{0}.{1}.{2}', steps.version.outputs.major, steps.version.outputs.minor, steps.version.outputs.patch) }}
+          PRERELEASE: ${{ inputs.prerelease }}
         run: |
-          BASE_VERSION="${{ steps.version.outputs.major }}.${{ steps.version.outputs.minor }}.${{ steps.version.outputs.patch }}"
-          SHORT_SHA=$(git rev-parse --short=7 HEAD)
-          if [ "${{ inputs.prerelease }}" = "true" ]; then
-            echo "version=${BASE_VERSION}-prerelease-${SHORT_SHA}" >> "$GITHUB_OUTPUT"
-          else
-            echo "version=${BASE_VERSION}" >> "$GITHUB_OUTPUT"
+          if [[ ! "$BASE_VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "::error::Expected a SemVer base version (major.minor.patch) without a prefix, suffix or leading zeroes."
+            exit 1
           fi
+          VERSION="$BASE_VERSION"
+          if [[ "$PRERELEASE" == "true" ]]; then
+            VERSION="${BASE_VERSION}-prerelease-$(git rev-parse --short=7 HEAD)"
+          fi
+          if git show-ref --verify --quiet "refs/tags/v${VERSION}"; then
+            echo "::error::Tag v${VERSION} already exists."
+            exit 1
+          fi
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
 
       - name: Build
         run: dotnet build --configuration Release /p:Version=${{ steps.release_version.outputs.version }}

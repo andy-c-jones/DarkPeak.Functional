@@ -6,7 +6,6 @@
     <Description>Azure Service Bus transport for DarkPeak.Functional.Messaging: a receive pump with lock renewal, scheduled-copy retries that are confirmed before the original is completed, sessions for ordering and request/reply, and dead-letter sub-queue access, over entities you provision yourself.</Description>
     <PackageTags>functional;messaging;azure;service-bus;message-queue;result;event-driven</PackageTags>
     <PackageReadmeFile>README.md</PackageReadmeFile>
-    <IsPackable>false</IsPackable>
   </PropertyGroup>
 
   <ItemGroup>

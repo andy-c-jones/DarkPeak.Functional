@@ -40,7 +40,7 @@ public static class CustomerOperations
 
 - Alternatives that share a base: a `closed record` base with sealed record cases. Switch over it with no `_` arm; the compiler reports CS8509 when a case is missing, so treat CS8509 as an error.
 - Alternatives that are unrelated types: a C# 15 `union`. Give each case its own record (never `union X(string, string)`). Add a `null` arm that throws, because `default(X)` holds no value.
-- Never use an enum plus `switch` for behaviour that differs per case, a class hierarchy with virtual methods for plain data, or a `OneOf` type (removed in 2.0).
+- Never use an enum plus `switch` for behaviour that differs per case, a class hierarchy with virtual methods for plain data, or a `OneOf` type.
 
 ```csharp
 public closed record PaymentMethod;

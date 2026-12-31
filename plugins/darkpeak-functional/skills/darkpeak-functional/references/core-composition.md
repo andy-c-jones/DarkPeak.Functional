@@ -123,7 +123,7 @@ public sealed class StepTimer(Action<string, TimeSpan, Error?> record) : IPipeli
 
 ## Async streams (`IAsyncEnumerable<T>`)
 
-For synchronous delegates use the BCL async LINQ (`Select`, `Where`, `SelectMany`); the `Map`/`Filter`/`Bind` aliases were removed in 2.0. The library adds `MapAsync`, `FilterAsync`, `BindAsync` (Task delegates), `Tap`, `TapAsync`, `Scan`, `ScanAsync`, `Unfold`, `UnfoldAsync`, `Buffer` (yields `IReadOnlyList<T>`), `ForEachAsync`, plus stream operators for monads: `MapOption`, `BindOption`, `FirstOrNoneAsync`, `SingleOrNoneAsync`, `LastOrNoneAsync`, `MapResult`, `BindResult`, `TapResult`, `TapResultError`, `ChooseResults`, `MapValid`, `TapValid`, `ChooseValid`, and conversions `ToOptionStream`, `ToResultStream`, `ToEitherStream`, `ToValidationStream`.
+For synchronous delegates use the BCL async LINQ (`Select`, `Where`, `SelectMany`). The library adds `MapAsync`, `FilterAsync`, `BindAsync` (Task delegates), `Tap`, `TapAsync`, `Scan`, `ScanAsync`, `Unfold`, `UnfoldAsync`, `Buffer` (yields `IReadOnlyList<T>`), `ForEachAsync`, plus stream operators for monads: `MapOption`, `BindOption`, `FirstOrNoneAsync`, `SingleOrNoneAsync`, `LastOrNoneAsync`, `MapResult`, `BindResult`, `TapResult`, `TapResultError`, `ChooseResults`, `MapValid`, `TapValid`, `ChooseValid`, and conversions `ToOptionStream`, `ToResultStream`, `ToEitherStream`, `ToValidationStream`.
 
 ```csharp
 public static class Streams

@@ -189,9 +189,7 @@ var prices = Memoize.Func<string, decimal>(
 
 ## Hooks Are Additive
 
-Before the logging package, `OnRetry`, `OnStateChange` and `OnRejected` each held a single callback, and calling one a second time replaced the first. That made it impossible for a library to add logging without overwriting your own callback.
-
-The hooks are now additive on both the policies and the `ResiliencePolicy` builders:
+`OnRetry`, `OnStateChange` and `OnRejected` are additive on both the policies and the `ResiliencePolicy` builders, so `WithLogging` preserves your own callbacks:
 
 ```csharp
 var retry = Retry
@@ -202,7 +200,7 @@ var retry = Retry
 
 - Callbacks run in the order they were added.
 - If a callback throws, the callbacks added after it are not invoked.
-- Two overloads were added so a callback can see everything the logging package logs: `OnRetry(Action<int, Error, TimeSpan>)` also receives the delay before the next attempt, and `OnRejected(Action<BulkheadRejectedError>)` receives the rejection error with the configured limits.
+- `OnRetry(Action<int, Error, TimeSpan>)` also receives the delay before the next attempt, and `OnRejected(Action<BulkheadRejectedError>)` receives the rejection error with the configured limits.
 
 ## What Is Not Logged
 

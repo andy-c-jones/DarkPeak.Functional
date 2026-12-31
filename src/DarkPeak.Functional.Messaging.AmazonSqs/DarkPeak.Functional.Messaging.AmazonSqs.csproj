@@ -6,7 +6,6 @@
     <Description>Amazon SQS transport for DarkPeak.Functional.Messaging: long-polling consumers, visibility timeouts as redelivery delay, FIFO message groups for ordering, and redrive-policy dead-letter access.</Description>
     <PackageTags>functional;messaging;aws;sqs;message-queue;result;event-driven</PackageTags>
     <PackageReadmeFile>README.md</PackageReadmeFile>
-    <IsPackable>false</IsPackable>
   </PropertyGroup>
 
   <ItemGroup>

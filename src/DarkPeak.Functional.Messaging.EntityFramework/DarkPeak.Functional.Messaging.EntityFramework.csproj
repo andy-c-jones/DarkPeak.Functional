@@ -6,7 +6,6 @@
     <Description>Entity Framework Core outbox and inbox store for DarkPeak.Functional.Messaging: stage messages in the same transaction as your DbContext writes, and deduplicate redeliveries with an inbox table.</Description>
     <PackageTags>functional;messaging;entity-framework;efcore;outbox;inbox;transactional-outbox;result</PackageTags>
     <PackageReadmeFile>README.md</PackageReadmeFile>
-    <IsPackable>false</IsPackable>
   </PropertyGroup>
 
   <ItemGroup>
