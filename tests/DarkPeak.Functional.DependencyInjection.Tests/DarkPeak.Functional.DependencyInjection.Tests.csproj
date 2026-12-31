@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <WarningsAsErrors>$(WarningsAsErrors);nullable;CS8509</WarningsAsErrors>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="TUnit" Version="1.*" />
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <ProjectReference Include="..\..\src\DarkPeak.Functional.DependencyInjection\DarkPeak.Functional.DependencyInjection.csproj" />
+    <ProjectReference Include="..\..\src\DarkPeak.Functional.HealthChecks\DarkPeak.Functional.HealthChecks.csproj" />
+    <ProjectReference Include="..\..\src\DarkPeak.Functional.Http\DarkPeak.Functional.Http.csproj" />
+    <ProjectReference Include="..\..\src\DarkPeak.Functional.Messaging\DarkPeak.Functional.Messaging.csproj" />
+    <ProjectReference Include="..\..\src\DarkPeak.Functional.Redis\DarkPeak.Functional.Redis.csproj" />
+  </ItemGroup>
+
+</Project>

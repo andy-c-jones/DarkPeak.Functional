@@ -1,6 +1,7 @@
 <Solution>
   <Folder Name="/src/">
     <Project Path="src/DarkPeak.Functional/DarkPeak.Functional.csproj" />
+    <Project Path="src/DarkPeak.Functional.DependencyInjection/DarkPeak.Functional.DependencyInjection.csproj" />
     <Project Path="src/DarkPeak.Functional.Http/DarkPeak.Functional.Http.csproj" />
     <Project Path="src/DarkPeak.Functional.AspNet/DarkPeak.Functional.AspNet.csproj" />
     <Project Path="src/DarkPeak.Functional.Redis/DarkPeak.Functional.Redis.csproj" />
@@ -26,6 +27,7 @@
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/DarkPeak.Functional.Tests/DarkPeak.Functional.Tests.csproj" />
+    <Project Path="tests/DarkPeak.Functional.DependencyInjection.Tests/DarkPeak.Functional.DependencyInjection.Tests.csproj" />
     <Project Path="tests/DarkPeak.Functional.Http.Tests/DarkPeak.Functional.Http.Tests.csproj" />
     <Project Path="tests/DarkPeak.Functional.AspNet.Tests/DarkPeak.Functional.AspNet.Tests.csproj" />
     <Project Path="tests/DarkPeak.Functional.Redis.Tests/DarkPeak.Functional.Redis.Tests.csproj" />

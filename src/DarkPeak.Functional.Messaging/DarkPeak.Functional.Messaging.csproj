@@ -18,6 +18,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <ProjectReference Include="..\DarkPeak.Functional.DependencyInjection\DarkPeak.Functional.DependencyInjection.csproj" />
     <ProjectReference Include="..\DarkPeak.Functional.Messaging.Abstractions\DarkPeak.Functional.Messaging.Abstractions.csproj" />
   </ItemGroup>
 

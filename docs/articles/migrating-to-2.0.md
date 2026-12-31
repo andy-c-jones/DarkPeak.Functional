@@ -7,7 +7,7 @@ DarkPeak.Functional 2.0 is a breaking release for .NET 11 and C# 15. C# 15 can n
 | Area | 1.x | 2.0 |
 |---|---|---|
 | Target framework | `net10.0` | `net11.0` (C# 15 is the default language version) |
-| Packages | Eight packages at 1.x | The same eight packages, versioned together on the 2.x line, plus the new `DarkPeak.Functional.Logging`, `DarkPeak.Functional.OpenTelemetry`, `DarkPeak.Functional.Storage`, `DarkPeak.Functional.Storage.AzureBlobs` and `DarkPeak.Functional.Storage.S3` |
+| Packages | Eight packages at 1.x | The same eight packages, versioned together on the 2.x line, plus `DarkPeak.Functional.Logging`, `DarkPeak.Functional.OpenTelemetry`, `DarkPeak.Functional.Storage`, `DarkPeak.Functional.Storage.AzureBlobs`, `DarkPeak.Functional.Storage.S3` and `DarkPeak.Functional.DependencyInjection` |
 | `Option`, `Result`, `Validation`, `Either` | `abstract record` | `closed record`: switches over the cases are exhaustive, and other assemblies cannot add cases |
 | `Error` | Open base record | Unchanged: still open, so your own error types keep working |
 | `Error.Metadata`, `ValidationError.Errors`, `UnrecognizedError.AdditionalProperties` | Mutable `Dictionary<,>`, shared with the caller | `IReadOnlyDictionary<,>` holding the error's own copy (field messages are copied on every read, JSON values are cloned); assign any dictionary when you create the error; use `with` to change it |
@@ -28,6 +28,10 @@ DarkPeak.Functional 2.0 is a breaking release for .NET 11 and C# 15. C# 15 can n
 Everything else stays: `Match`, `MatchAsync`, LINQ support, `Unit`, pipelines, validation, resilience policies, caching and all integration packages.
 
 Projects that still target .NET 10 should stay on the 1.x packages.
+
+## Dependency Injection
+
+`DarkPeak.Functional.DependencyInjection` is a new 2.x package. It registers named policies as keyed singletons, binds the `DarkPeakFunctional` configuration section through `IOptions`, validates settings at host startup, and registers memoized functions as explicit keyed delegates. HTTP, Redis and health-check registration helpers are in their integration packages. No proxy-based `[CacheMethod]` or decorator API was added; applications explicitly register the function to memoize.
 
 ## Closed Option, Result, Validation and Either
 

@@ -13,6 +13,7 @@
   <!-- Every package: the skill examples compile against the real APIs, and the drift tests reflect over them. -->
   <ItemGroup>
     <ProjectReference Include="..\..\src\DarkPeak.Functional\DarkPeak.Functional.csproj" />
+    <ProjectReference Include="..\..\src\DarkPeak.Functional.DependencyInjection\DarkPeak.Functional.DependencyInjection.csproj" />
     <ProjectReference Include="..\..\src\DarkPeak.Functional.AspNet\DarkPeak.Functional.AspNet.csproj" />
     <ProjectReference Include="..\..\src\DarkPeak.Functional.Dapper\DarkPeak.Functional.Dapper.csproj" />
     <ProjectReference Include="..\..\src\DarkPeak.Functional.EntityFramework\DarkPeak.Functional.EntityFramework.csproj" />

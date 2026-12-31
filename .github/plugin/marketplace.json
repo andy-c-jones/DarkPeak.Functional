@@ -11,7 +11,7 @@
       "name": "darkpeak-functional",
       "source": "./plugins/darkpeak-functional",
       "description": "Triggers on all C# writing. Steers agents to strictly functional, immutable C# (records, unions, LINQ) and to the DarkPeak.Functional libraries (Option, Result, Validation, resilience, caching, Http, AspNet, Dapper, EF Core, Mediator, object storage, messaging).",
-      "version": "0.6.1",
+      "version": "0.7.0",
       "category": "development",
       "keywords": ["csharp", "dotnet", "functional", "immutable", "railway-oriented", "result", "option"]
     }

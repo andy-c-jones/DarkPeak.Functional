@@ -1026,12 +1026,14 @@ public static class HttpClientExtensions
     /// <summary>
     /// Creates an <see cref="HttpRequestError"/> from a transport-level exception.
     /// </summary>
-    private static HttpRequestError CreateRequestError(Exception ex) =>
-        new()
-        {
-            Message = ex.Message,
-            ExceptionType = ex.GetType().FullName
-        };
+    private static Error CreateRequestError(Exception ex) =>
+        ex is FunctionalHttpPolicyException policyException
+            ? policyException.Error
+            : new HttpRequestError
+            {
+                Message = ex.Message,
+                ExceptionType = ex.GetType().FullName
+            };
 
     /// <summary>
     /// Safely reads the response body as a string, returning null if reading fails.

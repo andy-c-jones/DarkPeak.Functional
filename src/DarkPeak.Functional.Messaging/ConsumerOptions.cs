@@ -28,10 +28,13 @@ public sealed record ConsumerOptions
 
     /// <summary>
     /// Gets the resilience policy that wraps each handler call (retry, circuit breaker, timeout, bulkhead, rate limit). It must be a
-    /// <c>ResiliencePolicy&lt;Error&gt;</c>, because a handler fails with any <see cref="Error"/>. Naming and sharing policies is the job of a
-    /// registry, not of this package.
+    /// <c>ResiliencePolicy&lt;Error&gt;</c>, because a handler fails with any <see cref="Error"/>. Use
+    /// <see cref="ResiliencePolicyName"/> to resolve a shared keyed policy from dependency injection instead.
     /// </summary>
     public ResiliencePolicy<Error>? Resilience { get; init; }
+
+    /// <summary>Gets the name of a keyed <see cref="ResiliencePolicy{TError}"/> to resolve from dependency injection.</summary>
+    public string? ResiliencePolicyName { get; init; }
 
     /// <summary>
     /// Gets a value indicating whether a failure caused by an open circuit pauses the consumer until the circuit may close; <c>true</c> by default.
@@ -102,6 +105,9 @@ public sealed record OutboxOptions
 
     /// <summary>Gets the resilience policy that wraps each send.</summary>
     public ResiliencePolicy<Error>? Resilience { get; init; }
+
+    /// <summary>Gets the name of a keyed <see cref="ResiliencePolicy{TError}"/> to resolve from dependency injection.</summary>
+    public string? ResiliencePolicyName { get; init; }
 
     /// <summary>Gets how long sent entries are kept before they are purged, 1 day by default.</summary>
     public TimeSpan RetainDispatchedFor { get; init; } = TimeSpan.FromDays(1);

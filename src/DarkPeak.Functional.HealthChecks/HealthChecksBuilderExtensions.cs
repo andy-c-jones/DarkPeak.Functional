@@ -1,6 +1,7 @@
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
 using DarkPeak.Functional;
+using DarkPeak.Functional.DependencyInjection;
 
 namespace DarkPeak.Functional.HealthChecks;
 
@@ -9,6 +10,30 @@ namespace DarkPeak.Functional.HealthChecks;
 /// </summary>
 public static class HealthChecksBuilderExtensions
 {
+    /// <summary>
+    /// Adds one aggregate health check for every circuit breaker registered by
+    /// <see cref="DarkPeakFunctionalServiceCollectionExtensions.AddDarkPeakFunctional(IServiceCollection, Action{DarkPeakFunctionalOptions})"/>.
+    /// </summary>
+    /// <param name="builder">The health checks builder.</param>
+    /// <param name="name">The check name.</param>
+    /// <param name="tags">Optional tags for filtering the check.</param>
+    /// <returns>The health checks builder for chaining.</returns>
+    public static IHealthChecksBuilder AddDarkPeakFunctionalChecks(
+        this IHealthChecksBuilder builder,
+        string name = "darkpeak-functional-circuit-breakers",
+        IEnumerable<string>? tags = null)
+    {
+        ArgumentNullException.ThrowIfNull(builder);
+        ArgumentException.ThrowIfNullOrWhiteSpace(name);
+        return builder.Add(new HealthCheckRegistration(
+            name,
+            services => new NamedCircuitBreakerHealthCheck(
+                services,
+                services.GetRequiredService<Microsoft.Extensions.Options.IOptions<DarkPeakFunctionalOptions>>()),
+            failureStatus: HealthStatus.Unhealthy,
+            tags));
+    }
+
     /// <summary>
     /// Adds a health check that monitors a <see cref="CircuitBreakerPolicy"/>.
     /// Reports Healthy (Closed), Degraded (HalfOpen), or Unhealthy (Open).

@@ -34,6 +34,8 @@
   href: rate-limiting.md
 - name: Resilience Policy
   href: resilience-policy.md
+- name: Dependency Injection
+  href: dependency-injection.md
 - name: Memoize
   href: memoize.md
 - name: Http

@@ -13,6 +13,7 @@
 
   <ItemGroup>
     <PackageReference Include="Microsoft.Extensions.Diagnostics.HealthChecks" Version="11.*" />
+    <ProjectReference Include="..\DarkPeak.Functional.DependencyInjection\DarkPeak.Functional.DependencyInjection.csproj" />
     <ProjectReference Include="..\DarkPeak.Functional\DarkPeak.Functional.csproj" />
   </ItemGroup>
 
