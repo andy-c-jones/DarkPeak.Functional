@@ -39,6 +39,7 @@ public sealed class RedisCacheProvider<TKey, TValue> : ICacheProvider<TKey, TVal
     private readonly IDatabase _database;
     private readonly string _keyPrefix;
     private readonly JsonSerializerOptions _jsonOptions;
+    private readonly TimeSpan? _defaultTtl;
 
     /// <summary>
     /// Creates a new Redis cache provider.
@@ -56,10 +57,27 @@ public sealed class RedisCacheProvider<TKey, TValue> : ICacheProvider<TKey, TVal
         IDatabase database,
         string keyPrefix = "",
         JsonSerializerOptions? jsonOptions = null)
+        : this(database, keyPrefix, jsonOptions, defaultTtl: null)
+    {
+    }
+
+    /// <summary>Creates a Redis cache provider with a fallback expiration for writes without a TTL.</summary>
+    /// <param name="database">The StackExchange.Redis database used for cache operations.</param>
+    /// <param name="keyPrefix">The prefix prepended to cache keys.</param>
+    /// <param name="jsonOptions">Optional JSON serialization settings.</param>
+    /// <param name="defaultTtl">The expiration used when a cache write does not specify one.</param>
+    public RedisCacheProvider(
+        IDatabase database,
+        string keyPrefix,
+        JsonSerializerOptions? jsonOptions,
+        TimeSpan? defaultTtl)
     {
         _database = database ?? throw new ArgumentNullException(nameof(database));
+        if (defaultTtl is { } ttl && ttl <= TimeSpan.Zero)
+            throw new ArgumentOutOfRangeException(nameof(defaultTtl), "Must be greater than zero.");
         _keyPrefix = keyPrefix;
         _jsonOptions = jsonOptions ?? JsonSerializerOptions.Default;
+        _defaultTtl = defaultTtl;
     }
 
     /// <inheritdoc />
@@ -80,14 +98,14 @@ public sealed class RedisCacheProvider<TKey, TValue> : ICacheProvider<TKey, TVal
     public void Set(TKey key, TValue value, TimeSpan? expiration)
     {
         var serialized = JsonSerializer.Serialize(value, _jsonOptions);
-        _database.StringSet(ToRedisKey(key), serialized, expiration, When.Always);
+        _database.StringSet(ToRedisKey(key), serialized, expiration ?? _defaultTtl, When.Always);
     }
 
     /// <inheritdoc />
     public async Task SetAsync(TKey key, TValue value, TimeSpan? expiration)
     {
         var serialized = JsonSerializer.Serialize(value, _jsonOptions);
-        await _database.StringSetAsync(ToRedisKey(key), serialized, expiration, When.Always);
+        await _database.StringSetAsync(ToRedisKey(key), serialized, expiration ?? _defaultTtl, When.Always);
     }
 
     /// <inheritdoc />

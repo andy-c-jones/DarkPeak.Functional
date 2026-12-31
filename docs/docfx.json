@@ -6,6 +6,7 @@
           "src": "../",
           "files": [
             "src/DarkPeak.Functional/**/*.csproj",
+            "src/DarkPeak.Functional.DependencyInjection/**/*.csproj",
             "src/DarkPeak.Functional.Http/**/*.csproj",
             "src/DarkPeak.Functional.AspNet/**/*.csproj",
             "src/DarkPeak.Functional.Redis/**/*.csproj",

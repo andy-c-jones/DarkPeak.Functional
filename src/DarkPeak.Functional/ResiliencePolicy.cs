@@ -222,7 +222,8 @@ public sealed class RetryPolicyBuilder
         return this;
     }
 
-    internal RetryPolicy Build() => _policy;
+    /// <summary>Builds the configured retry policy.</summary>
+    public RetryPolicy Build() => _policy;
 }
 
 /// <summary>
@@ -389,6 +390,18 @@ public static class ResiliencePolicy
     }
 
     /// <summary>
+    /// Configures an overall timeout using a reusable timeout policy.
+    /// </summary>
+    public static ResiliencePolicyBuilder<Error> WithTimeout(
+        this ResiliencePolicyBuilder<Error> builder, TimeoutPolicy policy)
+    {
+        ArgumentNullException.ThrowIfNull(builder);
+        ArgumentNullException.ThrowIfNull(policy);
+        builder.OverallTimeout = policy;
+        return builder;
+    }
+
+    /// <summary>
     /// Configures an overall timeout with a custom error factory.
     /// </summary>
     /// <param name="builder">The builder to configure.</param>
@@ -420,6 +433,21 @@ public static class ResiliencePolicy
     }
 
     /// <summary>
+    /// Configures retries using a reusable policy, optionally with a per-attempt timeout.
+    /// </summary>
+    public static ResiliencePolicyBuilder<Error> WithRetry(
+        this ResiliencePolicyBuilder<Error> builder,
+        RetryPolicy policy,
+        TimeoutPolicy? perAttemptTimeout = null)
+    {
+        ArgumentNullException.ThrowIfNull(builder);
+        ArgumentNullException.ThrowIfNull(policy);
+        builder.Retries = policy;
+        builder.AttemptTimeout = perAttemptTimeout;
+        return builder;
+    }
+
+    /// <summary>
     /// Borrows a shared rate limit for each attempt, inside both timeouts and outside the circuit breaker.
     /// The caller retains ownership. Use <see cref="RetryPolicyBuilder.WithRetryWhen"/> to exclude local denials.
     /// </summary>
@@ -447,6 +475,18 @@ public static class ResiliencePolicy
     }
 
     /// <summary>
+    /// Configures a composite policy to use a shared circuit breaker policy.
+    /// </summary>
+    public static ResiliencePolicyBuilder<Error> WithCircuitBreaker(
+        this ResiliencePolicyBuilder<Error> builder, CircuitBreakerPolicy policy)
+    {
+        ArgumentNullException.ThrowIfNull(builder);
+        ArgumentNullException.ThrowIfNull(policy);
+        builder.Breaker = policy;
+        return builder;
+    }
+
+    /// <summary>
     /// Configures a bulkhead policy to limit concurrency.
     /// The bulkhead is the innermost policy, closest to the actual operation.
     /// </summary>
@@ -458,6 +498,18 @@ public static class ResiliencePolicy
         ArgumentNullException.ThrowIfNull(builder);
         ArgumentNullException.ThrowIfNull(configure);
         builder.Concurrency = configure(new BulkheadPolicyBuilder()).Build();
+        return builder;
+    }
+
+    /// <summary>
+    /// Configures a composite policy to use a shared bulkhead policy.
+    /// </summary>
+    public static ResiliencePolicyBuilder<Error> WithBulkhead(
+        this ResiliencePolicyBuilder<Error> builder, BulkheadPolicy policy)
+    {
+        ArgumentNullException.ThrowIfNull(builder);
+        ArgumentNullException.ThrowIfNull(policy);
+        builder.Concurrency = policy;
         return builder;
     }
 }

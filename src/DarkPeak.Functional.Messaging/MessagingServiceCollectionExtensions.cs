@@ -131,7 +131,8 @@ public static class MessagingServiceCollectionExtensions
             throw new ArgumentException("Every message type on a queue with several handlers needs a wire name: add [MessageType(\"...\")].", nameof(routes));
 
         builder.Services.AddSingleton<IHostedService>(
-            sp => new DispatchingConsumerHost(sp.GetRequiredService<ConsumerServices>(), options, collected.Routes));
+            sp => new DispatchingConsumerHost(
+                sp.GetRequiredService<ConsumerServices>(), ResolveResilience(sp, options), collected.Routes));
         return builder;
     }
 
@@ -157,7 +158,8 @@ public static class MessagingServiceCollectionExtensions
         messaging.Types.Register(typeof(TMessage), null);
         AddHandler<IBatchMessageHandler<TMessage>, THandler>(builder.Services);
         builder.Services.AddSingleton<IHostedService>(
-            sp => new BatchConsumerHost<TMessage>(sp.GetRequiredService<ConsumerServices>(), options));
+            sp => new BatchConsumerHost<TMessage>(
+                sp.GetRequiredService<ConsumerServices>(), ResolveResilience(sp, options)));
         return builder;
     }
 
@@ -184,7 +186,8 @@ public static class MessagingServiceCollectionExtensions
         messaging.Types.Register(typeof(TRequest), null);
         AddHandler<IRequestHandler<TRequest, TResponse>, THandler>(builder.Services);
         builder.Services.AddSingleton<IHostedService>(
-            sp => new RequestConsumerHost<TRequest, TResponse>(sp.GetRequiredService<ConsumerServices>(), options));
+            sp => new RequestConsumerHost<TRequest, TResponse>(
+                sp.GetRequiredService<ConsumerServices>(), ResolveResilience(sp, options)));
         return builder;
     }
 
@@ -222,7 +225,10 @@ public static class MessagingServiceCollectionExtensions
         ArgumentOutOfRangeException.ThrowIfLessThan(options.BatchSize, 1, nameof(OutboxOptions.BatchSize));
         ArgumentOutOfRangeException.ThrowIfLessThan(options.MaxAttempts, 1, nameof(OutboxOptions.MaxAttempts));
 
-        builder.Services.AddSingleton(new OutboxRegistration(options));
+        if (options.Resilience is not null && options.ResiliencePolicyName is not null)
+            throw new ArgumentException("Set either Resilience or ResiliencePolicyName, not both.", nameof(configure));
+
+        builder.Services.AddSingleton(sp => new OutboxRegistration(ResolveResilience(sp, options)));
         builder.Services.AddSingleton<IHostedService, OutboxDispatcher>();
         return builder;
     }
@@ -248,6 +254,8 @@ public static class MessagingServiceCollectionExtensions
     {
         var options = configure(new ConsumerOptions());
         ArgumentException.ThrowIfNullOrWhiteSpace(options.Queue, nameof(ConsumerOptions.Queue));
+        if (options.Resilience is not null && options.ResiliencePolicyName is not null)
+            throw new ArgumentException("Set either Resilience or ResiliencePolicyName, not both.", nameof(configure));
         ArgumentOutOfRangeException.ThrowIfLessThan(options.MaxConcurrency, 1, nameof(ConsumerOptions.MaxConcurrency));
         ArgumentOutOfRangeException.ThrowIfLessThan(options.MaxDeliveryAttempts, 1, nameof(ConsumerOptions.MaxDeliveryAttempts));
         if (!builder.ConsumerNames.Add(options.ConsumerName))
@@ -255,4 +263,14 @@ public static class MessagingServiceCollectionExtensions
 
         return options;
     }
+
+    private static ConsumerOptions ResolveResilience(IServiceProvider services, ConsumerOptions options) =>
+        options.ResiliencePolicyName is { } name
+            ? options with { Resilience = services.GetRequiredKeyedService<ResiliencePolicy<Error>>(name) }
+            : options;
+
+    private static OutboxOptions ResolveResilience(IServiceProvider services, OutboxOptions options) =>
+        options.ResiliencePolicyName is { } name
+            ? options with { Resilience = services.GetRequiredKeyedService<ResiliencePolicy<Error>>(name) }
+            : options;
 }

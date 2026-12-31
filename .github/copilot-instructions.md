@@ -28,7 +28,7 @@ reportgenerator "-reports:tests/**/TestResults/*.cobertura.xml" "-targetdir:cove
 
 ## Architecture Overview
 
-This is a .NET 11 functional programming library providing monadic types for railway-oriented programming. All projects target `net11.0` and use C# 15 (the default language version for .NET 11); .NET 10 consumers stay on the 1.x packages. The solution is composed of thirteen packable libraries, the ten `DarkPeak.Functional.Messaging.*` libraries (see "Messaging"), and their corresponding test projects. The library targets nullable-enabled C# with strict null reference handling.
+This is a .NET 11 functional programming library providing monadic types for railway-oriented programming. All projects target `net11.0` and use C# 15 (the default language version for .NET 11); .NET 10 consumers stay on the 1.x packages. The solution is composed of fourteen packable libraries, the ten `DarkPeak.Functional.Messaging.*` libraries (see "Messaging"), and their corresponding test projects. The library targets nullable-enabled C# with strict null reference handling.
 
 ### Solution Structure
 
@@ -38,6 +38,7 @@ DarkPeak.Functional/
 ├── GitVersion.yml                  # Version calculation from conventional commits
 ├── src/
 │   ├── DarkPeak.Functional/        # Core: monadic types, resilience policies including local rate limits, and extensions
+│   ├── DarkPeak.Functional.DependencyInjection/ # Named policies, validated options binding and memoized function registration
 │   ├── DarkPeak.Functional.Http/   # HTTP client extensions wrapping HttpClient in Result<T, Error>
 │   ├── DarkPeak.Functional.AspNet/ # ASP.NET integration (ToIResult, ProblemDetails)
 │   ├── DarkPeak.Functional.HealthChecks/ # Health check integration for resilience policies
@@ -71,6 +72,7 @@ DarkPeak.Functional/
 │   ├── DarkPeak.Functional.Dapper.Tests/
 │   ├── DarkPeak.Functional.EntityFramework.Tests/
 │   ├── DarkPeak.Functional.Mediator.Tests/
+│   ├── DarkPeak.Functional.DependencyInjection.Tests/
 │   ├── DarkPeak.Functional.Storage.Tests/ # Local store, shared logic and the cross-process cases
 │   ├── DarkPeak.Functional.Storage.Tests.Worker/ # Helper executable the cross-process tests start (not in the solution)
 │   ├── DarkPeak.Functional.Storage.AzureBlobs.Tests/
@@ -86,10 +88,11 @@ DarkPeak.Functional/
 ### Package Dependencies
 
 - **DarkPeak.Functional** — Depends only on `System.Threading.RateLimiting` (7.0.0, the first stable release, no transitive packages on net11.0). It is not in `Microsoft.NETCore.App`; do not require the ASP.NET shared framework in core.
-- **DarkPeak.Functional.Http** — Depends on `DarkPeak.Functional`. Provides `HttpClientExtensions` for wrapping `HttpClient` operations in `Result<T, Error>`.
+- **DarkPeak.Functional.DependencyInjection** — Depends on `DarkPeak.Functional` and `Microsoft.Extensions.Options.ConfigurationExtensions` 11.x. Registers named singleton policies as keyed services, validates their settings at host startup, binds configuration and registers explicit memoized delegates. Do not add proxy-based method interception.
+- **DarkPeak.Functional.Http** — Depends on `DarkPeak.Functional` and `Microsoft.Extensions.Http` 11.x. Provides `HttpClientExtensions` for wrapping `HttpClient` operations in `Result<T, Error>` and typed clients with named retry/circuit breaker policies.
 - **DarkPeak.Functional.AspNet** — Depends on `DarkPeak.Functional`. References `Microsoft.AspNetCore.App` shared framework. Provides `ToIResult()`, `ToCreatedResult()`, `ToNoContentResult()`, and `ToProblemDetails()` extensions.
-- **DarkPeak.Functional.Redis** — Depends on `DarkPeak.Functional` and `StackExchange.Redis`. Provides `RedisCacheProvider<TKey, TValue>` implementing `ICacheProvider<TKey, TValue>` for distributed caching with `Memoize` and `MemoizeResult`. Supports key prefixes, configurable JSON serialization, and TTL.
-- **DarkPeak.Functional.HealthChecks** — Depends on `DarkPeak.Functional` and `Microsoft.Extensions.Diagnostics.HealthChecks`. Provides `IHealthCheck` implementations for circuit breakers and cache providers, with fluent `IHealthChecksBuilder` extension methods for registration. Supports tags for liveness/readiness separation.
+- **DarkPeak.Functional.Redis** — Depends on `DarkPeak.Functional`, `StackExchange.Redis`, and Options/configuration extensions 11.x. Provides `RedisCacheProvider<TKey, TValue>` implementing `ICacheProvider<TKey, TValue>` for distributed caching with `Memoize` and `MemoizeResult`; `AddFunctionalRedisCache` registers the shared connection and open-generic providers. Supports key prefixes, configurable JSON serialization, and a default TTL.
+- **DarkPeak.Functional.HealthChecks** — Depends on `DarkPeak.Functional`, `DarkPeak.Functional.DependencyInjection`, and `Microsoft.Extensions.Diagnostics.HealthChecks`. Provides `IHealthCheck` implementations for circuit breakers and cache providers, including an aggregate check for named breakers, with fluent `IHealthChecksBuilder` extension methods for registration. Supports tags for liveness/readiness separation.
 - **DarkPeak.Functional.Logging** — Depends on `DarkPeak.Functional` only; `Microsoft.Extensions.Logging.Abstractions` comes from the .NET 11 shared framework, so it is not referenced as a package. Provides `ILogger` helpers for `Result`, `Option` and `Validation` and `WithLogging` for the resilience policies, with no concrete logger.
 - **DarkPeak.Functional.Dapper** — Depends on `DarkPeak.Functional` and `Dapper`. Wraps Dapper query and execute methods in `Result<T, Error>` with typed `DatabaseError` mapping and functional transaction support via `ExecuteInTransactionAsync`.
 - **DarkPeak.Functional.EntityFramework** — Depends on `DarkPeak.Functional` and `Microsoft.EntityFrameworkCore`. Wraps EF Core `DbContext` query and save operations in `Result<T, Error>` with typed error mapping (`EntityFrameworkError`, `ConcurrencyError`, `SaveChangesError`) and functional transaction support.
@@ -98,7 +101,7 @@ DarkPeak.Functional/
 - **DarkPeak.Functional.Storage** — Depends on `DarkPeak.Functional` only (`System.IO.Pipelines` and `Microsoft.Extensions.DependencyInjection.Abstractions` come from the .NET 11 shared framework). Contains the `IObjectStore` contract and the native local file system store. **DarkPeak.Functional.Storage.AzureBlobs** adds `Azure.Storage.Blobs` and **DarkPeak.Functional.Storage.S3** adds `AWSSDK.S3` (floor 4.0.18.3, the first release that sends `encoding-type=url` in lower case and needs an `AWSSDK.Core` without GHSA-9cvc-h2w8-phrp; do not raise it without a reason). Each SDK stays in its own package, so consumers of one provider take no dependency on the others.
 
 - **DarkPeak.Functional.OpenTelemetry** — Depends on `DarkPeak.Functional` and `OpenTelemetry.Api.ProviderBuilderExtensions` (the OpenTelemetry API, not the SDK). Provides `WithDarkPeakFunctional()` and `AddDarkPeakFunctional()` extensions that subscribe OpenTelemetry builders to the core meter and activity source. It is the only package that may reference OpenTelemetry.
-- **DarkPeak.Functional.Messaging.\*** — Ten packages with one dependency direction: every package references `Messaging.Abstractions` (which references core), and `Messaging.Abstractions` references nothing else. Providers (`RabbitMQ`, `AzureServiceBus`, `Kafka`, `AmazonSqs`), `HealthChecks` and `AspNet` reference Abstractions only, never the runtime; the runtime `Messaging` references Abstractions only; the stores reference Abstractions and the `Dapper` or `EntityFramework` package they build on. Nothing in core, `Dapper`, `EntityFramework`, `Mediator`, `HealthChecks` or `AspNet` references messaging. SDK floors: `RabbitMQ.Client` 7.0.0, `Azure.Messaging.ServiceBus` 7.17.3, `Confluent.Kafka` 2.5.0 (native `librdkafka`), `AWSSDK.SQS` 4.1.0, each the oldest release without an applicable GitHub advisory (the Service Bus floor is raised from 7.17.1 to 7.17.3, the first release that understands `UseDevelopmentEmulator=true`, so the emulator contract runs on the floor itself); Dependabot ignores their minor and patch updates, so raise a floor deliberately. See "Messaging".
+- **DarkPeak.Functional.Messaging.\*** — Ten packages with one dependency direction: every package references `Messaging.Abstractions` (which references core), and `Messaging.Abstractions` references nothing else. Providers (`RabbitMQ`, `AzureServiceBus`, `Kafka`, `AmazonSqs`), `HealthChecks` and `AspNet` reference Abstractions only, never the runtime; the runtime `Messaging` references Abstractions and `DarkPeak.Functional.DependencyInjection` for named composite policy resolution; the stores reference Abstractions and the `Dapper` or `EntityFramework` package they build on. Nothing in core, `Dapper`, `EntityFramework`, `Mediator` or `AspNet` references messaging. SDK floors: `RabbitMQ.Client` 7.0.0, `Azure.Messaging.ServiceBus` 7.17.3, `Confluent.Kafka` 2.5.0 (native `librdkafka`), `AWSSDK.SQS` 4.1.0, each the oldest release without an applicable GitHub advisory (the Service Bus floor is raised from 7.17.1 to 7.17.3, the first release that understands `UseDevelopmentEmulator=true`, so the emulator contract runs on the floor itself); Dependabot ignores their minor and patch updates, so raise a floor deliberately. See "Messaging".
 
 All packages are versioned together and released simultaneously via the manual Release workflow.
 
