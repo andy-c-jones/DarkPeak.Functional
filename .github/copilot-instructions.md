@@ -370,7 +370,7 @@ This project uses [Conventional Commits](https://www.conventionalcommits.org/) (
 - **Docs workflow** (`docs.yml`) builds and deploys DocFX API documentation to GitHub Pages
 - **PR Labeler workflow** (`pr-labeler.yml`) auto-labels PRs based on conventional commit title prefixes (e.g., `feat:` → `enhancement`, `fix:` → `bug`, `docs:` → `documentation`, `!` suffix → `breaking`)
 - **Dependabot** monitors GitHub Actions weekly and NuGet production dependencies (ignoring minor/patch updates for ASP.NET, System.Net.Http, `System.Threading.RateLimiting`, `OpenTelemetry.Api.ProviderBuilderExtensions`, `AWSSDK.S3` and the messaging SDKs `RabbitMQ.Client`, `Azure.Messaging.ServiceBus`, `Confluent.Kafka` and `AWSSDK.SQS` to preserve package floors)
-- **NuGet** packages published to nuget.org (requires `NUGET_API_KEY` secret)
+- **NuGet** uses [trusted publishing](https://learn.microsoft.com/en-us/nuget/nuget-org/trusted-publishing) from `release.yml` in the `production` environment. After packing, `NuGet/login@v1` exchanges the job's GitHub OIDC token for a one-hour nuget.org API key immediately before the push. No stored API key is required.
 - **Directory.Build.props** at the repo root provides shared build configuration (target framework, nullable, NuGet metadata) for all projects
 
 ## Maintaining the agent skill
