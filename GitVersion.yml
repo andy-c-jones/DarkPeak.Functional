@@ -9,6 +9,7 @@ calculation:
       regex: ^(feature|feat|ci-cd|ci)[-/]
       label: alpha
       increment: Inherit
-  major-version-bump-message: '(feat|fix|refactor|perf|style|docs|test|chore)(\(.+\))?!:'
-  minor-version-bump-message: 'feat(\(.+\))?:'
-  patch-version-bump-message: 'fix(\(.+\))?:'
+  # Match the subject only, not the list of commits in a squash merge body.
+  major-version-bump-message: '\A(feat|fix|refactor|perf|style|docs|test|chore)(\(.+\))?!:'
+  minor-version-bump-message: '\Afeat(\(.+\))?:'
+  patch-version-bump-message: '\Afix(\(.+\))?:'

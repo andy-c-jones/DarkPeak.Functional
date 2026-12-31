@@ -6,8 +6,6 @@
     <Description>Abstractions for DarkPeak.Functional.Messaging: Result-returning handler and publisher contracts, MessagingError types with System.Text.Json support, the dispositions that decide acknowledge, retry or dead-letter, and the transport and outbox store SPI that broker and database packages implement.</Description>
     <PackageTags>functional;messaging;message-queue;abstractions;result;error-handling;event-driven</PackageTags>
     <PackageReadmeFile>README.md</PackageReadmeFile>
-    <!-- Not published until the messaging release commit flips it; see docs/articles/messaging.md. -->
-    <IsPackable>false</IsPackable>
   </PropertyGroup>
 
   <ItemGroup>

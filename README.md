@@ -4,8 +4,6 @@
 
 A functional programming library for .NET 11 providing monadic types and railway-oriented programming patterns.
 
-> **2.0 is a breaking release.** It requires .NET 11 (C# 15), makes `Option`, `Result`, `Validation` and `Either` closed hierarchies, and removes `OneOf` in favour of C# 15 unions. Projects on .NET 10 should stay on 1.x. See [Migrating to 2.0](docs/articles/migrating-to-2.0.md).
-
 ## Agent skill for strictly functional C# (opt-in)
 
 This repository is also a plugin marketplace with one plugin, `darkpeak-functional`, that makes AI coding agents (GitHub Copilot, Claude Code) write C# in an extremely functional style on top of these libraries: immutable records, C# 15 unions and closed hierarchies, LINQ over loops, `Option` instead of `null`, `Result` and `Validation` instead of exceptions, and the resilience, caching, HTTP, database, CQRS and object storage packages instead of hand-rolled helpers.
@@ -14,7 +12,7 @@ This repository is also a plugin marketplace with one plugin, `darkpeak-function
 >
 > - **enforces a strictly functional style**: no mutable types or setters, no `null` for "missing", no exceptions for expected failures, and LINQ and pattern matching instead of loops and mutation. Untouched code is left alone;
 > - **may add package references**: `DarkPeak.Functional` the first time a .NET 11 project needs `Option`, `Result` or `Validation`, and an integration package only when it replaces hand-written code. It says so in its summary, and adds nothing when your repository instructions or you forbid new dependencies;
-> - **needs .NET 11 (C# 15) for the full style**: on .NET 10 or earlier it applies the style rules only and adds no 2.x packages.
+> - **needs .NET 11 (C# 15) for the full style**: on earlier targets it applies the style rules only and adds no DarkPeak.Functional packages.
 
 Install it for GitHub Copilot CLI:
 
@@ -117,7 +115,7 @@ var message = result switch
 };
 ```
 
-For a value that can be one of several unrelated types, declare a C# 15 `union` in your own code. See [`docs/articles/migrating-to-2.0.md`](docs/articles/migrating-to-2.0.md) for replacing `OneOf` and the other 2.0 changes.
+For a value that can be one of several unrelated types, declare a C# 15 `union` in your own code.
 
 All four types and the `Error` hierarchy serialize with `System.Text.Json` without setup, as `{"$type":"success","value":...}` and similar. See [`docs/articles/json-serialization.md`](docs/articles/json-serialization.md).
 

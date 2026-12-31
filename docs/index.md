@@ -2,8 +2,6 @@
 
 A functional programming library for .NET 11 providing monadic types and railway-oriented programming patterns.
 
-> **Upgrading from 1.x?** Version 2.0 requires .NET 11, closes the `Option`, `Result`, `Validation` and `Either` hierarchies, and replaces `OneOf` with C# 15 unions. See [Migrating to 2.0](articles/migrating-to-2.0.md).
-
 ## Core Types
 
 - **[Option&lt;T&gt;](articles/option.md)** — Eliminates null reference exceptions with explicit presence/absence
@@ -72,7 +70,6 @@ dotnet add package DarkPeak.Functional
 ## Learn More
 
 - [Getting Started](articles/getting-started.md) — Installation, concepts, and first steps
-- [Migrating to 2.0](articles/migrating-to-2.0.md) — .NET 11, closed hierarchies, and replacing `OneOf` with C# unions
 - [Orchestration](articles/orchestration.md) — Combining Validation and Result pipelines in real-world scenarios
 - [Example: Blazor Form](articles/example-blazor-form.md) — Using Validation in a Blazor component with inline field errors
 - [API Reference](api/index.md) — Full API documentation generated from source

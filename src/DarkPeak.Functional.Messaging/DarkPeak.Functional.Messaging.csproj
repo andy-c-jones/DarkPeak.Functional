@@ -6,7 +6,6 @@
     <Description>Messaging runtime for DarkPeak.Functional: hosted consumers that turn a handler's Result into acknowledge, retry or dead-letter, a Result-returning publisher, typed dispatch by stable wire names, batch and ordered consumers, request/reply, dead-letter replay, a transactional outbox dispatcher, pausing on an open circuit, telemetry and logging, and an in-memory transport for tests.</Description>
     <PackageTags>functional;messaging;message-queue;result;error-handling;event-driven;outbox;opentelemetry</PackageTags>
     <PackageReadmeFile>README.md</PackageReadmeFile>
-    <IsPackable>false</IsPackable>
   </PropertyGroup>
 
   <ItemGroup>

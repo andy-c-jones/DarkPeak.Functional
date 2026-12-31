@@ -6,7 +6,6 @@
     <Description>Apache Kafka transport for DarkPeak.Functional.Messaging: consumer groups with an offset watermark for per-message dispositions, retry and dead-letter topics, and per-partition ordering.</Description>
     <PackageTags>functional;messaging;kafka;message-queue;result;event-driven</PackageTags>
     <PackageReadmeFile>README.md</PackageReadmeFile>
-    <IsPackable>false</IsPackable>
   </PropertyGroup>
 
   <ItemGroup>

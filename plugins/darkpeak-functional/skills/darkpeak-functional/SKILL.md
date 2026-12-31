@@ -16,7 +16,7 @@ Applies to every C# change you make. The code you write or modify is immutable, 
 | Check (once per task) | If |
 |---|---|
 | `TargetFramework` (csproj, `Directory.Build.props`), `global.json`, `dotnet --version` | `net11.0` or later with the .NET 11 SDK: full style, including `closed record` and `union`, and the packages. |
-| | `net10.0` or lower, or an SDK without C# 15: style rules only (records, `init`, `with`, LINQ, patterns, immutable collections, sealed-record hierarchies). No `closed`, no `union`, and do not add 2.x packages. If a 1.x package is already referenced, this skill describes 2.x: read the installed version's real API before using anything from it. |
+| | Targets below `net11.0` or an SDK without C# 15: style rules only (records, `init`, `with`, LINQ, patterns, immutable collections, sealed-record hierarchies). No `closed`, no `union`, and do not add DarkPeak.Functional packages. Check the installed API before using an existing reference. |
 | Which `DarkPeak.Functional*` packages the project references (`*.csproj`, `Directory.Packages.props`) | Core missing on `net11.0`: run `dotnet add package DarkPeak.Functional` at the first need for `Option`/`Result`/`Validation` and say so in your summary. Add an integration package only when it replaces hand-written code for a technology the project already uses. |
 | Repository instructions (`AGENTS.md`, `copilot-instructions.md`, `CONTRIBUTING`) and the user's request | Forbidden new dependencies: add no package, apply the style only, and say so. |
 

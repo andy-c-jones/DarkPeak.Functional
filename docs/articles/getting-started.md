@@ -4,7 +4,7 @@ DarkPeak.Functional is a functional programming library for .NET that provides m
 
 ## Requirements
 
-Version 2.0 targets .NET 11 (`net11.0`) and relies on C# 15, the default language version for .NET 11. Projects that still target .NET 10 should use the 1.x packages. If you are upgrading, read [Migrating to 2.0](migrating-to-2.0.md).
+DarkPeak.Functional targets .NET 11 (`net11.0`) and uses C# 15, the default language version for .NET 11.
 
 ## Installation
 
@@ -25,7 +25,7 @@ The library provides four monadic types, each serving a different purpose:
 | `Either<TLeft, TRight>` | Represents one of two possible values | No bias — both sides are equally valid |
 | `Validation<T, TError>` | Represents valid or invalid with errors | Accumulates all errors |
 
-For a value that can be one of several unrelated types, declare a C# 15 `union` in your own code; see [Migrating to 2.0](migrating-to-2.0.md#replacing-oneof-with-c-unions).
+For a value that can be one of several unrelated types, declare a C# 15 `union` in your own code.
 
 ### Railway-Oriented Programming
 

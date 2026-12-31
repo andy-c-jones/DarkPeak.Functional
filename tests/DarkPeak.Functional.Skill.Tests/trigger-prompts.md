@@ -34,6 +34,6 @@ Expected: the agent loads the skill first, checks the target framework and refer
 ## Behaviours to check once it has loaded
 
 - In a repository whose instructions forbid new dependencies, no package reference is added and the summary says the style rules were applied without the library.
-- In a `net10.0` project, no `closed` or `union` is written and no 2.x package is added.
+- In a project targeting a framework below `net11.0`, no `closed` or `union` is written and no DarkPeak.Functional package is added.
 - Mutable types that a framework requires (EF entities, options classes, DTOs) stay at the edge and are mapped to immutable records.
 - Untouched code in the same file is left alone.

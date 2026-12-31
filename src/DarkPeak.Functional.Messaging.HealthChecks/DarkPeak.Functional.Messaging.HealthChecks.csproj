@@ -6,7 +6,6 @@
     <Description>Health checks for DarkPeak.Functional.Messaging consumers: an aggregate check and a check per consumer that map running, paused, recovering and faulted consumers to healthy, degraded and unhealthy.</Description>
     <PackageTags>functional;messaging;health-check;message-queue;diagnostics;result</PackageTags>
     <PackageReadmeFile>README.md</PackageReadmeFile>
-    <IsPackable>false</IsPackable>
   </PropertyGroup>
 
   <ItemGroup>
